@@ -57,6 +57,7 @@ pub(super) enum Style {
     Choice(bool),
     Setting(Setting),
     FastReveal,
+    AltTab,
     Quiet,
     Secondary,
     Primary,
@@ -117,7 +118,8 @@ fn restore_summary(desktop: &Desktop) -> String {
         .into_iter()
         .filter(|&setting| desktop.taskbar.saved(setting).is_some())
         .count()
-        + usize::from(desktop.fast.can_restore());
+        + usize::from(desktop.fast.can_restore())
+        + usize::from(desktop.switch_event.is_some());
     match count {
         0 => "Chưa có mục nào để khôi phục.".into(),
         _ => format!("{count} mục có thể khôi phục về giá trị trước khi áp dụng."),
@@ -607,6 +609,16 @@ impl Canvas {
                     button.enabled && desktop.fast.selected(),
                 );
             }
+            Style::AltTab => {
+                self.fill(bounds, 0xf2f6fa);
+                self.taskbar_option(
+                    bounds,
+                    asset!("switch_apps"),
+                    button.label,
+                    desktop.alt_tab_status(),
+                    desktop.switch_event.is_some(),
+                );
+            }
             Style::Quiet | Style::Secondary | Style::Primary => {
                 let surface = if matches!(button.style, Style::Quiet) {
                     0xf2f6fa
@@ -702,14 +714,6 @@ impl Canvas {
     }
 
     fn taskbar(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
-        let half = (width - 12) / 2;
-        self.taskbar_option(
-            Rect(x + half + 12, 215, half, 46),
-            asset!("switch_apps"),
-            "Hiện Taskbar sau Alt+Tab",
-            "Chế độ thử nghiệm",
-            false,
-        );
         self.label(
             Rect(x + 260, 118, width - 260, 36),
             if super::taskbar::PRESET_VERIFIED.is_empty() {
@@ -959,6 +963,9 @@ impl Canvas {
                 "Tắt".into(),
                 "Sẵn sàng",
             ));
+        }
+        if desktop.switch_event.is_some() {
+            rows.push((super::ALT_TAB_LABEL, "Bật".into(), "Tắt".into(), "Sẵn sàng"));
         }
         let count = rows.len();
         let row_height = 36;

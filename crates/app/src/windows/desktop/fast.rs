@@ -27,6 +27,10 @@ impl FastReveal {
         self.subscription.is_some() && !self.stopping
     }
 
+    pub(super) fn supported(&self) -> bool {
+        self.supported
+    }
+
     pub(super) fn can_restore(&self) -> bool {
         self.subscription.is_some()
     }

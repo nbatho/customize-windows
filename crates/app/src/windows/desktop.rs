@@ -28,6 +28,7 @@ use windows_sys::w;
 
 use super::reveal;
 use super::reveal::Attempt;
+use super::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 use super::taskbar_settings::Settings;
 use fast::FastReveal;
 use frame::Viewport;
@@ -79,6 +80,8 @@ const APPEARANCE: usize = 124;
 const LIGHT: usize = 125;
 const DARK: usize = 126;
 const DETAILS: usize = 127;
+const ALT_TAB: usize = 128;
+const ALT_TAB_LABEL: &str = "Hiện Taskbar sau Alt+Tab";
 const TASKBAR_OPTION: usize = 130;
 const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::Alignment,
@@ -137,6 +140,7 @@ struct Desktop {
     dragging_opacity: bool,
     taskbar: Panel,
     fast: FastReveal,
+    switch_event: Option<SwitchEvent>,
     exit_after_operation: bool,
     tray: bool,
     taskbar_created: u32,
@@ -211,7 +215,10 @@ impl Desktop {
     }
 
     fn can_restore(&self) -> bool {
-        !self.taskbar.busy() && (self.taskbar.can_restore() || self.fast.can_restore())
+        !self.taskbar.busy()
+            && (self.taskbar.can_restore()
+                || self.fast.can_restore()
+                || self.switch_event.is_some())
     }
 
     fn stop_fast(&mut self) {
@@ -220,12 +227,54 @@ impl Desktop {
         }
     }
 
-    fn sync_fast(&mut self) {
+    fn sync_taskbar_behaviors(&mut self) {
         if self.fast.running() && !self.taskbar.auto_hide() {
             self.stop_fast();
             self.taskbar
                 .details
                 .push("Đã tắt Hiện nhanh vì Taskbar chưa sẵn sàng tự ẩn.".into());
+        }
+        if self.switch_event.is_some() && !self.taskbar.auto_hide() {
+            self.switch_event = None;
+            self.taskbar
+                .details
+                .push("Đã tắt hiện Taskbar sau Alt+Tab vì tự ẩn chưa sẵn sàng.".into());
+        }
+    }
+
+    fn alt_tab_status(&self) -> &'static str {
+        if self.switch_event.is_some() {
+            "Bật · Thử nghiệm"
+        } else if !self.fast.supported() {
+            "Bản dựng chưa hỗ trợ"
+        } else if self.taskbar.busy() {
+            "Đang xử lý…"
+        } else if !self.taskbar.auto_hide() {
+            "Cần bật và áp dụng tự ẩn Taskbar"
+        } else {
+            "Tắt · Thử nghiệm"
+        }
+    }
+
+    fn toggle_alt_tab(&mut self, window: HWND) {
+        if self.switch_event.take().is_some() {
+            self.taskbar.feedback = "Đã tắt hiện Taskbar sau Alt+Tab.".into();
+        } else if self.fast.supported() && !self.taskbar.busy() {
+            self.taskbar.refresh();
+            if self.taskbar.auto_hide() {
+                match SwitchEvent::start(window) {
+                    Ok(event) => {
+                        self.switch_event = Some(event);
+                        self.taskbar.feedback = "Đã bật hiện Taskbar sau Alt+Tab.".into();
+                    }
+                    Err(error) => self
+                        .taskbar
+                        .details
+                        .push(format!("Không thể theo dõi Alt+Tab: {error}")),
+                }
+            } else {
+                self.taskbar.feedback = "Bật tự ẩn Taskbar trước khi bật Alt+Tab.".into();
+            }
         }
     }
 
@@ -239,7 +288,7 @@ impl Desktop {
                 Err(error) => self.taskbar.details.push(format!("Hiện nhanh: {error}")),
             }
         }
-        self.sync_fast();
+        self.sync_taskbar_behaviors();
     }
 
     fn tray_icon(&mut self, window: HWND, visible: bool) {
@@ -380,6 +429,16 @@ impl Desktop {
                     Rect(left, 215, half, 46),
                     Style::Setting(Setting::Transparency),
                     self.taskbar.available(Setting::Transparency),
+                );
+                add(
+                    ALT_TAB,
+                    ALT_TAB_LABEL,
+                    Rect(left + half + 12, 215, half, 46),
+                    Style::AltTab,
+                    self.switch_event.is_some()
+                        || (!self.taskbar.busy()
+                            && self.fast.supported()
+                            && self.taskbar.auto_hide()),
                 );
                 for (index, setting) in TASKBAR_OPTIONS.into_iter().enumerate() {
                     add(
@@ -597,7 +656,7 @@ impl Desktop {
         if matches!(page, Page::Taskbar | Page::Restore) {
             self.taskbar.refresh();
             if !self.taskbar.busy() {
-                self.sync_fast();
+                self.sync_taskbar_behaviors();
             }
         }
         if self.layout(window) {
@@ -708,6 +767,10 @@ impl Desktop {
                 self.taskbar.details.clear();
                 self.layout(window);
             }
+            ALT_TAB if self.page == Page::Taskbar => {
+                self.toggle_alt_tab(window);
+                self.layout(window);
+            }
             APPLY | RESTORE_SETTINGS
                 if (id == APPLY && self.page == Page::Taskbar && self.can_apply())
                     || (id == RESTORE_SETTINGS
@@ -735,6 +798,7 @@ impl Desktop {
                 }
                 if restore {
                     self.stop_fast();
+                    self.switch_event = None;
                     if !windows_changes && self.taskbar.details.is_empty() {
                         self.taskbar.feedback =
                             "Đã khôi phục cơ chế kích hoạt Taskbar của Windows.".into();
@@ -1018,10 +1082,12 @@ unsafe extern "system" fn window_proc(
             REFRESH_SETTINGS => {
                 // SAFETY: Visibility is queried for the current window.
                 if !desktop.taskbar.busy()
-                    && (desktop.fast.running() || unsafe { IsWindowVisible(window) } != 0)
+                    && (desktop.fast.running()
+                        || desktop.switch_event.is_some()
+                        || unsafe { IsWindowVisible(window) } != 0)
                 {
                     desktop.taskbar.refresh();
-                    desktop.sync_fast();
+                    desktop.sync_taskbar_behaviors();
                     desktop.layout(window);
                 }
                 Some(0)
@@ -1031,7 +1097,7 @@ unsafe extern "system" fn window_proc(
                     if matches!(action, Action::Apply) {
                         desktop.apply_fast(window);
                     } else {
-                        desktop.sync_fast();
+                        desktop.sync_taskbar_behaviors();
                     }
                     desktop.layout(window);
                 }
@@ -1060,6 +1126,36 @@ unsafe extern "system" fn window_proc(
                 }
                 // DefWindowProcW releases foreground Raw Input resources.
                 None
+            }
+            SWITCH_COMPLETE => {
+                if desktop
+                    .switch_event
+                    .as_ref()
+                    .is_some_and(|event| event.accepts(wparam))
+                {
+                    let target = lparam as HWND;
+                    // SAFETY: This read checks that the queued target still
+                    // owns the foreground without activating either window.
+                    if unsafe { GetForegroundWindow() } == target {
+                        match reveal::after_switch(target) {
+                            Ok(Attempt::AutoHideUnavailable) => {
+                                desktop.switch_event = None;
+                                desktop.taskbar.refresh();
+                                desktop.layout(window);
+                            }
+                            Err(error) => {
+                                desktop.switch_event = None;
+                                desktop
+                                    .taskbar
+                                    .details
+                                    .push(format!("Đã tắt hiện Taskbar sau Alt+Tab: {error}"));
+                                desktop.layout(window);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(0)
             }
             WM_DISPLAYCHANGE => {
                 desktop.fast.reset_contact();
@@ -1151,6 +1247,7 @@ unsafe extern "system" fn window_proc(
             WM_DESTROY => {
                 desktop.clear_minimize_attention(window);
                 desktop.stop_fast();
+                desktop.switch_event = None;
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -1161,7 +1258,7 @@ unsafe extern "system" fn window_proc(
                 desktop.tray_icon(window, true);
                 desktop.taskbar.refresh();
                 if !desktop.taskbar.busy() {
-                    desktop.sync_fast();
+                    desktop.sync_taskbar_behaviors();
                 }
                 // SAFETY: The notification belongs to the current desktop.
                 if !desktop.tray && unsafe { IsWindowVisible(window) } == 0 {
@@ -1265,6 +1362,7 @@ pub(super) fn run() -> io::Result<()> {
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
                 fast: FastReveal::new(build),
+                switch_event: None,
                 exit_after_operation: false,
                 tray: false,
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
