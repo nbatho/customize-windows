@@ -1,0 +1,1135 @@
+use std::ptr::{copy_nonoverlapping, null_mut};
+
+use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows_sys::w;
+
+use super::frame::Viewport;
+use super::taskbar::{label, value_label};
+use super::{Button, Desktop, Page, SLIDER_WIDTH, SLIDER_Y, WIDTH};
+
+const INK: u32 = 0x1b1b1f;
+const MUTED: u32 = 0x525860;
+const ACCENT: u32 = 0x005fb8;
+const BLUE_TEXT: u32 = 0x004c89;
+const WHITE: u32 = 0xffffff;
+const LINE: u32 = 0xdde1e5;
+const SIDEBAR: u32 = 0xf3f6f8;
+const CAPTION: u32 = 0xf3f6fa;
+const SUBTLE: u32 = 0xe9edf2;
+const SELECTED: u32 = 0xdfe6ed;
+const WARNING: u32 = 0xfdf2da;
+const AMBER: u32 = 0x764000;
+const GREEN: u32 = 0x105b3f;
+
+macro_rules! asset {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../assets/desktop/", $name, ".bgra"))
+    };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Rect(pub i32, pub i32, pub i32, pub i32);
+
+impl Rect {
+    pub(super) fn scaled(self, scale: f64) -> RECT {
+        let Self(x, y, width, height) = self;
+        let px = |value| (f64::from(value) * scale).round() as i32;
+        RECT {
+            left: px(x),
+            top: px(y),
+            right: px(x + width),
+            bottom: px(y + height),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Style {
+    Caption(&'static str),
+    Collapse,
+    Nav(usize),
+    Choice(bool),
+    Setting(Setting),
+    FastReveal,
+    Quiet,
+    Secondary,
+    Primary,
+}
+
+const NAV_ICONS: [(&[u8], &[u8]); 3] = [
+    (asset!("panel_muted"), asset!("panel")),
+    (asset!("folder_muted"), asset!("folder")),
+    (asset!("layers"), asset!("layers_active")),
+];
+
+// Giá trị sẽ có sau khi áp dụng. Khóa chưa tồn tại dùng mặc định của Windows 11.
+fn preview_number(desktop: &Desktop, setting: Setting, default: u32) -> u32 {
+    match desktop.taskbar.value(setting) {
+        Some(Value::Number(number)) => number,
+        _ => default,
+    }
+}
+
+fn preview_on(desktop: &Desktop, setting: Setting, default: bool) -> bool {
+    match desktop.taskbar.value(setting) {
+        Some(Value::On) => true,
+        Some(Value::Off) => false,
+        _ => default,
+    }
+}
+
+fn preview_chips(desktop: &Desktop) -> Vec<(&'static [u8], i32, &'static str)> {
+    let mut chips: Vec<(&[u8], i32, &str)> = vec![(asset!("small_panel"), 32, "")];
+    if preview_on(desktop, Setting::Widgets, true) {
+        chips.push((asset!("command_panel"), 32, ""));
+    }
+    match preview_number(desktop, Setting::Search, 2) {
+        0 => {}
+        1 => chips.push((asset!("small_search"), 32, "")),
+        3 => chips.push((asset!("small_search"), 92, "Tìm kiếm")),
+        _ => chips.push((asset!("small_search"), 140, "Tìm kiếm")),
+    }
+    if preview_on(desktop, Setting::TaskView, true) {
+        chips.push((asset!("layers"), 32, ""));
+    }
+    match preview_number(desktop, Setting::Combine, 0) {
+        // Không gộp: mỗi cửa sổ một nút, nên hai cửa sổ Explorer hiện tách nhau.
+        2 => chips.extend([
+            (&asset!("small_folder_blue")[..], 92, "Tài liệu"),
+            (&asset!("small_folder_blue")[..], 92, "Dự án"),
+            (&asset!("file")[..], 92, "Ghi chú"),
+        ]),
+        1 => chips.extend([
+            (&asset!("small_folder_blue")[..], 92, "Explorer"),
+            (&asset!("file")[..], 92, "Ghi chú"),
+        ]),
+        _ => chips.extend([
+            (&asset!("small_folder_blue")[..], 32, ""),
+            (&asset!("file")[..], 32, ""),
+        ]),
+    }
+    chips
+}
+
+// Nút Khôi phục nói trước nó sẽ trả lại bao nhiêu mục.
+fn restore_summary(desktop: &Desktop) -> String {
+    let count = Setting::ALL
+        .into_iter()
+        .filter(|&setting| desktop.taskbar.saved(setting).is_some())
+        .count()
+        + usize::from(desktop.fast.can_restore());
+    match count {
+        0 => "Chưa có mục nào để khôi phục.".into(),
+        _ => format!("{count} mục có thể khôi phục về giá trị trước khi áp dụng."),
+    }
+}
+
+// Chỉ hiện lưu ý của những mục người dùng đang đổi.
+fn caveats(desktop: &Desktop) -> [Option<&'static str>; 3] {
+    [
+        desktop
+            .taskbar
+            .changed(Setting::CombineSecondary)
+            .then_some("Gộp nút màn hình phụ chỉ có tác dụng khi taskbar hiện trên mọi màn hình."),
+        (desktop.taskbar.changed(Setting::Search)
+            && desktop.taskbar.value(Setting::Search) == Some(Value::Number(0)))
+        .then_some("Ẩn nút Search vẫn cho phép tìm bằng Win+S."),
+        desktop
+            .taskbar
+            .changed(Setting::Transparency)
+            .then_some("Hiệu ứng trong suốt áp dụng cho cả Start và các bề mặt Windows khác."),
+    ]
+}
+
+fn color(value: u32) -> COLORREF {
+    ((value & 255) << 16) | (value & 0xff00) | ((value >> 16) & 255)
+}
+
+pub(super) struct Canvas {
+    dc: HDC,
+    scale: f64,
+    dark: bool,
+}
+
+impl Canvas {
+    pub(super) fn new(dc: HDC, scale: f64, dark: bool) -> Self {
+        Self { dc, scale, dark }
+    }
+
+    fn surface(&self, value: u32) -> COLORREF {
+        color(if self.dark {
+            match value {
+                WHITE => 0x242830,
+                LINE => 0x3a424e,
+                SIDEBAR | CAPTION => 0x1b1f27,
+                SUBTLE => 0x2b313c,
+                SELECTED => 0x323c49,
+                ACCENT => 0x216cbe,
+                BLUE_TEXT => 0x17538f,
+                WARNING => 0x362a1a,
+                0xf2f6fc | 0xf2f6fa => 0x171b23,
+                0xf1f6f8 => 0x1d222c,
+                0xeff6ff | 0xe7f1fc => 0x233750,
+                0xefcf88 => 0x6a4d28,
+                0xa0b2c5 => 0x58677a,
+                _ => value,
+            }
+        } else {
+            value
+        })
+    }
+
+    fn ink(&self, value: u32) -> COLORREF {
+        color(if self.dark {
+            match value {
+                INK => 0xf0f2f6,
+                MUTED => 0xb8c0cd,
+                BLUE_TEXT => 0x8dc3ff,
+                AMBER => 0xf6ca83,
+                GREEN => 0x86d6b1,
+                _ => value,
+            }
+        } else {
+            value
+        })
+    }
+
+    fn fill(&self, rect: Rect, fill: u32) {
+        // SAFETY: The paint DC is borrowed for this call. FillRect does not take
+        // ownership of the brush and the local RECT remains valid.
+        unsafe {
+            let brush = CreateSolidBrush(self.surface(fill));
+            FillRect(self.dc, &rect.scaled(self.scale), brush);
+            DeleteObject(brush);
+        }
+    }
+
+    fn card(&self, rect: Rect, fill: u32, border: u32, radius: i32) {
+        let rect = rect.scaled(self.scale);
+        let diameter = (f64::from(radius * 2) * self.scale).round() as i32;
+        // SAFETY: Restore the previous objects before deleting brushes and pens.
+        unsafe {
+            let brush = CreateSolidBrush(self.surface(fill));
+            let pen = CreatePen(PS_SOLID, 1, self.surface(border));
+            if brush.is_null() || pen.is_null() {
+                DeleteObject(brush);
+                DeleteObject(pen);
+                return;
+            }
+            let old_brush = SelectObject(self.dc, brush);
+            let old_pen = SelectObject(self.dc, pen);
+            RoundRect(
+                self.dc,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                diameter,
+                diameter,
+            );
+            SelectObject(self.dc, old_pen);
+            SelectObject(self.dc, old_brush);
+            DeleteObject(pen);
+            DeleteObject(brush);
+        }
+    }
+
+    fn text(&self, rect: Rect, value: &str, size: i32, weight: i32, ink: u32, alignment: u32) {
+        if value.is_empty() {
+            return;
+        }
+        let mut rect = rect.scaled(self.scale);
+        let size = (f64::from(size) * self.scale).round().max(1.0) as i32;
+        let value: Vec<u16> = value.encode_utf16().collect();
+        // SAFETY: DrawTextW reads exactly value.len() UTF-16 units. The previous
+        // font is restored before the owned font is deleted.
+        unsafe {
+            let font = CreateFontW(
+                -size,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                DEFAULT_PITCH as u32,
+                w!("Segoe UI"),
+            );
+            let old = if font.is_null() {
+                null_mut()
+            } else {
+                SelectObject(self.dc, font)
+            };
+            let mode = SetBkMode(self.dc, TRANSPARENT as i32);
+            let previous_color = SetTextColor(self.dc, self.ink(ink));
+            DrawTextW(
+                self.dc,
+                value.as_ptr(),
+                value.len() as i32,
+                &mut rect,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | alignment,
+            );
+            SetTextColor(self.dc, previous_color);
+            SetBkMode(self.dc, mode);
+            if !font.is_null() {
+                SelectObject(self.dc, old);
+                DeleteObject(font);
+            }
+        }
+    }
+
+    fn label(&self, rect: Rect, value: &str, size: i32, weight: i32, ink: u32) {
+        self.text(rect, value, size, weight, ink, DT_LEFT);
+    }
+
+    fn image(&self, rect: Rect, image: &[u8], opacity: u8) {
+        let width = i32::from_le_bytes(image[0..4].try_into().unwrap());
+        let height = i32::from_le_bytes(image[4..8].try_into().unwrap());
+        let pixels = &image[8..];
+        assert_eq!(pixels.len(), width as usize * height as usize * 4);
+        let rect = rect.scaled(self.scale);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        // SAFETY: CreateDIBSection returns storage of exactly width * height *
+        // four bytes for this top-down BGRA bitmap. The embedded asset length
+        // is checked above. The memory DC and DIB are freed after the blend.
+        unsafe {
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() {
+                return;
+            }
+            let source = CreateCompatibleDC(self.dc);
+            if !source.is_null() {
+                copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+                if self.dark && width <= 80 {
+                    // DIB pixels are premultiplied. Keep alpha and brighten dark
+                    // icon pixels toward their alpha so they read on dark cards.
+                    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
+                    for pixel in pixels.chunks_exact_mut(4) {
+                        let alpha = pixel[3];
+                        if pixel[..3].iter().copied().max().unwrap_or(0) < alpha.saturating_sub(25)
+                        {
+                            for channel in &mut pixel[..3] {
+                                *channel += (alpha - *channel) / 2;
+                            }
+                        }
+                    }
+                }
+                let old = SelectObject(source, bitmap);
+                GdiAlphaBlend(
+                    self.dc,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    source,
+                    0,
+                    0,
+                    width,
+                    height,
+                    BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: opacity,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                    },
+                );
+                SelectObject(source, old);
+                DeleteDC(source);
+            }
+            DeleteObject(bitmap);
+        }
+    }
+
+    fn icon(&self, x: i32, y: i32, size: i32, image: &[u8]) {
+        self.image(Rect(x, y, size, size), image, 255);
+    }
+
+    pub(super) fn button(&self, desktop: &Desktop, button: &Button, focused: bool, pressed: bool) {
+        let Rect(_, _, width, height) = button.rect;
+        let bounds = Rect(0, 0, width, height);
+        let mut ink = INK;
+        match button.style {
+            Style::Caption(symbol) => {
+                self.fill(bounds, if pressed { SELECTED } else { CAPTION });
+                self.text(
+                    bounds,
+                    symbol,
+                    16,
+                    500,
+                    if button.enabled { INK } else { MUTED },
+                    DT_CENTER,
+                );
+            }
+            Style::Collapse => {
+                self.fill(bounds, SIDEBAR);
+                self.card(bounds, if pressed { SELECTED } else { WHITE }, LINE, 6);
+                self.icon(9, 9, 18, asset!("collapse"));
+            }
+            Style::Nav(index) => {
+                self.fill(bounds, SIDEBAR);
+                let active = super::NAV_PAGES.get(index) == Some(&desktop.page)
+                    || (index == NAV_ICONS.len() && desktop.page == Page::Appearance);
+                if active || pressed {
+                    self.card(bounds, SELECTED, SELECTED, 5);
+                }
+                if active {
+                    self.card(Rect(3, 12, 3, 16), ACCENT, ACCENT, 2);
+                }
+                if let Some(&(normal, selected)) = NAV_ICONS.get(index) {
+                    self.icon(15, 10, 19, if active { selected } else { normal });
+                } else {
+                    self.text(
+                        Rect(13, 0, 23, height),
+                        "⚙",
+                        19,
+                        400,
+                        if active { BLUE_TEXT } else { MUTED },
+                        DT_CENTER,
+                    );
+                }
+                if !desktop.collapsed {
+                    self.label(
+                        Rect(43, 0, width - 50, height),
+                        button.label,
+                        14,
+                        if active { 600 } else { 500 },
+                        INK,
+                    );
+                }
+            }
+            Style::Choice(selected) => {
+                self.fill(bounds, 0xf2f6fc);
+                self.card(
+                    bounds,
+                    if selected || pressed { 0xeff6ff } else { WHITE },
+                    if selected { ACCENT } else { LINE },
+                    6,
+                );
+                self.icon(
+                    12,
+                    (height - 17) / 2,
+                    17,
+                    if selected {
+                        asset!("radio_on")
+                    } else {
+                        asset!("radio_off")
+                    },
+                );
+                self.label(Rect(37, 0, width - 43, height), button.label, 14, 600, INK);
+            }
+            Style::Setting(setting) => {
+                let icon: &[u8] = match setting {
+                    Setting::Transparency => asset!("transparency"),
+                    Setting::Search => asset!("small_search"),
+                    _ => asset!("panel"),
+                };
+                self.fill(bounds, 0xf2f6fa);
+                self.taskbar_option(
+                    bounds,
+                    icon,
+                    button.label,
+                    &desktop.taskbar.status(setting),
+                    button.enabled && pressed,
+                );
+            }
+            Style::FastReveal => {
+                self.fill(bounds, 0xf2f6fa);
+                self.taskbar_option(
+                    bounds,
+                    asset!("fast"),
+                    "Hiện nhanh",
+                    if desktop.taskbar.busy() {
+                        "Đang xử lý…"
+                    } else {
+                        desktop.fast.status(desktop.auto_hide_selected())
+                    },
+                    button.enabled && desktop.fast.selected(),
+                );
+            }
+            Style::Quiet | Style::Secondary | Style::Primary => {
+                let surface = if matches!(button.style, Style::Quiet) {
+                    0xf2f6fa
+                } else {
+                    0xf1f6f8
+                };
+                self.fill(bounds, surface);
+                match button.style {
+                    Style::Quiet => {
+                        if pressed {
+                            self.card(bounds, SELECTED, SELECTED, 5);
+                        }
+                        ink = BLUE_TEXT;
+                    }
+                    Style::Secondary if button.enabled => {
+                        self.card(bounds, if pressed { SUBTLE } else { WHITE }, LINE, 5)
+                    }
+                    Style::Primary if button.enabled => {
+                        self.card(bounds, if pressed { BLUE_TEXT } else { ACCENT }, ACCENT, 5);
+                        ink = WHITE;
+                    }
+                    _ => {
+                        self.card(bounds, SUBTLE, LINE, 5);
+                        ink = MUTED;
+                    }
+                }
+                self.text(bounds, button.label, 13, 600, ink, DT_CENTER);
+            }
+        }
+        if focused {
+            let rect = Rect(3, 3, width - 6, height - 6).scaled(self.scale);
+            // SAFETY: The focus rectangle is confined to the owner-draw DC.
+            unsafe { DrawFocusRect(self.dc, &rect) };
+        }
+    }
+
+    fn setting(&self, rect: Rect, icon: &[u8], label: &str, status: &str, switch: Option<bool>) {
+        let Rect(x, y, width, height) = rect;
+        self.card(rect, WHITE, LINE, 6);
+        let size = if height == 46 && switch.is_none() {
+            18
+        } else {
+            19
+        };
+        self.icon(x + 16, y + (height - size) / 2, size, icon);
+        self.label(Rect(x + 47, y, width - 250, height), label, 14, 600, INK);
+        let right = if height == 46 { 63 } else { 15 };
+        self.text(
+            Rect(x + width - 233, y, 233 - right, height),
+            status,
+            13,
+            400,
+            MUTED,
+            DT_RIGHT,
+        );
+        if height == 46 {
+            let on = switch == Some(true);
+            let switch_x = x + width - 53;
+            let switch_y = y + (height - 20) / 2;
+            let track = if on { ACCENT } else { WHITE };
+            let knob = match switch {
+                Some(true) => 0xfafcff,
+                Some(false) => MUTED,
+                None => 0xaab1b8,
+            };
+            self.card(
+                Rect(switch_x, switch_y, 40, 20),
+                track,
+                if on { ACCENT } else { knob },
+                10,
+            );
+            self.card(
+                Rect(switch_x + if on { 24 } else { 4 }, switch_y + 4, 12, 12),
+                knob,
+                knob,
+                6,
+            );
+        }
+    }
+
+    fn taskbar_option(&self, rect: Rect, icon: &[u8], name: &str, value: &str, selected: bool) {
+        let Rect(x, y, width, height) = rect;
+        self.card(rect, if selected { SELECTED } else { WHITE }, LINE, 6);
+        self.icon(x + 13, y + 13, 20, icon);
+        self.label(Rect(x + 43, y + 3, width - 54, 22), name, 14, 600, INK);
+        self.label(
+            Rect(x + 43, y + 23, width - 54, height - 25),
+            value,
+            12,
+            400,
+            MUTED,
+        );
+    }
+
+    fn taskbar(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let half = (width - 12) / 2;
+        self.taskbar_option(
+            Rect(x + half + 12, 215, half, 46),
+            asset!("switch_apps"),
+            "Hiện Taskbar sau Alt+Tab",
+            "Chế độ thử nghiệm",
+            false,
+        );
+        self.label(
+            Rect(x + 260, 118, width - 260, 36),
+            if super::taskbar::PRESET_VERIFIED.is_empty() {
+                "Hai preset chờ kết quả TS-01, TS-02 và TS-07 trên 25H2 và 26H2."
+            } else {
+                "Bấm tên preset để áp dụng ngay các mục đã được kiểm chứng."
+            },
+            13,
+            400,
+            MUTED,
+        );
+        let mut lines = 0;
+        for note in [restore_summary(desktop)]
+            .into_iter()
+            .chain(caveats(desktop).into_iter().flatten().map(str::to_string))
+        {
+            self.label(Rect(x, 456 + lines * 21, width, 21), &note, 13, 400, MUTED);
+            lines += 1;
+        }
+        let details_y = (456 + lines * 21 + 6).min(520);
+        self.operation_details(desktop, x, details_y, width);
+        let top = details_y + desktop.taskbar.details.len().min(3) as i32 * 22 + 10;
+        if footer - 20 - top >= 96 {
+            self.taskbar_preview(desktop, x, top, width, footer - 20 - top);
+        }
+        self.label(
+            Rect(x, footer, width - 330, 34),
+            if desktop.taskbar.feedback.is_empty() {
+                ""
+            } else {
+                &desktop.taskbar.feedback
+            },
+            13,
+            400,
+            MUTED,
+        );
+    }
+
+    fn operation_details(&self, desktop: &Desktop, x: i32, y: i32, width: i32) {
+        for (index, detail) in desktop.taskbar.details.iter().take(3).enumerate() {
+            self.label(
+                Rect(x, y + index as i32 * 22, width, 22),
+                detail,
+                13,
+                400,
+                AMBER,
+            );
+        }
+    }
+
+    fn preview_chip(&self, rect: Rect, icon: &[u8], text: &str) {
+        let Rect(cx, cy, cw, ch) = rect;
+        self.card(rect, WHITE, SUBTLE, 4);
+        self.icon(cx + 7, cy + (ch - 16) / 2, 16, icon);
+        if !text.is_empty() {
+            self.label(Rect(cx + 29, cy, cw - 33, ch), text, 11, 400, INK);
+        }
+    }
+
+    // Dải xem trước vẽ taskbar theo đúng giá trị sẽ có sau khi bấm Áp dụng.
+    fn taskbar_preview(&self, desktop: &Desktop, x: i32, y: i32, width: i32, height: i32) {
+        self.card(Rect(x, y, width, height), WHITE, LINE, 6);
+        self.label(Rect(x + 16, y + 10, 300, 20), "Xem trước", 13, 600, INK);
+        let strip = Rect(x + 16, y + height - 64, width - 32, 48);
+        self.card(strip, 0xeef2f7, SUBTLE, 6);
+        let chips = preview_chips(desktop);
+        let spacing = 6;
+        let total: i32 = chips.iter().map(|chip| chip.1 + spacing).sum::<i32>() - spacing;
+        let mut chip_x = if preview_number(desktop, Setting::Alignment, 1) == 0 {
+            strip.0 + 10
+        } else {
+            strip.0 + (strip.2 - total) / 2
+        };
+        for (icon, chip_width, text) in chips {
+            self.preview_chip(Rect(chip_x, strip.1 + 8, chip_width, 32), icon, text);
+            chip_x += chip_width + spacing;
+        }
+        self.text(
+            Rect(strip.0 + strip.2 - 70, strip.1, 56, 48),
+            "20:45",
+            11,
+            400,
+            MUTED,
+            DT_RIGHT,
+        );
+    }
+
+    fn explorer_preview(&self, x: i32, y: i32, width: i32) {
+        self.card(Rect(x, y, width, 309), WHITE, LINE, 6);
+        self.label(Rect(x + 16, y + 12, 140, 27), "Xem trước", 17, 600, INK);
+        self.card(
+            Rect(x + width - 137, y + 15, 121, 24),
+            0xe7f1fc,
+            0xe7f1fc,
+            4,
+        );
+        self.text(
+            Rect(x + width - 137, y + 15, 121, 24),
+            "Mặc định Windows",
+            12,
+            600,
+            BLUE_TEXT,
+            DT_CENTER,
+        );
+        let x = x + 16;
+        let y = y + 49;
+        let width = width - 32;
+        self.card(Rect(x, y, width, 246), WHITE, LINE, 8);
+        self.card(Rect(x + 1, y + 1, width - 2, 86), SUBTLE, SUBTLE, 7);
+        self.fill(Rect(x + 1, y + 45, width - 2, 42), SUBTLE);
+        self.card(Rect(x + 9, y + 8, 99, 32), WHITE, WHITE, 5);
+        self.icon(x + 18, y + 16, 15, asset!("tab_folder"));
+        self.label(Rect(x + 42, y + 8, 48, 32), "Tài liệu", 12, 600, INK);
+        self.label(Rect(x + 89, y + 8, 15, 32), "×", 14, 400, INK);
+        self.icon(x + 119, y + 17, 15, asset!("plus"));
+        self.icon(x + 10, y + 60, 16, asset!("left"));
+        self.icon(x + 34, y + 60, 16, asset!("right"));
+        self.card(Rect(x + 58, y + 53, width - 190, 27), WHITE, WHITE, 5);
+        self.icon(x + 67, y + 59, 14, asset!("address_folder"));
+        self.label(
+            Rect(x + 89, y + 53, width - 215, 27),
+            "Máy tính này  ›  Tài liệu",
+            12,
+            400,
+            INK,
+        );
+        self.card(Rect(x + width - 125, y + 54, 115, 25), WHITE, WHITE, 5);
+        self.icon(x + width - 117, y + 60, 12, asset!("small_search"));
+        self.label(
+            Rect(x + width - 100, y + 54, 90, 25),
+            "Tìm trong Tài liệu",
+            11,
+            400,
+            MUTED,
+        );
+        for (offset, icon, label) in [
+            (12, asset!("command_plus"), "Mới"),
+            (71, asset!("command_layers"), "Sắp xếp"),
+            (153, asset!("command_panel"), "Xem"),
+        ] {
+            self.icon(x + offset, y + 98, 15, icon);
+            self.label(Rect(x + offset + 21, y + 88, 59, 35), label, 12, 400, INK);
+        }
+        self.label(Rect(x + 216, y + 88, 32, 35), "···", 14, 600, INK);
+        self.fill(Rect(x + 1, y + 123, width - 2, 1), LINE);
+        self.card(Rect(x + 1, y + 124, 132, 121), SUBTLE, SUBTLE, 7);
+        self.fill(Rect(x + 6, y + 124, 127, 115), SUBTLE);
+        for (offset, icon, label, ink) in [
+            (9, asset!("small_panel"), "Trang chủ", MUTED),
+            (33, asset!("small_folder_blue"), "Tài liệu", BLUE_TEXT),
+            (57, asset!("small_folder"), "Tải xuống", MUTED),
+        ] {
+            self.icon(x + 11, y + 125 + offset, 13, icon);
+            self.label(Rect(x + 30, y + 123 + offset, 99, 16), label, 11, 400, ink);
+        }
+        self.label(Rect(x + 145, y + 131, 120, 24), "Tên", 11, 600, MUTED);
+        self.fill(Rect(x + 145, y + 156, width - 157, 1), LINE);
+        for (offset, icon, label) in [
+            (0, asset!("small_folder"), "Dự án"),
+            (21, asset!("file"), "Ghi chú.txt"),
+            (42, asset!("file"), "Kế hoạch.txt"),
+        ] {
+            self.icon(x + 145, y + 165 + offset, 13, icon);
+            self.label(
+                Rect(x + 164, y + 163 + offset, 120, 17),
+                label,
+                11,
+                400,
+                INK,
+            );
+        }
+    }
+
+    fn explorer(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        self.card(Rect(x, 118, width, 39), WARNING, 0xefcf88, 6);
+        self.icon(x + 16, 128, 19, asset!("warning"));
+        let build = desktop
+            .build
+            .map(|version| format!(" · {}.{}", version.build, version.revision))
+            .unwrap_or_default();
+        self.label(
+            Rect(x + 47, 118, width - 53, 39),
+            &format!("Bản dựng chưa hỗ trợ mod Explorer{build}"),
+            14,
+            600,
+            AMBER,
+        );
+        let preview = width * 3 / 5;
+        self.explorer_preview(x, 173, preview);
+        let side = x + preview + 20;
+        self.card(Rect(side, 173, x + width - side, 178), WHITE, LINE, 6);
+        self.label(Rect(side + 19, 189, 190, 32), "Xanh chàm", 24, 700, INK);
+        self.fill(Rect(side + 19, 231, x + width - side - 38, 1), LINE);
+        self.label(
+            Rect(side + 19, 241, 160, 17),
+            "VÙNG TÙY CHỈNH",
+            12,
+            600,
+            MUTED,
+        );
+        for (index, label) in ["Dải tab", "Thanh địa chỉ", "Thanh lệnh"]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 268 + index as i32 * 25;
+            self.icon(side + 19, y + 1, 14, asset!("check"));
+            self.label(Rect(side + 40, y, 155, 17), label, 13, 400, INK);
+        }
+        self.icon(x + 1, footer + 8, 17, asset!("shield_amber"));
+        self.label(
+            Rect(x + 26, footer, 190, 34),
+            "Mod đang tắt",
+            13,
+            400,
+            AMBER,
+        );
+    }
+
+    fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let mut rows: Vec<_> = Setting::ALL
+            .into_iter()
+            .filter_map(|setting| desktop.taskbar.saved(setting).map(|saved| (setting, saved)))
+            .map(|(setting, (record, current))| {
+                let status = match current {
+                    None => "Không dùng được",
+                    Some(value) if value == record.original => "Đã về giá trị gốc",
+                    Some(value) if conflicts(record, value) => "Xung đột",
+                    Some(_) if record.pending => "Chờ kiểm tra lại",
+                    Some(_) => "Sẵn sàng",
+                };
+                (
+                    label(setting),
+                    value_label(setting, current),
+                    value_label(setting, Some(record.original)),
+                    status,
+                )
+            })
+            .collect();
+        if desktop.fast.can_restore() {
+            rows.push((
+                "Hiện nhanh",
+                if desktop.fast.running() {
+                    "Bật".into()
+                } else {
+                    "Đang xử lý…".into()
+                },
+                "Tắt".into(),
+                "Sẵn sàng",
+            ));
+        }
+        let count = rows.len();
+        let row_height = 36;
+        self.label(Rect(x, 116, width, 25), "Cài đặt đã lưu", 18, 600, INK);
+        self.card(
+            Rect(x, 152, width, 41 + row_height * count.max(1) as i32),
+            WHITE,
+            LINE,
+            6,
+        );
+        self.card(Rect(x + 1, 153, width - 2, 40), SUBTLE, SUBTLE, 5);
+        self.fill(Rect(x + 1, 181, width - 2, 12), SUBTLE);
+        for (position, label) in [
+            (40, "CÀI ĐẶT"),
+            (width * 41 / 100, "HIỆN TẠI"),
+            (width * 59 / 100, "TRƯỚC KHI ÁP DỤNG"),
+            (width * 78 / 100, "TRẠNG THÁI"),
+        ] {
+            self.label(Rect(x + position, 153, 160, 40), label, 11, 600, MUTED);
+        }
+        if rows.is_empty() {
+            self.label(
+                Rect(x + 40, 193, width - 80, row_height),
+                "Chưa có cài đặt để khôi phục.",
+                14,
+                400,
+                MUTED,
+            );
+        }
+        for (index, (name, current, original, status)) in rows.into_iter().enumerate() {
+            let y = 193 + index as i32 * row_height;
+            if index > 0 {
+                self.fill(Rect(x, y, width, 1), LINE);
+            }
+            self.label(
+                Rect(x + 40, y, width * 41 / 100 - 51, row_height),
+                name,
+                13,
+                600,
+                INK,
+            );
+            self.label(
+                Rect(x + width * 41 / 100, y, width * 17 / 100, row_height),
+                &current,
+                13,
+                400,
+                INK,
+            );
+            self.label(
+                Rect(x + width * 59 / 100, y, width * 18 / 100, row_height),
+                &original,
+                13,
+                400,
+                INK,
+            );
+            self.label(
+                Rect(x + width * 78 / 100, y, width * 21 / 100, row_height),
+                status,
+                13,
+                600,
+                if status == "Xung đột" {
+                    AMBER
+                } else {
+                    MUTED
+                },
+            );
+        }
+        self.icon(x + 1, footer + 8, 17, asset!("shield"));
+        let summary = if desktop.taskbar.feedback.is_empty() {
+            format!("{count} mục có thể khôi phục")
+        } else {
+            desktop.taskbar.feedback.clone()
+        };
+        self.operation_details(desktop, x, 205 + row_height * count.max(1) as i32, width);
+        self.label(
+            Rect(x + 26, footer, width - 350, 34),
+            &summary,
+            13,
+            400,
+            MUTED,
+        );
+    }
+
+    fn background(&self, desktop: &Desktop, x: i32, width: i32) {
+        let left = width * 3 / 5 - 6;
+        let right = x + left + 20;
+        self.label(Rect(x, 121, left, 25), "Trạng thái", 18, 600, INK);
+        for (i, (icon, label, value)) in [
+            (
+                &asset!("panel")[..],
+                "Khi đóng cửa sổ",
+                if desktop.tray {
+                    "Thu về khay"
+                } else {
+                    "Thoát"
+                },
+            ),
+            (
+                &asset!("background_panel")[..],
+                "Biểu tượng khay",
+                if desktop.tray {
+                    "Đã đăng ký"
+                } else {
+                    "Không dùng được"
+                },
+            ),
+            (
+                &asset!("background_shield")[..],
+                "Preset Explorer",
+                "Đang tắt",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.setting(
+                Rect(x, 158 + 62 * i as i32, left, 55),
+                icon,
+                label,
+                value,
+                None,
+            );
+        }
+        self.card(Rect(right, 126, x + width - right, 230), WHITE, LINE, 6);
+        self.label(
+            Rect(right + 16, 139, 215, 27),
+            "Menu khay hệ thống",
+            18,
+            600,
+            INK,
+        );
+        self.card(Rect(right + 16, 174, 258, 167), WHITE, LINE, 8);
+        self.card(Rect(right + 32, 189, 23, 23), ACCENT, ACCENT, 4);
+        self.icon(right + 36, 193, 15, asset!("logo"));
+        self.label(
+            Rect(right + 64, 189, 189, 23),
+            "CustomizeWindows",
+            13,
+            600,
+            INK,
+        );
+        self.icon(right + 32, 229, 19, asset!("panel"));
+        self.label(
+            Rect(right + 61, 223, 200, 30),
+            "Mở CustomizeWindows",
+            13,
+            400,
+            INK,
+        );
+        self.icon(right + 34, 267, 15, asset!("tab_folder"));
+        self.label(
+            Rect(right + 61, 261, 200, 29),
+            "Tắt preset Explorer",
+            13,
+            400,
+            MUTED,
+        );
+        self.fill(Rect(right + 25, 294, 239, 1), LINE);
+        self.icon(right + 33, 309, 18, asset!("fast"));
+        self.label(Rect(right + 61, 302, 200, 29), "Thoát", 13, 400, INK);
+    }
+}
+
+pub(super) fn opacity_bounds(desktop: &Desktop, viewport: &Viewport) -> RECT {
+    Rect(
+        desktop.slider_x() - 8,
+        SLIDER_Y - 14,
+        SLIDER_WIDTH + 116,
+        32,
+    )
+    .scaled(viewport.scale)
+}
+
+pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
+    let canvas = Canvas::new(dc, viewport.scale, desktop.dark);
+    let slider = desktop.slider_x();
+    canvas.fill(
+        Rect(slider - 8, SLIDER_Y - 14, SLIDER_WIDTH + 116, 32),
+        WHITE,
+    );
+    canvas.card(
+        Rect(slider, SLIDER_Y, SLIDER_WIDTH, 4),
+        0xa0b2c5,
+        0xa0b2c5,
+        2,
+    );
+    let current = i32::from(desktop.opacity) * SLIDER_WIDTH / 100;
+    canvas.card(Rect(slider, SLIDER_Y, current, 4), ACCENT, ACCENT, 2);
+    canvas.card(
+        Rect(slider + current - 7, SLIDER_Y - 5, 14, 14),
+        0xfafcff,
+        ACCENT,
+        7,
+    );
+    canvas.text(
+        Rect(slider + SLIDER_WIDTH + 51, SLIDER_Y - 10, 45, 25),
+        &format!("{}%", desktop.opacity),
+        11,
+        600,
+        INK,
+        DT_CENTER,
+    );
+}
+
+pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport) {
+    let canvas = Canvas::new(dc, viewport.scale, desktop.dark);
+    let right = viewport.width - WIDTH;
+    let footer = viewport.height - 46;
+    // SAFETY: COLOR_WINDOW is a valid system color constant.
+    let system = if desktop.dark {
+        color(0x171b23)
+    } else {
+        unsafe { GetSysColor(COLOR_WINDOW) }
+    };
+    // SAFETY: This RECT is writable and the window is still handling its paint
+    // message. Fill the area beyond the fitted layout too.
+    unsafe {
+        let mut client = RECT::default();
+        GetClientRect(window, &mut client);
+        let brush = CreateSolidBrush(system);
+        FillRect(dc, &client, brush);
+        DeleteObject(brush);
+    }
+    canvas.fill(Rect(0, 0, viewport.width, viewport.height), WHITE);
+    canvas.image(
+        Rect(0, 0, viewport.width, viewport.height),
+        asset!("wallpaper"),
+        if desktop.dark { 13 } else { 46 },
+    );
+    canvas.fill(Rect(0, 0, viewport.width, 44), CAPTION);
+    canvas.fill(
+        Rect(0, 44, desktop.left() - 36, viewport.height - 44),
+        SIDEBAR,
+    );
+    canvas.fill(
+        Rect(
+            desktop.left() - 36,
+            footer - 11,
+            viewport.width - desktop.left() + 36,
+            57,
+        ),
+        0xf1f6f8,
+    );
+    canvas.fill(
+        Rect(
+            desktop.left() - 36,
+            footer - 11,
+            viewport.width - desktop.left() + 36,
+            1,
+        ),
+        LINE,
+    );
+    canvas.card(Rect(16, 9, 25, 25), ACCENT, ACCENT, 4);
+    canvas.icon(21, 14, 15, asset!("logo"));
+    canvas.label(Rect(50, 0, 220, 44), "CustomizeWindows", 13, 600, INK);
+    if !desktop.collapsed {
+        canvas.label(
+            Rect(10, viewport.height - 30, 190, 16),
+            "Windows 11 · x64",
+            12,
+            400,
+            MUTED,
+        );
+    }
+    let x = desktop.left();
+    let width = viewport.width - 36 - x;
+    let title = match desktop.page {
+        Page::Taskbar => "Taskbar",
+        Page::Explorer => "File Explorer",
+        Page::Restore => "Khôi phục cài đặt",
+        Page::Background => "Chạy nền",
+        Page::Appearance => "Cài đặt",
+    };
+    canvas.label(Rect(x, 65, width, 36), title, 32, 600, INK);
+    match desktop.page {
+        Page::Taskbar => {
+            canvas.text(
+                Rect(1009 + right, 71, 127, 24),
+                if desktop.can_apply() {
+                    "Chờ áp dụng"
+                } else {
+                    ""
+                },
+                12,
+                600,
+                BLUE_TEXT,
+                DT_RIGHT,
+            );
+            canvas.taskbar(desktop, x, width, footer);
+        }
+        Page::Explorer => canvas.explorer(desktop, x, width, footer),
+        Page::Restore => canvas.restore(desktop, x, width, footer),
+        Page::Background => {
+            canvas.text(
+                Rect(1010 + right, 71, 126, 24),
+                "Đang chạy",
+                12,
+                600,
+                GREEN,
+                DT_RIGHT,
+            );
+            canvas.background(desktop, x, width);
+        }
+        Page::Appearance => {
+            canvas.card(Rect(x, 118, width, 68), WHITE, LINE, 6);
+            canvas.label(Rect(x + 15, 119, 196, 66), "Độ mờ cửa sổ", 16, 600, INK);
+            canvas.card(Rect(x, 206, width, 91), WHITE, LINE, 6);
+            canvas.label(Rect(x + 15, 212, 180, 27), "Chủ đề", 16, 600, INK);
+            draw_opacity(desktop, dc, &viewport);
+            if let Some(error) = &desktop.appearance_error {
+                canvas.label(Rect(x, 313, width, 26), error, 13, 400, AMBER);
+            }
+        }
+    }
+}

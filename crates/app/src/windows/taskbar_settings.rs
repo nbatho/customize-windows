@@ -1,0 +1,545 @@
+//! Win32 Taskbar settings and the per-user restore journal.
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+
+use customize_windows_core::taskbar::WindowsBuild;
+use customize_windows_core::taskbar_settings::{
+    Record, Records, SETTING_COUNT, Setting, Transaction, Value,
+};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use windows_sys::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::UI::Shell::{ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
+use windows_sys::w;
+
+use super::reveal;
+
+const PERSONALIZE: *const u16 =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+const ADVANCED: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+const SEARCH: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Search");
+const WIDGETS_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Dsh");
+const EXPLORER_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer");
+const SEARCH_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search");
+// Keep the journal path stable so a single atomic replacement upgrades CWT1.
+const FILE: &str = "taskbar-restore-v1.bin";
+
+fn registry_location(setting: Setting) -> Option<(*const u16, *const u16)> {
+    Some(match setting {
+        Setting::AutoHide => return None,
+        Setting::Transparency => (PERSONALIZE, w!("EnableTransparency")),
+        Setting::Alignment => (ADVANCED, w!("TaskbarAl")),
+        Setting::Combine => (ADVANCED, w!("TaskbarGlomLevel")),
+        Setting::CombineSecondary => (ADVANCED, w!("MMTaskbarGlomLevel")),
+        Setting::Search => (SEARCH, w!("SearchboxTaskbarMode")),
+        Setting::Widgets => (ADVANCED, w!("TaskbarDa")),
+        Setting::TaskView => (ADVANCED, w!("ShowTaskViewButton")),
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Settings {
+    build: Option<WindowsBuild>,
+}
+
+impl Settings {
+    pub(super) fn new(build: Option<WindowsBuild>) -> Self {
+        Self { build }
+    }
+
+    fn check(self, setting: Setting) -> io::Result<()> {
+        if !self.build.is_some_and(WindowsBuild::is_lab_target) {
+            return Err(unavailable("Bản dựng Windows chưa hỗ trợ"));
+        }
+        if matches!(setting, Setting::AutoHide | Setting::Transparency) {
+            return Ok(());
+        }
+        appbar()?;
+        match setting {
+            Setting::Widgets => {
+                if read_dword(
+                    HKEY_LOCAL_MACHINE,
+                    WIDGETS_POLICY,
+                    w!("AllowNewsAndInterests"),
+                )? == Some(0)
+                    || read_dword(
+                        HKEY_LOCAL_MACHINE,
+                        WIDGETS_POLICY,
+                        w!("DisableWidgetsBoard"),
+                    )? == Some(1)
+                {
+                    return Err(unavailable("Chính sách Windows đã tắt Widgets"));
+                }
+                check_widgets_package()?;
+            }
+            Setting::TaskView => {
+                for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+                    if read_dword(root, EXPLORER_POLICY, w!("HideTaskViewButton"))? == Some(1) {
+                        return Err(unavailable("Chính sách Windows đã ẩn nút Task View"));
+                    }
+                }
+            }
+            Setting::Search
+                if read_dword(HKEY_LOCAL_MACHINE, SEARCH_POLICY, w!("SearchOnTaskbarMode"))?
+                    .is_some() =>
+            {
+                return Err(unavailable(
+                    "Chính sách Windows kiểm soát kiểu hiển thị Search",
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(self, setting: Setting) -> io::Result<Value> {
+        self.check(setting)?;
+        if let Some((path, name)) = registry_location(setting) {
+            return decode_setting(setting, read_dword(HKEY_CURRENT_USER, path, name)?);
+        }
+        let (_, state) = appbar()?;
+        Ok(if state & ABS_AUTOHIDE as usize != 0 {
+            Value::On
+        } else {
+            Value::Off
+        })
+    }
+
+    fn write(self, setting: Setting, value: Value) -> io::Result<()> {
+        self.check(setting)?;
+        if let Some((path, name)) = registry_location(setting) {
+            write_dword(path, name, value)?;
+            notify_shell(if setting == Setting::Transparency {
+                w!("ImmersiveColorSet")
+            } else {
+                w!("TraySettings")
+            });
+            Ok(())
+        } else {
+            write_auto_hide(value)
+        }
+    }
+}
+
+fn unavailable(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, reason)
+}
+
+fn check_widgets_package() -> io::Result<()> {
+    let (mut count, mut length) = (0, 0);
+    // SAFETY: The family name has static storage. Zero lengths and null arrays
+    // request the counts only for packages registered to the current user.
+    let status = unsafe {
+        GetPackagesByPackageFamily(
+            w!("MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy"),
+            &mut count,
+            null_mut(),
+            &mut length,
+            null_mut(),
+        )
+    };
+    if status != ERROR_INSUFFICIENT_BUFFER {
+        registry_result(status)?;
+    }
+    if count == 0 {
+        return Err(unavailable(
+            "Tài khoản này chưa có Windows Web Experience Pack",
+        ));
+    }
+    Ok(())
+}
+
+fn appbar() -> io::Result<(HWND, usize)> {
+    let window = reveal::taskbar();
+    if window.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "Taskbar chưa sẵn sàng",
+        ));
+    }
+    let state = reveal::taskbar_state(window);
+    if reveal::taskbar() != window {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "Taskbar vừa khởi động lại",
+        ));
+    }
+    Ok((window, state))
+}
+
+fn write_auto_hide(value: Value) -> io::Result<()> {
+    let (window, state) = appbar()?;
+    let bit = ABS_AUTOHIDE as usize;
+    let state = if value.enabled() {
+        state | bit
+    } else {
+        state & !bit
+    };
+    let mut info = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: window,
+        lParam: state as isize,
+        ..APPBARDATA::default()
+    };
+    // SAFETY: The initialized request contains the current shell handle and
+    // preserves the AppBar state bits unrelated to auto-hide.
+    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut info) };
+    // The API returns TRUE even when a state change cannot be observed.
+    // The caller verifies by reading again through ABM_GETSTATE.
+    Ok(())
+}
+
+fn registry_result(status: u32) -> io::Result<()> {
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status as i32))
+    }
+}
+
+fn read_dword(root: HKEY, path: *const u16, name: *const u16) -> io::Result<Option<u32>> {
+    let mut data = 0u32;
+    let mut bytes = size_of::<u32>() as u32;
+    // SAFETY: All names are static and the initialized DWORD buffer has its
+    // exact byte size. The predefined root handle requires no close.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            path,
+            name,
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut bytes,
+        )
+    };
+    if matches!(status, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        return Ok(None);
+    }
+    registry_result(status)?;
+    Ok(Some(data))
+}
+
+fn decode_setting(setting: Setting, data: Option<u32>) -> io::Result<Value> {
+    match (setting, data) {
+        (_, None) => Ok(Value::Missing),
+        (Setting::Transparency | Setting::Widgets | Setting::TaskView, Some(0)) => Ok(Value::Off),
+        (Setting::Transparency | Setting::Widgets | Setting::TaskView, Some(1)) => Ok(Value::On),
+        (Setting::Transparency, Some(_)) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Giá trị trong suốt khác 0/1",
+        )),
+        (_, Some(data)) => Ok(Value::Number(data)),
+    }
+}
+
+fn write_dword(path: *const u16, name: *const u16, value: Value) -> io::Result<()> {
+    // SAFETY: The HKCU names are static. The DWORD and its byte count match
+    // REG_DWORD and remain valid for the synchronous call.
+    let status = unsafe {
+        let data = match value {
+            Value::Missing => {
+                return match RegDeleteKeyValueW(HKEY_CURRENT_USER, path, name) {
+                    ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+                    status => registry_result(status),
+                };
+            }
+            Value::Off => 0,
+            Value::On => 1,
+            Value::Number(data) => data,
+        };
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            path,
+            name,
+            REG_DWORD,
+            (&data as *const u32).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    registry_result(status)
+}
+
+fn notify_shell(section: *const u16) {
+    // SAFETY: All callers pass a static, NUL-terminated UTF-16 section name.
+    // The transaction already runs on a worker so listeners can be waited on.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            section as isize,
+            SMTO_ABORTIFHUNG,
+            100,
+            null_mut(),
+        );
+    }
+}
+
+pub(super) fn directory() -> io::Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(path).join("CustomizeWindows"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Không tìm thấy LocalAppData"))
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Mốc khôi phục Taskbar không hợp lệ",
+    )
+}
+
+const VALUE_BYTES: usize = 5;
+const ROW_BYTES: usize = 1 + 3 * VALUE_BYTES;
+const JOURNAL_BYTES: usize = 4 + ROW_BYTES * SETTING_COUNT;
+
+fn decode_value(bytes: &[u8]) -> io::Result<Value> {
+    match bytes {
+        [0] | [0, 0, 0, 0, 0] => Ok(Value::Off),
+        [1] | [1, 0, 0, 0, 0] => Ok(Value::On),
+        [2] | [2, 0, 0, 0, 0] => Ok(Value::Missing),
+        [3, a, b, c, d] => Ok(Value::Number(u32::from_le_bytes([*a, *b, *c, *d]))),
+        _ => Err(invalid()),
+    }
+}
+
+fn encode_value(value: Value) -> [u8; VALUE_BYTES] {
+    let (tag, number) = match value {
+        Value::Off => (0, 0),
+        Value::On => (1, 0),
+        Value::Missing => (2, 0),
+        Value::Number(number) => (3, number),
+    };
+    let [a, b, c, d] = number.to_le_bytes();
+    [tag, a, b, c, d]
+}
+
+fn read_records(path: &Path) -> io::Result<Records> {
+    match fs::read(path) {
+        Ok(bytes) => decode_records(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok([None; SETTING_COUNT]),
+        Err(error) => Err(error),
+    }
+}
+
+fn decode_records(bytes: &[u8]) -> io::Result<Records> {
+    let value_bytes = match bytes.get(..4) {
+        Some(b"CWT1") if bytes.len() == 12 => 1,
+        Some(b"CWT2") if bytes.len() == JOURNAL_BYTES => VALUE_BYTES,
+        _ => return Err(invalid()),
+    };
+    let mut records = [None; SETTING_COUNT];
+    for (setting, row) in Setting::ALL
+        .into_iter()
+        .zip(bytes[4..].chunks_exact(1 + 3 * value_bytes))
+    {
+        if row.iter().all(|&byte| byte == 0) {
+            continue;
+        }
+        if !matches!(row[0], 1 | 2) {
+            return Err(invalid());
+        }
+        let value = |index| {
+            let start = 1 + index * value_bytes;
+            let value = decode_value(&row[start..start + value_bytes])?;
+            if setting.accepts(value)
+                || (matches!(value, Value::Number(_))
+                    && !matches!(setting, Setting::AutoHide | Setting::Transparency))
+            {
+                Ok(value)
+            } else {
+                Err(invalid())
+            }
+        };
+        records[setting as usize] = Some(Record {
+            original: value(0)?,
+            previous: value(1)?,
+            intended: value(2)?,
+            pending: row[0] == 2,
+        });
+    }
+    Ok(records)
+}
+
+fn encode_records(records: &Records) -> [u8; JOURNAL_BYTES] {
+    let mut bytes = [0; JOURNAL_BYTES];
+    bytes[..4].copy_from_slice(b"CWT2");
+    for (record, row) in records.iter().zip(bytes[4..].chunks_exact_mut(ROW_BYTES)) {
+        if let Some(record) = record {
+            row[0] = if record.pending { 2 } else { 1 };
+            for (value, field) in [record.original, record.previous, record.intended]
+                .into_iter()
+                .zip(row[1..].chunks_exact_mut(VALUE_BYTES))
+            {
+                field.copy_from_slice(&encode_value(value));
+            }
+        }
+    }
+    bytes
+}
+
+pub(super) fn saved_records() -> io::Result<Records> {
+    read_records(&directory()?.join(FILE))
+}
+
+pub(super) struct LockedSettings {
+    settings: Settings,
+    path: PathBuf,
+    _lock: File,
+}
+
+impl LockedSettings {
+    pub(super) fn open(settings: Settings) -> io::Result<(Self, Records)> {
+        let folder = directory()?;
+        fs::create_dir_all(&folder)?;
+        // An exclusive share mode serializes the full read/write/verify operation.
+        // Windows releases the lock if the app is interrupted.
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(folder.join("taskbar.lock"))?;
+        let path = folder.join(FILE);
+        let records = read_records(&path)?;
+        Ok((
+            Self {
+                settings,
+                path,
+                _lock: lock,
+            },
+            records,
+        ))
+    }
+}
+
+impl Transaction for LockedSettings {
+    fn read(&self, setting: Setting) -> io::Result<Value> {
+        self.settings.read(setting)
+    }
+
+    fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+        self.settings.write(setting, value)
+    }
+
+    fn save(&self, records: &Records) -> io::Result<()> {
+        let bytes = encode_records(records);
+        let temp = self.path.with_extension("tmp");
+        {
+            let mut file = File::create(&temp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
+        };
+        // SAFETY: Both paths are NUL-terminated and remain valid through this
+        // synchronous same-directory replacement. The exclusive lock is held.
+        if unsafe {
+            MoveFileExW(
+                wide(&temp).as_ptr(),
+                wide(&self.path).as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // Mốc phải đọc lại được trước khi ghi thay đổi đầu tiên (ca RV-15).
+        if fs::read(&self.path)? != bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Mốc khôi phục đọc lại không khớp",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_existing_cwt1_without_initializing_new_settings() {
+        let legacy = *b"CWT1\x01\x00\x01\x01\x02\x02\x00\x01";
+        let records = decode_records(&legacy).unwrap();
+        assert_eq!(
+            records[Setting::AutoHide as usize],
+            Some(Record {
+                original: Value::Off,
+                previous: Value::On,
+                intended: Value::On,
+                pending: false,
+            })
+        );
+        assert_eq!(
+            records[Setting::Transparency as usize],
+            Some(Record {
+                original: Value::Missing,
+                previous: Value::Off,
+                intended: Value::On,
+                pending: true,
+            })
+        );
+        assert!(records[2..].iter().all(Option::is_none));
+        assert_eq!(decode_records(&encode_records(&records)).unwrap(), records);
+    }
+
+    #[test]
+    fn cwt2_round_trips_full_dword_and_missing() {
+        let mut records = [None; SETTING_COUNT];
+        records[Setting::Alignment as usize] = Some(Record {
+            original: Value::Number(u32::MAX),
+            previous: Value::Missing,
+            intended: Value::Number(0),
+            pending: true,
+        });
+        let bytes = encode_records(&records);
+        assert_eq!(&bytes[..4], b"CWT2");
+        assert_eq!(decode_records(&bytes).unwrap(), records);
+        assert!(decode_records(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn registry_mapping_keeps_numeric_values_distinct_from_switches() {
+        for setting in [
+            Setting::Alignment,
+            Setting::Combine,
+            Setting::CombineSecondary,
+            Setting::Search,
+        ] {
+            assert_eq!(decode_setting(setting, None).unwrap(), Value::Missing);
+            for (number, &value) in setting.choices().iter().enumerate() {
+                assert_eq!(decode_setting(setting, Some(number as u32)).unwrap(), value);
+                assert!(setting.accepts(value));
+            }
+            assert_eq!(
+                decode_setting(setting, Some(u32::MAX)).unwrap(),
+                Value::Number(u32::MAX)
+            );
+            assert!(!setting.accepts(Value::Number(u32::MAX)));
+        }
+        for setting in [Setting::Transparency, Setting::Widgets, Setting::TaskView] {
+            assert_eq!(decode_setting(setting, Some(0)).unwrap(), Value::Off);
+            assert_eq!(decode_setting(setting, Some(1)).unwrap(), Value::On);
+        }
+    }
+}

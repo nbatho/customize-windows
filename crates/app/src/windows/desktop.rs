@@ -1,0 +1,1267 @@
+//! Native desktop shell. Prototype hooks remain in the laboratory entry point.
+mod appearance;
+mod fast;
+mod frame;
+mod paint;
+mod taskbar;
+
+use std::cell::RefCell;
+use std::io;
+use std::mem::size_of;
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+
+use customize_windows_core::taskbar::WindowsBuild;
+use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
+};
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::w;
+
+use super::reveal;
+use super::reveal::Attempt;
+use super::taskbar_settings::Settings;
+use fast::FastReveal;
+use frame::Viewport;
+use paint::{Canvas, Rect, Style};
+use taskbar::{Action, Panel};
+
+const CLASS: *const u16 = w!("CustomizeWindows.Desktop");
+const INSTANCE: *const u16 = w!("Local\\CustomizeWindows.Desktop");
+const TRAY: u32 = WM_APP + 1;
+const REVEAL: u32 = WM_APP + 2;
+const EXIT_DESKTOP: u32 = WM_APP + 3;
+const REFRESH_SETTINGS: u32 = WM_APP + 4;
+const SETTINGS_FINISHED: u32 = WM_APP + 5;
+const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
+const WIDTH: i32 = 1180;
+const HEIGHT: i32 = 660;
+const SLIDER_WIDTH: i32 = 200;
+const SLIDER_Y: i32 = 148;
+const MIN_OPACITY: u8 = 20;
+
+const NAV: usize = 100;
+const SIDEBAR: usize = 104;
+const OPACITY_DOWN: usize = 105;
+const OPACITY_UP: usize = 106;
+const MINIMIZE: usize = 107;
+const MAXIMIZE: usize = 108;
+const CLOSE: usize = 109;
+const COMPACT: usize = 110;
+const WORK: usize = 111;
+const SETTINGS: usize = 112;
+const RESTORE: usize = 113;
+const APPLY: usize = 114;
+const BACK: usize = 115;
+const HIDE: usize = 116;
+const EXIT: usize = 117;
+const OPEN: usize = 118;
+const AUTO_HIDE: usize = 119;
+const TRANSPARENCY: usize = 120;
+const RESTORE_SETTINGS: usize = 121;
+const APPLY_EXPLORER: usize = 122;
+const FAST_REVEAL: usize = 123;
+const APPEARANCE: usize = 124;
+const LIGHT: usize = 125;
+const DARK: usize = 126;
+const DETAILS: usize = 127;
+const TASKBAR_OPTION: usize = 130;
+const TASKBAR_OPTIONS: [Setting; 6] = [
+    Setting::Alignment,
+    Setting::Search,
+    Setting::Combine,
+    Setting::CombineSecondary,
+    Setting::Widgets,
+    Setting::TaskView,
+];
+const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
+
+const NAV_ITEMS: [(usize, &str); 4] = [
+    (NAV, "Taskbar"),
+    (NAV + 1, "File Explorer"),
+    (NAV + 2, "Chạy nền"),
+    (APPEARANCE, "Cài đặt"),
+];
+const NAV_PAGES: [Page; 3] = [Page::Taskbar, Page::Explorer, Page::Background];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Taskbar,
+    Explorer,
+    Restore,
+    Background,
+    Appearance,
+}
+
+impl Page {}
+
+#[derive(Clone, Copy)]
+struct Button {
+    window: HWND,
+    id: usize,
+    rect: Rect,
+    label: &'static str,
+    style: Style,
+    enabled: bool,
+}
+
+struct Desktop {
+    build: Option<WindowsBuild>,
+    page: Page,
+    collapsed: bool,
+    opacity: u8,
+    dark: bool,
+    appearance_error: Option<String>,
+    dragging_opacity: bool,
+    taskbar: Panel,
+    fast: FastReveal,
+    exit_after_operation: bool,
+    tray: bool,
+    taskbar_created: u32,
+    minimize_attention: bool,
+    buttons: Vec<Button>,
+    layout_scale: f64,
+}
+
+thread_local! {
+    static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
+
+impl Desktop {
+    fn minimize_attention(&mut self, window: HWND) {
+        if !self.minimize_attention && reveal::hidden_after_minimize(window) {
+            self.minimize_attention = true;
+            flash_taskbar_button(window, FLASHW_TRAY, 1);
+        }
+    }
+
+    fn clear_minimize_attention(&mut self, window: HWND) {
+        if std::mem::take(&mut self.minimize_attention) {
+            flash_taskbar_button(window, FLASHW_STOP, 0);
+        }
+    }
+
+    fn slider_x(&self) -> i32 {
+        self.left() + 256
+    }
+
+    fn save_appearance(&mut self) {
+        self.appearance_error = appearance::save(self.opacity, self.dark)
+            .err()
+            .map(|error| format!("Không lưu được giao diện. {error}"));
+    }
+
+    fn left(&self) -> i32 {
+        if self.collapsed { 93 } else { 252 }
+    }
+
+    fn auto_hide_selected(&self) -> bool {
+        self.taskbar.value(Setting::AutoHide) == Some(Value::On)
+    }
+
+    fn can_apply(&self) -> bool {
+        !self.taskbar.busy() && (self.taskbar.can_apply() || self.fast.pending())
+    }
+
+    fn can_restore(&self) -> bool {
+        !self.taskbar.busy() && (self.taskbar.can_restore() || self.fast.can_restore())
+    }
+
+    fn stop_fast(&mut self) {
+        if let Err(error) = self.fast.stop() {
+            self.taskbar.details.push(format!("Hiện nhanh: {error}"));
+        }
+    }
+
+    fn sync_fast(&mut self) {
+        if self.fast.running() && !self.taskbar.auto_hide() {
+            self.stop_fast();
+            self.taskbar
+                .details
+                .push("Đã tắt Hiện nhanh vì Taskbar chưa sẵn sàng tự ẩn.".into());
+        }
+    }
+
+    fn apply_fast(&mut self, window: HWND) {
+        if self.fast.pending() {
+            match self.fast.apply(window, self.taskbar.auto_hide()) {
+                Ok(status) if self.taskbar.details.is_empty() => {
+                    self.taskbar.feedback = status.into()
+                }
+                Ok(_) => {}
+                Err(error) => self.taskbar.details.push(format!("Hiện nhanh: {error}")),
+            }
+        }
+        self.sync_fast();
+    }
+
+    fn tray_icon(&mut self, window: HWND, visible: bool) {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: window,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: TRAY,
+            ..NOTIFYICONDATAW::default()
+        };
+        let tip = wide("CustomizeWindows");
+        data.szTip[..tip.len()].copy_from_slice(&tip);
+        // SAFETY: The icon is shared by Windows and data lives through the call.
+        // uID identifies this window's notification icon for add and delete.
+        unsafe {
+            data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+            if visible {
+                self.tray = Shell_NotifyIconW(NIM_ADD, &data) != 0
+                    || Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
+            } else {
+                Shell_NotifyIconW(NIM_DELETE, &data);
+                self.tray = false;
+            }
+        }
+    }
+
+    fn layout(&mut self, window: HWND) -> bool {
+        let mut next = Vec::new();
+        let viewport = Viewport::for_window(window);
+        let scale = viewport.scale;
+        let right = viewport.width - WIDTH;
+        let footer = viewport.height - 46;
+        let left = self.left();
+        let width = viewport.width - 36 - left;
+        let mut add = |id, label, rect, style, enabled| {
+            next.push(Button {
+                window: null_mut(),
+                id,
+                rect,
+                label,
+                style,
+                enabled,
+            });
+        };
+
+        add(
+            SIDEBAR,
+            if self.collapsed {
+                "Mở rộng thanh bên"
+            } else {
+                "Thu gọn thanh bên"
+            },
+            Rect(if self.collapsed { 12 } else { 164 }, 58, 36, 36),
+            Style::Collapse,
+            true,
+        );
+        for (index, (id, label)) in NAV_ITEMS.into_iter().enumerate() {
+            add(
+                id,
+                label,
+                Rect(10, 103 + 43 * index as i32, left - 56, 40),
+                Style::Nav(index),
+                true,
+            );
+        }
+        add(
+            MINIMIZE,
+            "Thu nhỏ",
+            Rect(1064 + right, 0, 38, 44),
+            Style::Caption("−"),
+            true,
+        );
+        add(
+            MAXIMIZE,
+            "Phóng to hoặc hoàn nguyên cửa sổ",
+            Rect(1102 + right, 0, 38, 44),
+            Style::Caption("□"),
+            true,
+        );
+        add(
+            CLOSE,
+            "Đóng cửa sổ",
+            Rect(1140 + right, 0, 40, 44),
+            Style::Caption("×"),
+            true,
+        );
+        match self.page {
+            Page::Taskbar => {
+                let half = (width - 12) / 2;
+                let presets = !self.taskbar.busy() && !taskbar::PRESET_VERIFIED.is_empty();
+                add(
+                    COMPACT,
+                    "Gọn",
+                    Rect(left, 118, 112, 36),
+                    Style::Secondary,
+                    presets,
+                );
+                add(
+                    WORK,
+                    "Làm việc",
+                    Rect(left + 122, 118, 118, 36),
+                    Style::Secondary,
+                    presets,
+                );
+                add(
+                    AUTO_HIDE,
+                    taskbar::label(Setting::AutoHide),
+                    Rect(left, 164, half, 46),
+                    Style::Setting(Setting::AutoHide),
+                    self.taskbar.available(Setting::AutoHide),
+                );
+                add(
+                    FAST_REVEAL,
+                    self.fast.label(),
+                    Rect(left + half + 12, 164, half, 46),
+                    Style::FastReveal,
+                    !self.taskbar.busy() && self.fast.available(self.auto_hide_selected()),
+                );
+                add(
+                    TRANSPARENCY,
+                    taskbar::label(Setting::Transparency),
+                    Rect(left, 215, half, 46),
+                    Style::Setting(Setting::Transparency),
+                    self.taskbar.available(Setting::Transparency),
+                );
+                for (index, setting) in TASKBAR_OPTIONS.into_iter().enumerate() {
+                    add(
+                        TASKBAR_OPTION + index,
+                        taskbar::label(setting),
+                        Rect(
+                            left + (index % 2) as i32 * (half + 12),
+                            266 + (index / 2) as i32 * 51,
+                            half,
+                            46,
+                        ),
+                        Style::Setting(setting),
+                        self.taskbar.available(setting),
+                    );
+                }
+                add(
+                    SETTINGS,
+                    "Mở cài đặt Windows",
+                    Rect(left, 420, 153, 34),
+                    Style::Quiet,
+                    true,
+                );
+                add(
+                    RESTORE,
+                    "Khôi phục...",
+                    Rect(954 + right, footer, 102, 34),
+                    Style::Secondary,
+                    true,
+                );
+                add(
+                    APPLY,
+                    "Áp dụng",
+                    Rect(1065 + right, footer, 79, 34),
+                    Style::Primary,
+                    self.can_apply(),
+                );
+            }
+            Page::Explorer => {
+                add(
+                    RESTORE,
+                    "Khôi phục...",
+                    Rect(921 + right, footer, 102, 34),
+                    Style::Secondary,
+                    true,
+                );
+                add(
+                    APPLY_EXPLORER,
+                    "Áp dụng mod",
+                    Rect(1032 + right, footer, 112, 34),
+                    Style::Primary,
+                    false,
+                );
+            }
+            Page::Restore => {
+                add(
+                    BACK,
+                    "Về Taskbar",
+                    Rect(904 + right, footer, 100, 34),
+                    Style::Secondary,
+                    true,
+                );
+                add(
+                    RESTORE_SETTINGS,
+                    "Khôi phục",
+                    Rect(1013 + right, footer, 131, 34),
+                    Style::Primary,
+                    self.can_restore(),
+                );
+            }
+            Page::Background => {
+                add(
+                    EXIT,
+                    "Thoát",
+                    Rect(966 + right, footer, 64, 34),
+                    Style::Secondary,
+                    true,
+                );
+                add(
+                    HIDE,
+                    "Thu về khay",
+                    Rect(1039 + right, footer, 105, 34),
+                    Style::Primary,
+                    self.tray,
+                );
+            }
+            Page::Appearance => {
+                let slider = self.slider_x();
+                add(
+                    OPACITY_DOWN,
+                    "Giảm độ mờ",
+                    Rect(slider - 38, SLIDER_Y - 12, 30, 28),
+                    Style::Caption("−"),
+                    true,
+                );
+                add(
+                    OPACITY_UP,
+                    "Tăng độ mờ",
+                    Rect(slider + SLIDER_WIDTH + 12, SLIDER_Y - 12, 30, 28),
+                    Style::Caption("+"),
+                    true,
+                );
+                add(
+                    LIGHT,
+                    "Sáng",
+                    Rect(left + 15, 246, 108, 36),
+                    Style::Choice(!self.dark),
+                    true,
+                );
+                add(
+                    DARK,
+                    "Tối",
+                    Rect(left + 133, 246, 108, 36),
+                    Style::Choice(self.dark),
+                    true,
+                );
+            }
+        }
+        if matches!(self.page, Page::Taskbar | Page::Restore) && !self.taskbar.details.is_empty() {
+            add(
+                DETAILS,
+                "Chi tiết",
+                Rect(824 + right, footer, 72, 34),
+                Style::Secondary,
+                true,
+            );
+        }
+
+        // SAFETY: All controls belong to this GUI thread. The system copies each
+        // NUL-terminated caption before CreateWindowExW returns. The class name
+        // denotes a built-in BUTTON and the menu field is its child identifier.
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            for button in &mut next {
+                if let Some(old) = self.buttons.iter().find(|old| old.id == button.id) {
+                    button.window = old.window;
+                } else {
+                    let rect = button.rect.scaled(scale);
+                    let label = wide(button.label);
+                    button.window = CreateWindowExW(
+                        0,
+                        w!("BUTTON"),
+                        label.as_ptr(),
+                        WS_CHILD | WS_TABSTOP | BS_OWNERDRAW as u32,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        window,
+                        button.id as HMENU,
+                        instance,
+                        null(),
+                    );
+                }
+                if button.window.is_null() {
+                    // Roll back only newly allocated controls. The current
+                    // page's buttons stay live until the replacement is ready.
+                    for created in next.iter().filter(|candidate| {
+                        !candidate.window.is_null()
+                            && !self.buttons.iter().any(|old| old.id == candidate.id)
+                    }) {
+                        DestroyWindow(created.window);
+                    }
+                    return false;
+                }
+            }
+            for button in &self.buttons {
+                if !next.iter().any(|candidate| candidate.id == button.id) {
+                    DestroyWindow(button.window);
+                }
+            }
+            for button in &next {
+                if let Some(old) = self.buttons.iter().find(|old| old.id == button.id) {
+                    if old.label != button.label {
+                        let label = wide(button.label);
+                        SetWindowTextW(button.window, label.as_ptr());
+                    }
+                    if old.rect != button.rect || self.layout_scale != scale {
+                        let rect = button.rect.scaled(scale);
+                        MoveWindow(
+                            button.window,
+                            rect.left,
+                            rect.top,
+                            rect.right - rect.left,
+                            rect.bottom - rect.top,
+                            0,
+                        );
+                    }
+                    if old.enabled != button.enabled {
+                        EnableWindow(button.window, i32::from(button.enabled));
+                    }
+                } else {
+                    EnableWindow(button.window, i32::from(button.enabled));
+                    ShowWindow(button.window, SW_SHOWNA);
+                }
+                InvalidateRect(button.window, null(), 0);
+            }
+            InvalidateRect(window, null(), 0);
+        }
+        self.buttons = next;
+        self.layout_scale = scale;
+        true
+    }
+
+    fn navigate(&mut self, window: HWND, page: Page) {
+        let previous = self.page;
+        self.page = page;
+        if matches!(page, Page::Taskbar | Page::Restore) {
+            self.taskbar.refresh();
+            if !self.taskbar.busy() {
+                self.sync_fast();
+            }
+        }
+        if self.layout(window) {
+            // SAFETY: The page's navigation button was just created or reused
+            // on this thread, so focus remains usable when a page button disappears.
+            unsafe { SetFocus(self.buttons[1 + page as usize].window) };
+        } else {
+            self.page = previous;
+        }
+    }
+
+    fn hide(&mut self, window: HWND) {
+        // SAFETY: The owner window stays alive to receive tray notifications.
+        unsafe { ShowWindow(window, if self.tray { SW_HIDE } else { SW_MINIMIZE }) };
+    }
+
+    fn change_opacity(&mut self, window: HWND, opacity: u8) -> bool {
+        let opacity = opacity.clamp(MIN_OPACITY, 100);
+        let alpha = ((u16::from(opacity) * 255 + 50) / 100) as u8;
+        // SAFETY: This top-level HWND has WS_EX_LAYERED. LWA_ALPHA composites
+        // the parent and its child controls as one window.
+        unsafe {
+            if SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA) == 0 {
+                return false;
+            }
+            self.opacity = opacity;
+            if self.page == Page::Appearance {
+                let bounds = paint::opacity_bounds(self, &Viewport::for_window(window));
+                InvalidateRect(window, &bounds, 0);
+            }
+        }
+        true
+    }
+
+    fn show(&mut self, window: HWND) {
+        // SAFETY: This is the existing owner window for this desktop.
+        unsafe {
+            ShowWindow(
+                window,
+                if IsIconic(window) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            SetForegroundWindow(window);
+            PostMessageW(window, REFRESH_SETTINGS, 0, 0);
+        }
+    }
+
+    fn start_settings(&mut self, window: HWND, action: Action) {
+        let target = window as usize;
+        self.taskbar.start(action, move || {
+            // SAFETY: The owner keeps this HWND live until completion.
+            unsafe { PostMessageW(target as HWND, SETTINGS_FINISHED, 0, 0) };
+        });
+    }
+
+    fn command(&mut self, window: HWND, id: usize) {
+        match id {
+            NAV..=102 => self.navigate(window, NAV_PAGES[id - NAV]),
+            APPEARANCE => self.navigate(window, Page::Appearance),
+            RESTORE => self.navigate(window, Page::Restore),
+            BACK => self.navigate(window, Page::Taskbar),
+            SIDEBAR => {
+                self.collapsed = !self.collapsed;
+                self.layout(window);
+            }
+            COMPACT | WORK if self.page == Page::Taskbar && !self.taskbar.busy() => {
+                let preset = if id == WORK {
+                    Preset::Work
+                } else {
+                    Preset::Compact
+                };
+                self.start_settings(window, Action::Preset(preset));
+                self.layout(window);
+            }
+            TASKBAR_OPTION..=LAST_TASKBAR_OPTION if self.page == Page::Taskbar => {
+                self.taskbar.toggle(TASKBAR_OPTIONS[id - TASKBAR_OPTION]);
+                self.layout(window);
+            }
+            AUTO_HIDE | TRANSPARENCY if self.page == Page::Taskbar => {
+                let setting = if id == AUTO_HIDE {
+                    Setting::AutoHide
+                } else {
+                    Setting::Transparency
+                };
+                self.taskbar.toggle(setting);
+                self.layout(window);
+            }
+            FAST_REVEAL if self.page == Page::Taskbar => {
+                self.fast.toggle();
+                self.taskbar.feedback.clear();
+                self.taskbar.details.clear();
+                self.layout(window);
+            }
+            APPLY | RESTORE_SETTINGS
+                if (id == APPLY && self.page == Page::Taskbar && self.can_apply())
+                    || (id == RESTORE_SETTINGS
+                        && self.page == Page::Restore
+                        && self.can_restore()) =>
+            {
+                let restore = id == RESTORE_SETTINGS;
+                let windows_changes = if restore {
+                    self.taskbar.can_restore()
+                } else {
+                    self.taskbar.can_apply()
+                };
+                if windows_changes {
+                    self.start_settings(
+                        window,
+                        if restore {
+                            Action::Restore
+                        } else {
+                            Action::Apply
+                        },
+                    );
+                } else {
+                    self.taskbar.feedback.clear();
+                    self.taskbar.details.clear();
+                }
+                if restore {
+                    self.stop_fast();
+                    if !windows_changes && self.taskbar.details.is_empty() {
+                        self.taskbar.feedback =
+                            "Đã khôi phục cơ chế kích hoạt Taskbar của Windows.".into();
+                    }
+                } else if !windows_changes {
+                    self.taskbar.refresh();
+                    self.apply_fast(window);
+                }
+                self.layout(window);
+            }
+            DETAILS if matches!(self.page, Page::Taskbar | Page::Restore) => {
+                let details = wide(&self.taskbar.details.join("\n"));
+                // SAFETY: The owned UTF-16 buffer and static caption remain live
+                // until the modal dialog returns on this GUI thread.
+                unsafe {
+                    MessageBoxW(
+                        window,
+                        details.as_ptr(),
+                        w!("Chi tiết thao tác Taskbar"),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            }
+            OPACITY_DOWN | OPACITY_UP => {
+                let next = if id == OPACITY_UP {
+                    self.opacity + 2
+                } else {
+                    self.opacity.saturating_sub(2)
+                };
+                if self.change_opacity(window, next) {
+                    self.save_appearance();
+                    // SAFETY: Invalidate the settings page to display any save error.
+                    unsafe { InvalidateRect(window, null(), 0) };
+                }
+            }
+            LIGHT | DARK if self.page == Page::Appearance => {
+                self.dark = id == DARK;
+                self.save_appearance();
+                self.layout(window);
+            }
+            SETTINGS => {
+                // SAFETY: ShellExecuteW consumes the static UTF-16 Settings URI
+                // synchronously and does not take ownership of the parent window.
+                let result = unsafe {
+                    ShellExecuteW(
+                        window,
+                        w!("open"),
+                        w!("ms-settings:taskbar"),
+                        null(),
+                        null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if result as isize <= 32 {
+                    // SAFETY: Both dialog strings are static and NUL terminated.
+                    unsafe {
+                        MessageBoxW(
+                            window,
+                            w!("Không thể mở trang Taskbar trong Windows Settings."),
+                            w!("CustomizeWindows"),
+                            MB_OK | MB_ICONWARNING,
+                        )
+                    };
+                }
+            }
+            MINIMIZE | MAXIMIZE => {
+                // SAFETY: Post the system command so WM_SIZE can reflow the
+                // controls after this handler releases its mutable state.
+                unsafe {
+                    let action = if id == MINIMIZE {
+                        SC_MINIMIZE
+                    } else if IsZoomed(window) != 0 {
+                        SC_RESTORE
+                    } else {
+                        SC_MAXIMIZE
+                    };
+                    PostMessageW(window, WM_SYSCOMMAND, action as usize, 0);
+                }
+            }
+            CLOSE => {
+                // SAFETY: Post the standard close message so the window can
+                // fall back to the default destruction path without a tray.
+                unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+            }
+            HIDE => self.hide(window),
+            OPEN => self.show(window),
+            EXIT => {
+                // SAFETY: Posting defers destruction until after this callback.
+                unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+            }
+            _ => {}
+        }
+    }
+
+    fn tray_menu(&mut self, window: HWND) {
+        // SAFETY: The menu is owned by this thread and destroyed after tracking.
+        // The returned command is handled once the menu has released capture.
+        let selected = unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return;
+            }
+            AppendMenuW(menu, MF_STRING, OPEN, w!("Mở CustomizeWindows"));
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Tắt preset Explorer"));
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(menu, MF_STRING, EXIT, w!("Thoát"));
+            let mut point = POINT::default();
+            GetCursorPos(&mut point);
+            SetForegroundWindow(window);
+            let selected = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                window,
+                null(),
+            );
+            DestroyMenu(menu);
+            PostMessageW(window, WM_NULL, 0, 0);
+            selected
+        };
+        self.command(window, selected as usize);
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCALCSIZE {
+        return 0;
+    }
+    if msg == WM_NCHITTEST {
+        return frame::hit_test(window, lparam) as LRESULT;
+    }
+    if msg == WM_GETMINMAXINFO {
+        // SAFETY: Win32 supplies a writable MINMAXINFO valid for this message.
+        frame::track_sizes(window, unsafe { &mut *(lparam as *mut MINMAXINFO) });
+        return 0;
+    }
+    if msg == EXIT_DESKTOP {
+        let deferred = DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                // SAFETY: Retry after the current GUI callback returns.
+                unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                return true;
+            };
+            slot.as_mut().is_some_and(|desktop| {
+                if desktop.taskbar.busy() {
+                    desktop.exit_after_operation = true;
+                    true
+                } else {
+                    false
+                }
+            })
+        });
+        if deferred {
+            return 0;
+        }
+        // SAFETY: This private message is posted to the owning UI thread.
+        unsafe { DestroyWindow(window) };
+        return 0;
+    }
+    let response = DESKTOP.with(|slot| {
+        // Shell, paint and control APIs can dispatch messages synchronously.
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
+                // SAFETY: Repost scalar parameters. A deferred button command
+                // is checked against its current child HWND before dispatch.
+                unsafe { PostMessageW(window, msg, wparam, lparam) };
+                return Some(0);
+            }
+            return None;
+        };
+        let desktop = slot.as_mut()?;
+        match msg {
+            WM_CREATE => {
+                desktop.tray_icon(window, true);
+                desktop.taskbar.refresh();
+                Some(if desktop.layout(window) { 0 } else { -1 })
+            }
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+                let viewport = Viewport::for_window(window);
+                let x = (f64::from(lparam as i16) / viewport.scale).round() as i32;
+                let y = (f64::from((lparam >> 16) as i16) / viewport.scale).round() as i32;
+                let slider = desktop.slider_x();
+                if desktop.page == Page::Appearance
+                    && msg == WM_LBUTTONDOWN
+                    && (slider - 3..=slider + SLIDER_WIDTH + 2).contains(&x)
+                    && (SLIDER_Y - 12..=SLIDER_Y + 12).contains(&y)
+                {
+                    desktop.dragging_opacity = true;
+                    // SAFETY: Capture belongs to this GUI thread and is released
+                    // on button-up or cleared when another window takes it.
+                    unsafe { SetCapture(window) };
+                }
+                if desktop.dragging_opacity {
+                    let value = ((x - slider).clamp(0, SLIDER_WIDTH) * 100 / SLIDER_WIDTH) as u8;
+                    desktop.change_opacity(window, value);
+                    if msg == WM_LBUTTONUP {
+                        desktop.dragging_opacity = false;
+                        let had_error = desktop.appearance_error.is_some();
+                        desktop.save_appearance();
+                        // SAFETY: This thread owns the mouse capture.
+                        unsafe {
+                            ReleaseCapture();
+                            if had_error || desktop.appearance_error.is_some() {
+                                InvalidateRect(window, null(), 0);
+                            }
+                        }
+                    }
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+            WM_CAPTURECHANGED => {
+                if desktop.dragging_opacity {
+                    desktop.dragging_opacity = false;
+                    desktop.save_appearance();
+                }
+                Some(0)
+            }
+            WM_SIZE => {
+                if wparam == SIZE_MINIMIZED as usize {
+                    if desktop.build.is_some_and(WindowsBuild::is_lab_target) {
+                        // SAFETY: Let Windows finish minimizing and activating
+                        // the next window before querying the shell.
+                        unsafe { PostMessageW(window, REVEAL_AFTER_MINIMIZE, 0, 0) };
+                    }
+                } else {
+                    desktop.clear_minimize_attention(window);
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            REVEAL_AFTER_MINIMIZE => {
+                // SAFETY: The HWND is this callback's owned top-level window.
+                if unsafe { IsIconic(window) } != 0 {
+                    desktop.minimize_attention(window);
+                }
+                Some(0)
+            }
+            WM_DPICHANGED => {
+                // SAFETY: Win32 supplies a suggested RECT valid during this message.
+                // Post a reflow because SetWindowPos can deliver WM_SIZE reentrantly.
+                unsafe {
+                    let rect = &*(lparam as *const RECT);
+                    SetWindowPos(
+                        window,
+                        null_mut(),
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                desktop.layout(window);
+                Some(0)
+            }
+            WM_ACTIVATE if wparam & 0xffff != WA_INACTIVE as usize => {
+                // SAFETY: Refresh after Windows finishes activating the owner.
+                unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
+                Some(0)
+            }
+            WM_SETTINGCHANGE => {
+                // SAFETY: Defer shell reads until the system broadcast returns.
+                unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
+                Some(0)
+            }
+            REFRESH_SETTINGS => {
+                // SAFETY: Visibility is queried for the current window.
+                if !desktop.taskbar.busy()
+                    && (desktop.fast.running() || unsafe { IsWindowVisible(window) } != 0)
+                {
+                    desktop.taskbar.refresh();
+                    desktop.sync_fast();
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            SETTINGS_FINISHED => {
+                if let Some(action) = desktop.taskbar.finish() {
+                    if matches!(action, Action::Apply) {
+                        desktop.apply_fast(window);
+                    } else {
+                        desktop.sync_fast();
+                    }
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.taskbar.busy() {
+                    // SAFETY: Defer destruction until the state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
+                Some(0)
+            }
+            WM_INPUT => {
+                match desktop.fast.mouse() {
+                    Ok(Attempt::AutoHideUnavailable) => {
+                        desktop.stop_fast();
+                        // SAFETY: Defer refreshing owned controls until this Raw Input message returns.
+                        unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
+                    }
+                    Err(error) => {
+                        desktop.stop_fast();
+                        desktop
+                            .taskbar
+                            .details
+                            .push(format!("Hiện nhanh đã tắt: {error}"));
+                        unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
+                    }
+                    _ => {}
+                }
+                // DefWindowProcW releases foreground Raw Input resources.
+                None
+            }
+            WM_DISPLAYCHANGE => {
+                desktop.fast.reset_contact();
+                None
+            }
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                // SAFETY: Begin/EndPaint are paired on this thread and paint owns
+                // its window DC only until EndPaint.
+                unsafe {
+                    let dc = BeginPaint(window, &mut paint);
+                    let viewport = Viewport::for_window(window);
+                    let slider = paint::opacity_bounds(desktop, &viewport);
+                    let dirty = &paint.rcPaint;
+                    if desktop.page == Page::Appearance
+                        && dirty.left >= slider.left
+                        && dirty.top >= slider.top
+                        && dirty.right <= slider.right
+                        && dirty.bottom <= slider.bottom
+                    {
+                        paint::draw_opacity(desktop, dc, &viewport);
+                    } else {
+                        paint::draw(desktop, window, dc, viewport);
+                    }
+                    EndPaint(window, &paint);
+                }
+                Some(0)
+            }
+            WM_PRINTCLIENT => {
+                // WM_PRINTCLIENT supplies a DC owned by the caller for this draw.
+                if wparam != 0 {
+                    paint::draw(desktop, window, wparam as HDC, Viewport::for_window(window));
+                }
+                Some(0)
+            }
+            WM_DRAWITEM => {
+                // SAFETY: DRAWITEMSTRUCT and its DC live for the duration of the
+                // synchronous notification from an owned BUTTON.
+                let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+                let button = desktop
+                    .buttons
+                    .iter()
+                    .find(|button| button.id == item.CtlID as usize)?;
+                let canvas =
+                    Canvas::new(item.hDC, Viewport::for_window(window).scale, desktop.dark);
+                canvas.button(
+                    desktop,
+                    button,
+                    item.itemState & ODS_FOCUS != 0,
+                    item.itemState & ODS_SELECTED != 0,
+                );
+                Some(1)
+            }
+            WM_COMMAND if wparam >> 16 == BN_CLICKED as usize => {
+                let id = wparam & 0xffff;
+                if desktop.buttons.iter().any(|button| {
+                    button.id == id && button.window == lparam as HWND && button.enabled
+                }) {
+                    desktop.command(window, id);
+                }
+                Some(0)
+            }
+            REVEAL => {
+                desktop.show(window);
+                Some(0)
+            }
+            TRAY => {
+                match lparam as u32 {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => desktop.show(window),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => desktop.tray_menu(window),
+                    _ => {}
+                }
+                Some(0)
+            }
+            WM_CLOSE => {
+                if desktop.tray {
+                    desktop.hide(window);
+                    Some(0)
+                } else if desktop.taskbar.busy() {
+                    desktop.exit_after_operation = true;
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+            WM_DESTROY => {
+                desktop.clear_minimize_attention(window);
+                desktop.stop_fast();
+                desktop.tray_icon(window, false);
+                // SAFETY: Quit is posted to the current owning GUI thread.
+                unsafe { PostQuitMessage(0) };
+                Some(0)
+            }
+            registered if registered != 0 && registered == desktop.taskbar_created => {
+                desktop.fast.reset_contact();
+                desktop.tray_icon(window, true);
+                desktop.taskbar.refresh();
+                if !desktop.taskbar.busy() {
+                    desktop.sync_fast();
+                }
+                // SAFETY: The notification belongs to the current desktop.
+                if !desktop.tray && unsafe { IsWindowVisible(window) } == 0 {
+                    desktop.show(window);
+                } else {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    });
+    // SAFETY: Unhandled messages keep the original Win32 arguments.
+    response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })
+}
+
+struct Instance(HANDLE);
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: This owned, non-null mutex handle is kept for process lifetime.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn reveal_instance() -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        // SAFETY: CLASS is static and the optional title argument is null.
+        let existing = unsafe { FindWindowW(CLASS, null()) };
+        if !existing.is_null() {
+            let mut pid = 0;
+            // SAFETY: The PID buffer is writable. The request carries only
+            // scalar values and is bounded if the existing UI is occupied.
+            unsafe {
+                GetWindowThreadProcessId(existing, &mut pid);
+                if pid != 0 {
+                    AllowSetForegroundWindow(pid);
+                    SendMessageTimeoutW(existing, REVEAL, 0, 0, SMTO_ABORTIFHUNG, 600, null_mut());
+                    if IsWindowVisible(existing) != 0 {
+                        return Ok(());
+                    }
+                    ShowWindowAsync(
+                        existing,
+                        if IsIconic(existing) != 0 {
+                            SW_RESTORE
+                        } else {
+                            SW_SHOW
+                        },
+                    );
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Cửa sổ CustomizeWindows chưa phản hồi",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+pub(super) fn run() -> io::Result<()> {
+    // SAFETY: DPI awareness is requested before registering/creating the window;
+    // shared icons, cursors and the module handle have process/system lifetimes.
+    unsafe {
+        let handle = CreateMutexW(null(), 0, INSTANCE);
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let last_error = GetLastError();
+        let _instance = Instance(handle);
+        if last_error == ERROR_ALREADY_EXISTS {
+            return reveal_instance();
+        }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: CLASS,
+            ..WNDCLASSW::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        DESKTOP.with(|slot| {
+            let build = reveal::windows_build().ok();
+            let (opacity, dark) = appearance::load();
+            *slot.borrow_mut() = Some(Desktop {
+                build,
+                page: Page::Taskbar,
+                collapsed: false,
+                opacity,
+                dark,
+                appearance_error: None,
+                dragging_opacity: false,
+                taskbar: Panel::new(Settings::new(build)),
+                fast: FastReveal::new(build),
+                exit_after_operation: false,
+                tray: false,
+                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                minimize_attention: false,
+                buttons: Vec::new(),
+                layout_scale: 0.0,
+            });
+        });
+        let mut area = RECT::default();
+        let has_area =
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) != 0;
+        let dpi = GetDpiForSystem();
+        let mut scale = f64::from(dpi.max(96)) / 96.0;
+        if has_area {
+            scale = scale
+                .min(f64::from(area.right - area.left - 24) / f64::from(WIDTH))
+                .min(f64::from(area.bottom - area.top - 24) / f64::from(HEIGHT));
+        }
+        let bounds = Rect(0, 0, WIDTH, HEIGHT).scaled(scale);
+        // The callback, instance and static UTF-16 class/name all remain valid.
+        let window = CreateWindowExW(
+            WS_EX_CONTROLPARENT | WS_EX_LAYERED,
+            CLASS,
+            w!("CustomizeWindows"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            bounds.right,
+            bounds.bottom,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if window.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let applied_opacity = DESKTOP.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            slot.as_mut()
+                .is_some_and(|desktop| desktop.change_opacity(window, desktop.opacity))
+        });
+        if !applied_opacity {
+            let error = io::Error::last_os_error();
+            DestroyWindow(window);
+            return Err(error);
+        }
+        ShowWindow(window, SW_SHOWNORMAL);
+        SetActiveWindow(window);
+        loop {
+            let mut message = MSG::default();
+            match GetMessageW(&mut message, null_mut(), 0, 0) {
+                -1 => {
+                    let error = io::Error::last_os_error();
+                    DestroyWindow(window);
+                    return Err(error);
+                }
+                0 => return Ok(()),
+                _ if !(WM_KEYFIRST..=WM_KEYLAST).contains(&message.message)
+                    || IsDialogMessageW(window, &message) == 0 =>
+                {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
+    let info = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd: window,
+        dwFlags: flags,
+        uCount: count,
+        dwTimeout: 0,
+    };
+    // SAFETY: The descriptor includes its size and the owned HWND remains valid
+    // during this call. FlashWindowEx leaves the foreground window active.
+    unsafe { FlashWindowEx(&info) };
+}

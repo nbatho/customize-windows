@@ -1,0 +1,380 @@
+# Ứng dụng tùy biến Windows bằng Rust
+
+Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người dùng phổ thông tùy biến phần personalize của Windows: hình nền tĩnh và hình nền động, biểu tượng ứng dụng và thư mục, chủ đề hệ thống, taskbar, cùng diện mạo của File Explorer. Người dùng có thể áp dụng hoặc khôi phục từng mục từ một giao diện đơn giản và cho ứng dụng chạy nền với mức sử dụng tài nguyên thấp.
+
+Ứng dụng tham khảo chức năng của Lively Wallpaper và Wallpaper Engine cho hình nền động, Rainmeter cho lớp nội dung trên desktop, Windhawk cho các mod phụ thuộc bản dựng, và panel của KDE Plasma, GNOME cùng Dock của macOS cho hành vi taskbar. Phần cài đặt dùng API công khai được tách khỏi phần mod phụ thuộc bản dựng, để ứng dụng vẫn dùng được khi một mod bị vô hiệu hóa.
+
+## Lộ trình theo mô-đun
+
+| Giai đoạn | Nội dung | Cơ chế chính | Trạng thái |
+|---|---|---|---|
+| 1 | Taskbar cơ bản và preset File Explorer | AppBar, Registry theo tài khoản, mod Explorer theo bản dựng | Đang triển khai, chi tiết ở [các bước triển khai và nghiệm thu](#các-bước-triển-khai-và-nghiệm-thu) |
+| 2 | [Hình nền tĩnh](#hình-nền-tĩnh) | `IDesktopWallpaper`, dự phòng bằng `SPI_SETDESKWALLPAPER` cho ảnh dùng chung | Ưu tiên đầu tiên sau giai đoạn 1 |
+| 3 | [Biểu tượng shortcut và thư mục](#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục) | `IShellLink`, `desktop.ini` | Ưu tiên thứ hai. Biểu tượng hệ thống qua `Shell Icons` cần kiểm chứng riêng |
+| 4 | [Chủ đề Windows cơ bản](#mô-đun-c--chủ-đề-windows) | Sáng/tối và màu nhấn thủ công, xác minh với Settings và giao diện Windows | Ưu tiên thứ ba. Con trỏ, âm thanh và áp gói `.theme` là phần mở rộng |
+| Sau giai đoạn 4 | [Hình nền động](#hình-nền-động) | Tiến trình kết xuất riêng gắn vào `WorkerW` | Thử nghiệm theo bản dựng, dùng hình nền tĩnh khi không khả dụng |
+| Sau giai đoạn 4 | [Taskbar nâng cao](#mô-đun-d--taskbar-nâng-cao) | Theo dõi sự kiện cửa sổ và kiểm chứng riêng cơ chế đổi nền taskbar XAML | Thử nghiệm hiệu ứng riêng theo bản dựng |
+| — | [Start, Trung tâm thông báo](#mô-đun-e--start-trung-tâm-thông-báo-và-file-explorer) và [widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Chính sách Start, API thông báo của ứng dụng và cửa sổ widget riêng có phạm vi riêng | Nghiên cứu diện mạo hệ thống và widget desktop, chưa cam kết |
+
+Mỗi giai đoạn chỉ được công bố sau khi có bằng chứng áp dụng, đọc lại và khôi phục trên các bản dựng mục tiêu. Các mô-đun độc lập nhau: một mô-đun bị khóa vì bản dựng không hỗ trợ thì các mô-đun còn lại vẫn dùng được.
+
+## Phạm vi giai đoạn 1
+
+- **Windows mục tiêu.** Bản đầu hỗ trợ Windows 11 25H2 và 26H2 trên x64 (Intel và AMD). Kiểm thử ứng dụng cơ bản trên cả hai phiên bản. Chỉ bật mod giao diện Explorer trên các bản dựng đã xác nhận. [Thông tin phát hành Windows 11](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information)
+
+- **Taskbar tự ẩn và hiện nhanh.** Bản đầu có tùy chọn **Hiện nhanh** khi bật tự ẩn. Khi con trỏ chạm cạnh kích hoạt, taskbar bắt đầu hiện và sẵn sàng bấm với độ trễ tương đương KDE Plasma theo phép đo bên dưới. Người dùng có thể tắt tùy chọn hoặc khôi phục về hành vi tự ẩn của Windows.
+
+- **Hiệu ứng trong suốt.** Bản đầu bật hoặc tắt hiệu ứng trong suốt của Windows. Đây là cài đặt toàn hệ thống, có thể ảnh hưởng đến Start và các bề mặt hệ thống khác. [Tài liệu cài đặt Windows](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common)
+
+- **Preset Taskbar Gọn và Làm việc.** **Gọn** gộp các cửa sổ theo ứng dụng, ẩn nhãn, thu Search thành biểu tượng và ẩn Widgets. **Làm việc** hiển thị nhãn cửa sổ, gộp nút khi thanh đầy và bật Task View. Áp dụng preset bằng một lần bấm và có nút khôi phục. Phạm vi Taskbar của bản đầu còn có căn nút và gộp nút riêng cho màn hình phụ. Mỗi preset chỉ dùng các tùy chọn đã kiểm chứng áp dụng và khôi phục được trên cả 25H2 và 26H2 x64 theo [bộ ca TS-01 đến TS-10](./kiem-thu-qa-ba.md#năm-tùy-chọn-taskbar-của-bản-đầu). Mục nào chưa đạt thì rút khỏi preset kèm lý do. [Tùy chỉnh taskbar Windows](https://support.microsoft.com/en-us/windows/experience/personalization/customize-the-taskbar-in-windows)
+
+- **Giao diện File Explorer.** Bản đầu có một kiểu riêng cho phần trên của cửa sổ File Explorer, gồm dải tab, thanh địa chỉ và thanh lệnh. Cột điều hướng và danh sách tệp dùng giao diện Windows. Kiểu màu và chi tiết thiết kế được xác định trong giai đoạn thiết kế.
+
+- **Tương thích của mod Explorer.** Chỉ cho phép bật mod trên các bản Windows đã kiểm thử thao tác áp dụng và khôi phục. Trên các bản Windows tương thích khác, phần Taskbar vẫn dùng được và File Explorer hiển thị theo mặc định của Windows.
+
+- **Điều kiện ra mắt.** Phần Taskbar và hai preset phải qua QA trên Windows 11 x64 25H2 và 26H2. Chế độ **Hiện nhanh** phải đạt trên ít nhất một bản dựng đã kiểm thử của mỗi phiên bản. Preset Explorer phải áp dụng và khôi phục được trên ít nhất một bản dựng mục tiêu. Công bố rõ các bản dựng bật được từng tính năng. Bản build phải qua nghiệm thu QA và BA trước đóng gói. Gói phát hành phải qua kiểm thử Smart App Control sau khi ký.
+
+- **Khôi phục.** Người dùng có thể quay lại trạng thái trước khi áp dụng thay đổi. Mỗi thao tác chỉ bắt đầu sau khi mốc khôi phục đã ghi xong và đọc lại được. Không ghi được mốc thì không thay đổi gì.
+
+- **Chạy nền.** Ứng dụng Windows native, thao tác dễ hiểu, dùng ít RAM và CPU khi thu về khay. Đo cả phần tài nguyên phát sinh trong Explorer khi preset bật và dung lượng của gói cài.
+
+- **Phân phối.** Bản đầu là bộ cài Win32 tải trực tiếp. Bộ cài cần cài đặt và gỡ cài đặt qua luồng quen thuộc của Windows.
+
+- **Smart App Control.** Ký Authenticode và đóng dấu thời gian cho bộ cài cùng các tệp thực thi phân phối, gồm ứng dụng, DLL mod và trình gỡ cài đặt nếu có. Xác minh chữ ký rồi thử đúng gói tải xuống trên Windows 11 với Smart App Control ở trạng thái On. Kiểm thử cài đặt, khởi chạy, bật mod, khôi phục và gỡ cài đặt. [Hướng dẫn ký số](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control) · [Quy trình kiểm thử](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
+
+- **Phương án ký số.** Chọn nhà cung cấp và xác minh danh tính nhà phát hành trước khi phát hành công khai. Có thể thiết kế ứng dụng và kiểm thử chức năng trong lúc chuẩn bị ký. Kiểm thử Smart App Control dùng gói phát hành có chữ ký đáng tin cậy.
+
+## Sau bản đầu
+
+- Các mô-đun personalize còn lại ở [các mô-đun personalize](#các-mô-đun-personalize), theo thứ tự của bảng lộ trình.
+
+- Hiệu ứng trong suốt dành riêng cho taskbar, các kiểu hiển thị nâng cao và chế độ Né cửa sổ nằm trong [mô-đun D](#mô-đun-d--taskbar-nâng-cao).
+
+- Các tùy chọn taskbar bổ sung và chi phí triển khai của từng nhóm ở [Mở rộng tùy biến Taskbar](#mở-rộng-tùy-biến-taskbar).
+
+## Thiết kế đề xuất
+
+Khi người dùng bấm **Áp dụng** trong mục File Explorer, ứng dụng kiểm tra bản dựng Windows. Trên bản dựng đã xác nhận, ứng dụng áp preset cho phần trên cửa sổ và giữ thông tin cần để khôi phục. Trên bản dựng khác, ứng dụng hiển thị lý do tùy chọn đang tắt và phần Taskbar vẫn dùng được.
+
+Nút **Khôi phục** đưa từng cài đặt ứng dụng đã đổi về giá trị trước lúc áp dụng. Nếu Explorer gặp lỗi, ứng dụng vẫn cho phép tắt preset từ cửa sổ riêng hoặc khay hệ thống. Nếu khôi phục thất bại, ứng dụng lưu đủ trạng thái để thử lại và báo rõ phần nào cần xử lý.
+
+## Taskbar hiện nhanh
+
+### Hành vi và tương thích
+
+**Hiện nhanh** chỉ hoạt động khi Taskbar tự ẩn. Giao diện cho chọn rồi bấm **Áp dụng** trên Windows 11 26H2 x64 đúng bản dựng **26300.9974**, dựa trên kết quả đo và khôi phục bằng chuột thật của prototype. Bấm **Áp dụng** sau khi tắt công tắc hoặc bấm **Khôi phục** để ngừng gửi yêu cầu hiện nhanh và xác minh đã hủy đăng ký Raw Input. Thao tác này giữ nguyên giá trị tự ẩn của Windows, trừ trường hợp Khôi phục đồng thời trả một thay đổi tự ẩn do ứng dụng lưu về giá trị ban đầu. Nếu bản dựng khác, tự ẩn tắt hoặc Taskbar chưa sẵn sàng, Windows điều khiển việc hiện thanh theo cơ chế sẵn có. Hiện nhanh hoạt động khi ứng dụng ở khay và mặc định tắt sau khi thoát rồi mở lại.
+
+Tùy chọn **Hiện Taskbar sau Alt+Tab** hoạt động riêng với thao tác rê chuột. Khi Windows hoàn tất chuyển ứng dụng, ứng dụng yêu cầu hiện taskbar đang tự ẩn trên màn hình của cửa sổ đích. Giữ tiêu điểm ở cửa sổ đích, bỏ qua cửa sổ toàn màn hình và ngừng tính năng khi người dùng bỏ chọn hoặc thoát. [Sự kiện chuyển ứng dụng của Windows](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants)
+
+Khi thu nhỏ cửa sổ CustomizeWindows trên Windows 11 25H2 hoặc 26H2, ứng dụng đánh dấu nút của mình nếu Taskbar trên màn hình đó đang tự ẩn. Thao tác dùng FlashWindowEx, chạy một lần kể cả khi Hiện nhanh theo chuột tắt và giữ nguyên tiêu điểm hiện tại. Windows quyết định thời gian hiển thị dấu hiệu. Ứng dụng xóa dấu khi mở lại cửa sổ hoặc thoát. Thu về khay vẫn ẩn cửa sổ. [FlashWindowEx và dấu hiệu trên Taskbar](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-flashwinfo)
+
+`SHAppBarMessage` cung cấp trạng thái tự ẩn. Tập lệnh AppBar công khai không có tham số điều chỉnh độ trễ kích hoạt hay tốc độ trượt của taskbar Windows. Kiểm chứng phương án theo bản dựng trước khi chọn kỹ thuật triển khai. Nếu phải tích hợp với Explorer, tách phần này khỏi luồng đổi cài đặt và dùng vòng lặp chờ sự kiện. Kiểm tra sớm khả năng ký và hoạt động với Smart App Control đang bật. [Win32 AppBar](https://learn.microsoft.com/en-us/windows/win32/shell/abm-setstate) · [Tham khảo điều chỉnh hoạt ảnh](https://github.com/ramensoftware/windhawk-mods/blob/main/mods/taskbar-auto-hide-speed.wh.cpp) · [Tham khảo độ trễ khi hiện](https://github.com/Bo0ii/windhawk-mods/blob/main/taskbar-autohide-instant-show/taskbar-autohide-instant-show.wh.cpp)
+
+### Đo độ phản hồi
+
+Chọn KDE Plasma 6 làm mốc so sánh và ghi phiên bản Plasma, chế độ tự ẩn, cài đặt hoạt ảnh cùng tần số màn hình. So sánh ba cấu hình trên cùng phần cứng, màn hình và chuột: KDE Plasma tự ẩn, Windows tự ẩn mặc định và Windows bật **Hiện nhanh**. Đo ít nhất 30 lượt mỗi cấu hình sau khi taskbar đã ẩn ổn định.
+
+| Phép đo | Mốc bắt đầu và kết thúc |
+|---|---|
+| Phản hồi đầu tiên | Từ lúc con trỏ chạm cạnh kích hoạt đến khung hình đầu tiên có chuyển động taskbar. |
+| Sẵn sàng thao tác | Từ cùng thời điểm chạm cạnh đến khi taskbar hiện đầy đủ và nút thử nhận được cú bấm. |
+
+Đề xuất lấy phân vị 95 (p95) cho cả hai phép đo. Mỗi số đo của chế độ **Hiện nhanh** nên tương đương hoặc nhanh hơn KDE Plasma, với sai số tối đa một chu kỳ làm tươi của màn hình. Chốt ngưỡng từ dữ liệu bản thử trước khi nghiệm thu. Thử thêm hai màn hình, DPI khác nhau, rê vào rồi rời cạnh nhanh, Snap và ứng dụng toàn màn hình để phát hiện hiện nhầm, nhấp nháy và ảnh hưởng vùng làm việc. [Bộ ca TB-13 đến TB-21](./kiem-thu-qa-ba.md#taskbar-và-hiệu-ứng-hệ-thống)
+
+## RAM, CPU và dung lượng
+
+Các con số dưới đây là mốc đề xuất cho bản đầu x64. Đo trên bản thử chạy đủ luồng trước khi chốt ngưỡng nghiệm thu, ghi lại cả dữ liệu thô và cấu hình máy.
+
+### RAM
+
+Dùng điều khiển Win32 và giữ một tiến trình chính cho mỗi phiên Windows. Tạo cửa sổ cấu hình khi người dùng mở. Khi thu về khay, giữ biểu tượng và trạng thái cần để khôi phục, đồng thời giải phóng tài nguyên giao diện có thể dựng lại. Chỉ khởi tạo phần tích hợp Explorer khi bật preset trên bản dựng đã xác nhận. Khi tắt preset, gỡ đăng ký sự kiện và giải phóng tài nguyên mà phần tích hợp quản lý.
+
+Mốc tham chiếu khi ở khay với **Hiện nhanh** và preset Explorer tắt là **tối đa 15 MiB RAM riêng đang cư trú** và **25 MiB bộ nhớ riêng đã cam kết** của các tiến trình ứng dụng. Khi bật preset, đo thêm phần tăng của `explorer.exe` với cùng cửa sổ và điều kiện thử. Mốc tham chiếu cho phần tăng RAM riêng do preset Explorer là **tối đa 15 MiB**. Đo riêng tác động của **Hiện nhanh** ở ca TB-17. Đọc `PrivateWorkingSetSize` để đo RAM riêng đang cư trú và `PrivateUsage` để đo bộ nhớ riêng đã cam kết. [Bộ đếm bộ nhớ tiến trình Win32](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)
+
+Tiến trình kết xuất hình nền động được đo riêng và **không có mốc đặt trước**. Ngân sách của nó được chốt từ số đo của bản thử, vì nó phụ thuộc vào định dạng nội dung, độ phân giải và GPU. Hai điều kiện bắt buộc thay cho một con số: khi tạm dừng, tiến trình trả RAM và tài nguyên GPU về gần mức vừa khởi động, và khi hình nền động tắt, tiến trình không còn tồn tại. Mốc ở khay phía trên áp dụng cho tiến trình khay khi hình nền động tắt.
+
+### CPU khi chạy nền
+
+Dùng vòng lặp thông điệp Win32 chờ bằng `GetMessageW`. Đọc trạng thái khi người dùng mở cửa sổ hoặc khi có thông báo liên quan. Gỡ đăng ký theo dõi khi tính năng không còn hoạt động. Mốc tham chiếu cho tiến trình ứng dụng ở khay với **Hiện nhanh** và preset Explorer tắt là **tối đa 0,5% của một bộ xử lý logic** trong 5 phút chờ, tính bằng chênh lệch thời gian CPU user và kernel chia cho thời gian thực. Ghi thêm số liệu khi bật từng tính năng và dùng WPR/WPA để truy nguyên nếu có hoạt động lặp khi đang chờ. Với hình nền động, đo CPU, GPU và mức tiêu thụ pin ở ba trạng thái phát, tạm dừng và tắt, theo PF-07 và PF-08. [Vòng lặp Win32](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessage) · [Đo thời gian CPU](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) · [Phân tích CPU bằng WPR/WPA](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/cpu-analysis)
+
+### Dung lượng bộ cài
+
+Chỉ bật tính năng Cargo cần dùng trong thư viện Win32 và đóng gói tài nguyên cần cho giao diện. Mốc tham chiếu là **tối đa 10 MiB cho bộ cài đã ký** và **20 MiB cho tệp do app cài trên máy sạch**, gồm EXE, DLL, tài nguyên và runtime phân phối kèm nếu có. Dữ liệu người dùng được ghi nhận riêng và log chẩn đoán có giới hạn.
+
+Đo cấu hình release chuẩn trước. So sánh với `opt-level = "s"` hoặc `"z"` và Thin LTO trên cùng mã nguồn. Chọn cấu hình theo dung lượng thực và kết quả hồi quy vì tối ưu kích thước của Cargo có thể cho tệp lớn hơn. Lưu PDB khớp bản phát hành riêng để phân tích crash. Hoàn tất các thay đổi vào tệp thực thi trước khi ký Authenticode. [Cargo release profiles](https://doc.rust-lang.org/cargo/reference/profiles.html) · [Tính năng Windows bindings](https://microsoft.github.io/windows-rs/features/) · [PDB cho release](https://learn.microsoft.com/en-us/visualstudio/debugger/how-to-set-debug-and-release-configurations)
+
+Sau khi thêm năm mục Taskbar, EXE release chuẩn là 712.704 byte. Bản thử tối ưu kích thước là 629.248 byte. Giữ cấu hình release chuẩn cho đến khi bản tối ưu được kiểm tra qua giao diện. Đã đo mốc Explorer khi ứng dụng chưa chạy cho PF-02. Các lượt RAM và CPU của ứng dụng vẫn chờ phiên Taskbar tương tác. Chưa có bộ cài đã ký để đo theo các mốc 10 MiB và 20 MiB. [Số đo và giới hạn kiểm thử](../benchmarks/2026-12-05-taskbar-resources.md)
+
+## Các bước triển khai và nghiệm thu
+
+Phần taskbar của bản đầu được chia thành các giai đoạn nhỏ kèm prompt dùng được ngay ở [kế hoạch prompt theo từng giai đoạn](./prompt-theo-giai-doan.md). Các ca cần máy ảo có snapshot và phần phủ bản 25H2 dùng [prompt kiểm thử trên máy ảo](./prompt-kiem-thu-may-ao.md).
+
+### 1. Kiểm chứng chế độ Hiện nhanh và preset File Explorer
+
+Thử chế độ **Hiện nhanh** trên ít nhất một bản dựng của mỗi phiên bản 25H2 và 26H2 x64. Đo hai mốc phản hồi và kiểm tra khôi phục trước khi chọn cách tích hợp. Nếu kết quả đạt trên một phiên bản, tiếp tục kiểm chứng phiên bản còn lại trước khi công bố hỗ trợ cả hai. Xác nhận khả năng ký và thử với Smart App Control trên ứng viên đầu tiên có chữ ký đáng tin cậy.
+
+**Nghiệm thu Taskbar.** Có số đo đối chứng với KDE Plasma cho cả hai mốc, kết quả trên ít nhất một bản dựng của mỗi phiên bản mục tiêu và bằng chứng khôi phục về cơ chế Windows. Ghi bản dựng cụ thể, cấu hình màn hình và điều kiện thử.
+
+Đã tạo [prototype Hiện nhanh](../prototype-taskbar.md) và đo 25 lượt bằng chuột thật trên Windows 11 26H2 x64, gồm Windows mặc định, Hiện nhanh và sau khi tắt. Đã kiểm tra trạng thái tự ẩn sau thử nghiệm. Nghiệm thu vẫn chờ hai mốc khung hình và nhận thao tác trên các máy mục tiêu, đối chứng KDE Plasma và ứng viên ký số.
+
+Thử một preset trên máy ảo Windows 11 x64 với snapshot. Bắt đầu trên một bản dựng của 25H2 hoặc 26H2 và ghi lại số bản dựng cùng bản cập nhật tích lũy. Thử thay đổi màu nền và đường phân cách của dải tab, thanh địa chỉ và thanh lệnh. Kiểm tra trước phần có thể làm qua API cửa sổ công khai. Nếu cần tích hợp với WinUI của Explorer, giữ phần phụ thuộc bản dựng trong một mô-đun riêng để nó có thể bị vô hiệu hóa độc lập. [Thuộc tính cửa sổ DWM](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute) · [Phạm vi tùy biến Explorer qua WinUI](https://github.com/ramensoftware/windows-11-file-explorer-styling-guide#what-cant-be-styled)
+
+**Nghiệm thu.** Ít nhất một bản dựng mục tiêu hiển thị preset trên cửa sổ đang mở và cửa sổ mới. Có thể bật, tắt rồi bật lại. Ctrl+L, điều hướng bằng bàn phím, tab và các nút lệnh vẫn hoạt động. Sau khi Explorer khởi động lại, người dùng vẫn có thể mở ứng dụng và tắt preset. Chỉ đánh dấu bản dựng đủ điều kiện sau khi kiểm thử khôi phục. Trên bản dựng chưa xác nhận hoặc khi gặp xung đột đã biết, Explorer dùng giao diện Windows.
+
+### 2. Xây dựng phần Taskbar bằng Win32
+
+Dùng `SHAppBarMessage` để đọc và đổi tự ẩn. Trang Taskbar cho chỉnh theo tài khoản hiện tại gồm căn nút `TaskbarAl`, gộp nút `TaskbarGlomLevel` và `MMTaskbarGlomLevel` độc lập, kiểu hiển thị Search `SearchboxTaskbarMode`, hiện Widgets `TaskbarDa` và hiện nút Task View `ShowTaskViewButton`. **Hiệu ứng trong suốt** áp dụng cho các bề mặt Windows. Adapter giới hạn các mục mới ở nhóm build 26200 và 26300 có Taskbar sẵn sàng, kiểm tra chính sách Search, Widgets và Task View, và kiểm tra Web Experience Pack của tài khoản trước khi cho chỉnh Widgets. Các mục Registry dùng chung một hàm gửi thông báo thay đổi trên luồng công việc, rồi đọc lại giá trị. Việc đối chiếu thay đổi nhìn thấy trong Taskbar và Settings thuộc ca nghiệm thu trên Windows thật. [Win32 Taskbar](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) · [Chính sách Taskbar](https://learn.microsoft.com/en-us/windows/configuration/taskbar/policy-settings)
+
+**Nghiệm thu.** Trên Windows 11 25H2 và 26H2 x64, kiểm tra hai chiều bật và tắt, đọc lại giá trị và đối chiếu với giao diện Windows. Xác nhận **Hiện nhanh** đạt các mốc phản hồi trên bản dựng đã kiểm thử và quay lại tự ẩn của Windows khi tắt. Áp dụng **Gọn**, chuyển sang **Làm việc**, rồi khôi phục. Kiểm tra các thành phần thay đổi trực tiếp trên taskbar và đối chiếu với Settings. Chạy TS-01 đến TS-10 cho năm tùy chọn của preset, trong đó TS-01, TS-02 và TS-07 phải đạt trên một bản dựng của mỗi phiên bản mục tiêu.
+
+### 3. Hoàn thiện áp dụng và khôi phục
+
+Mỗi lượt áp dụng preset dùng một giao dịch có khóa. **Gọn** chọn luôn gộp trên màn hình chính, biểu tượng Search và ẩn Widgets. **Làm việc** chọn gộp khi thanh đầy trên màn hình chính và hiện Task View. Mỗi mục được đọc, lưu mốc, ghi và xác minh riêng. Một mục bị khóa, lỗi hoặc thiếu bằng chứng được báo riêng. Danh sách mục được phép chạy trong hai preset hiện để trống vì TS-01, TS-02 và TS-07 chưa đạt trên cả hai phiên bản mục tiêu. Người dùng có thể chọn giá trị cho từng mục trực tiếp trên trang Taskbar.
+
+Ứng dụng ghi các giá trị người dùng đã chọn. Mốc trong LocalAppData được lưu trước lần ghi đầu tiên và giữ qua các lần áp dụng và mở lại. Định dạng `CWT2` phân biệt trạng thái thiếu giá trị, công tắc và DWORD, đồng thời đọc được mốc `CWT1` cũ. Khi người dùng chủ động thay một DWORD ngoài miền, mốc giữ nguyên giá trị đó để khôi phục. Khôi phục trạng thái chưa thiết lập xóa giá trị Registry ứng dụng đã tạo. Nếu đọc lại sai, bị gián đoạn hoặc gặp xung đột, ứng dụng giữ dữ liệu cần cho lần khôi phục sau.
+
+Áp dụng và khôi phục chạy trên luồng công việc khởi tạo khi cần. Trong lúc xử lý, cửa sổ vẫn nhận thao tác điều hướng và chỉ chạy một giao dịch Taskbar tại một thời điểm. Lỗi của từng mục hiển thị trong trang tương ứng. Yêu cầu thoát được xử lý sau khi giao dịch trả kết quả.
+
+Lưu trạng thái ban đầu theo từng cài đặt trước khi sửa. Với thay đổi tồn tại sau khi thoát, ghi trạng thái khôi phục trước khi áp dụng để xử lý được trường hợp ứng dụng bị đóng giữa chừng. Nếu thao tác dừng ở giữa, hoàn tác những gì ứng dụng đã áp dụng được hoặc giữ lại thông tin để thử khôi phục. Khi phát hiện người dùng đã đổi cùng cài đặt từ Windows sau đó, báo xung đột trước khi ghi đè.
+
+### Mốc khôi phục trước mọi thay đổi
+
+Mọi thao tác thay đổi hệ thống bị chặn lại nếu mốc khôi phục chưa ghi xong. Thứ tự bắt buộc là đọc trạng thái hiện tại, ghi mốc xuống đĩa, đọc lại mốc vừa ghi, rồi mới thực hiện thay đổi đầu tiên. Ghi hoặc đọc lại mốc thất bại thì không thay đổi gì và giao diện nêu lý do, theo ca RV-06 và RV-15.
+
+Nội dung mốc theo từng loại thay đổi:
+
+- **Cài đặt Registry và AppBar.** Giá trị gốc của từng mục trong tệp mốc ở LocalAppData, gồm cả trạng thái chưa thiết lập.
+- **Hành vi chỉ nằm trong ứng dụng**, ví dụ Hiện nhanh hoặc phím tắt. Không ghi cài đặt Windows nên mốc chỉ cần ghi tùy chọn nào đang bật, để tắt lại được sau khi ứng dụng đóng bất thường.
+- **Mod can thiệp vào Explorer**, ví dụ trong suốt thật hoặc cỡ taskbar. Trước lần can thiệp đầu tiên, mốc ghi bản dựng Windows, phiên bản mod, danh sách thay đổi và đường tắt. Mod không tự nạp lại ở lần mở sau nếu mốc cho thấy lần trước chưa tắt sạch. Luôn có đường tắt không cần cửa sổ chính, và khởi động lại Explorer luôn đưa về giao diện Windows.
+
+**Nghiệm thu.** Thử áp dụng hai lần, chuyển qua lại giữa hai preset Taskbar, đóng đột ngột giữa chừng, mở lại rồi khôi phục, đổi cài đặt từ Windows và gỡ cài đặt khi preset đang bật. Khôi phục trả đúng giá trị cũ cho các mục ứng dụng đã đổi. Khi khôi phục một mục thất bại, giao diện nêu rõ mục đó và cho phép thử lại.
+
+### 4. Hoàn thiện cửa sổ native và chế độ chạy nền
+
+Thanh bên có bốn mục **Taskbar**, **File Explorer**, **Chạy nền** và **Cài đặt**. Trang **Khôi phục** mở từ nút ở chân trang Taskbar, vì nó hiển thị đúng danh sách mục mà trang Taskbar đã đổi. Hai nút preset bị khóa khi chưa có tùy chọn nào qua bộ ca TS, kèm câu nêu lý do. Dưới các tùy chọn, trang Taskbar có một dòng cho biết Khôi phục sẽ trả lại bao nhiêu mục, và một dải xem trước vẽ taskbar theo đúng giá trị sẽ có sau khi bấm Áp dụng. Dải xem trước nhường chỗ cho lưu ý và thông báo lỗi khi không còn đủ khoảng trống. Trang Cài đặt chứa chủ đề **Sáng**, **Tối** và **Độ mờ cửa sổ**, với lựa chọn lưu trong LocalAppData. Độ mờ tác động lên toàn cửa sổ Win32, giới hạn 20–100%. Tệp thực thi dùng Windows GUI subsystem khi mở trực tiếp. Chế độ lab qua tham số dòng lệnh vẫn dùng cho **Hiện Taskbar sau Alt+Tab** và đo chẩn đoán. Explorer hiện thông báo bản dựng chưa hỗ trợ.
+
+Cửa sổ dùng GDI, điều khiển Win32 và tài nguyên Figma nhúng cục bộ. Alpha toàn cửa sổ dùng bộ đệm kết xuất của Windows. Bản cập nhật dùng cùng crate Win32, bỏ tài nguyên xem trước preset khỏi tệp thực thi và đăng ký Raw Input theo sự kiện chỉ khi Hiện nhanh bật. Đo RAM, CPU và dung lượng theo PF-01, PF-02, PF-04 và PF-06, cùng hồi quy khi bật Hiện nhanh theo TB-17.
+
+Một mutex theo phiên Windows giữ một cửa sổ desktop khi người dùng mở nhiều lần cùng lúc. Kéo cạnh hoặc góc để đổi kích thước trong giới hạn của màn hình. Các nút tiêu đề và thanh thao tác bám theo biên cửa sổ. Khi đổi Opacity, Windows cập nhật alpha của toàn cửa sổ và ứng dụng chỉ vẽ lại vùng thanh trượt. Giao diện dùng cùng crate Win32, thêm binding bảo mật cho mutex và vẫn chờ sự kiện khi rảnh. Kiểm tra lại chi phí mở cửa sổ theo PF-01 và dung lượng theo PF-06.
+
+Cửa sổ chính có hai mục **Taskbar** và **File Explorer**, với trạng thái hiện tại, lựa chọn preset trong mục Taskbar, nút **Áp dụng** và **Khôi phục**. Dùng biểu tượng khay hệ thống để mở lại ứng dụng, tắt preset Explorer hoặc thoát. Ứng dụng chờ sự kiện Win32 khi không có việc và đăng ký lại biểu tượng khay khi Windows tạo lại taskbar. [Win32 Taskbar và khay hệ thống](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar)
+
+**Nghiệm thu.** Người dùng mở lại ứng dụng từ khay, thao tác bằng bàn phím, biết vì sao preset không bật được và thoát được từ menu. Kiểm tra biểu tượng khay sau khi Explorer khởi động lại. Đo RAM và CPU theo các ca PF-01 đến PF-05, gồm cả chi phí phát sinh trong Explorer khi bật preset.
+
+### 5. Nghiệm thu QA và BA trước đóng gói
+
+BA kiểm tra sự phù hợp của luồng sử dụng và hành vi đã chốt. QA chạy bộ ca theo ma trận Windows, ghi bằng chứng trước và sau, kiểm tra lỗi giữa chừng và chạy hồi quy trên cùng bản build ứng viên. Bộ ca chi tiết gồm 16 ca nghiệp vụ và 133 ca kỹ thuật, trong đó có 9 ca hiện nhanh, 4 ca Alt+Tab, 10 ca cho năm tùy chọn Taskbar của bản đầu, 8 ca đo tài nguyên và dung lượng, và 33 ca của ba mô-đun hình nền, biểu tượng và chủ đề. Các ca của mô-đun chưa triển khai được ghi **Không áp dụng** kèm lý do. [Bộ kiểm thử QA và BA trước đóng gói](./kiem-thu-qa-ba.md)
+
+**Nghiệm thu.** Tất cả ca bắt buộc áp dụng cho bản phát hành phải đạt. Dừng đóng gói nếu còn lỗi ở chức năng bắt buộc, ứng dụng thay đổi sai phạm vi, Taskbar hoặc Explorer bị gián đoạn, hoặc khôi phục thất bại. Mỗi lỗi đã sửa có bằng chứng kiểm thử lại. Chuyển đúng bản build QA/BA đã xác nhận sang bước đóng gói.
+
+### 6. Đóng gói và kiểm tra chữ ký
+
+Tạo bộ cài Win32 x64 tải trực tiếp. Chọn nhà cung cấp sau khi xác định danh tính nhà phát hành. Áp dụng chữ ký Authenticode và dấu thời gian cho bộ cài và các thành phần thực thi phân phối. Xác minh chữ ký bằng SignTool và giữ danh sách bản dựng Windows bật được preset. [Ký cho Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control) · [Tài liệu SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+
+**Nghiệm thu.** Cài đặt và gỡ cài đặt qua luồng Windows. Xác minh chữ ký và dấu thời gian của đúng bộ cài và các tệp sẽ phát hành. Ghi dung lượng bộ cài đã ký và dung lượng các tệp được cài trên máy sạch. Gói phát hành chờ đến khi có phương án ký đáng tin cậy.
+
+### 7. Kiểm thử Smart App Control và quyết định phát hành
+
+Dùng đúng gói tải xuống trên Windows 11 25H2 và 26H2 x64 với **Smart App Control ở trạng thái On**. Từ một tài khoản người dùng thông thường, đi qua cài đặt, mở ứng dụng, bật và tắt tự ẩn, **Hiện nhanh** và hiệu ứng trong suốt, chuyển qua hai preset Taskbar, áp dụng preset Explorer trên bản dựng tương thích, khôi phục, thoát và gỡ cài đặt. Xác nhận lại độ phản hồi của taskbar từ bộ cài đã ký trên bản dựng công bố. Kiểm tra chế độ mặc định khi bản dựng chưa hỗ trợ từng tùy chỉnh và đọc nhật ký Code Integrity nếu thành phần nào bị chặn. [Quy trình kiểm thử Smart App Control của Microsoft](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
+
+**Nghiệm thu.** Gói cài đã ký vượt qua toàn bộ luồng trên với Smart App Control đang bật. Taskbar đạt trên cả hai phiên bản mục tiêu. Preset Explorer đạt trên ít nhất một bản dựng mục tiêu. Khi một trong các điều kiện này chưa đạt, giữ gói ở giai đoạn kiểm thử.
+
+## Mở rộng tùy biến Taskbar
+
+Các tùy chọn dưới đây là đề xuất bổ sung, chưa thuộc phạm vi bản đầu trừ khi được nêu rõ. Mô hình giao dịch hiện có đã đủ cho phần lớn mục: `Value::Missing` thể hiện đúng trạng thái khóa chưa tồn tại, tức là Windows đang dùng giá trị mặc định. Trên máy thử Windows 11 26H2 x64 bản dựng 26300, `TaskbarAl`, `TaskbarDa`, `TaskbarGlomLevel`, `MMTaskbarEnabled`, `MMTaskbarMode` và `ShowSecondsInSystemClock` chưa có giá trị, trong khi `ShowTaskViewButton`, `TaskbarAnimations`, `DisablePreviewDesktop`, `TaskbarEndTask` và `SearchboxTaskbarMode` đã được ghi.
+
+`Records` lấy số mục từ `Setting::ALL.len()`. Các mục Registry đã triển khai dùng chung cơ chế gửi thông báo thay đổi cho Explorer và lưu mốc theo từng mục.
+
+Nguyên tắc nhận diện: với mọi tùy chọn, ghi rồi đọc lại trạng thái thực tế và đối chiếu giao diện Windows. Không coi giá trị đã ghi trong Registry là bằng chứng tính năng còn hoạt động, vì Microsoft đã vô hiệu hóa một số khóa giữa các bản dựng.
+
+Mọi tùy chọn trong phần này chỉ được ghi sau khi mốc khôi phục đã lưu xong, theo [mốc khôi phục trước mọi thay đổi](#mốc-khôi-phục-trước-mọi-thay-đổi).
+
+### Nhóm bool theo tài khoản
+
+Các khóa sau nằm trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, dùng cùng luồng đọc, ghi, xác minh và khôi phục như **Hiệu ứng trong suốt của Windows**.
+
+| Tùy chọn | Khóa | Ghi chú |
+|---|---|---|
+| Hiện nút Task View | `ShowTaskViewButton` | Đã có giá trị trên máy thử, phù hợp làm mục kiểm chứng đầu tiên. |
+| Hiện Widgets | `TaskbarDa` | Thuộc preset **Gọn**. |
+| Hiện nút Chat hoặc Copilot | `TaskbarMn` | Tên và sự tồn tại của nút đổi theo bản dựng, cần nhận diện trước khi hiện tùy chọn. |
+| Giây trên đồng hồ khay | `ShowSecondsInSystemClock` | Làm tăng hoạt động của Explorer khi chờ, đo theo PF-02. |
+| Nút Show desktop ở góc | `TaskbarSd` | |
+| Hoạt ảnh taskbar | `TaskbarAnimations` | Ảnh hưởng trực tiếp cảm giác của **Hiện nhanh**, đo cùng hai mốc phản hồi. |
+| Badge số thông báo | `TaskbarBadges` | |
+| Taskbar trên mọi màn hình | `MMTaskbarEnabled` | Điều kiện cho các mục đa màn hình bên dưới. |
+| Aero Peek xem desktop | `DisablePreviewDesktop` | Nghĩa đảo so với nhãn hiển thị. |
+| End task trong menu chuột phải | `TaskbarDeveloperSettings\TaskbarEndTask` | Nằm trong khóa con của `Advanced`. |
+
+### Nhóm cần giá trị số
+
+Thêm biến thể số vào `Value` là thay đổi mã đáng kể duy nhất của đề xuất này. Nó mở ra cả nhóm dưới đây và cho phép chốt định nghĩa hai preset **Gọn** và **Làm việc**.
+
+- **Gộp nút cửa sổ.** `TaskbarGlomLevel` và `MMTaskbarGlomLevel` với ba mức luôn gộp, gộp khi thanh đầy và không gộp. Đây đúng là điểm khác nhau giữa **Gọn** và **Làm việc** đã nêu ở phạm vi.
+- **Căn trái hoặc căn giữa.** `TaskbarAl` với hai giá trị. Tùy biến gần nhất với cảm giác panel của KDE Plasma.
+- **Kiểu hiển thị Search.** `Search\SearchboxTaskbarMode` với bốn mức ẩn, biểu tượng, ô tìm kiếm và biểu tượng kèm nhãn. Phạm vi đã nêu yêu cầu thu Search thành biểu tượng trong preset **Gọn**.
+- **Taskbar nào nhận nút cửa sổ.** `MMTaskbarMode` với ba mức, chỉ có nghĩa khi `MMTaskbarEnabled` đang bật.
+- **Độ trễ hiện thumbnail.** `ExtendedUIHoverTime` tính bằng mili giây. Dùng đúng dụng cụ đo của **Hiện nhanh**.
+- **Số mục trong jump list.** `JumpListItems_Maximum`.
+- **Cỡ taskbar.** `TaskbarSi` với ba mức. Khóa này đã bị vô hiệu hóa trên nhiều bản dựng Windows 11, chỉ hiện tùy chọn khi đọc lại xác nhận thay đổi có hiệu lực.
+- **Màu nhấn trên taskbar.** `Themes\Personalize\ColorPrevalence`, cùng đường dẫn với `EnableTransparency` đang dùng.
+
+### Nhóm hành vi của ứng dụng
+
+Các mục này không ghi cài đặt Windows nên mốc chỉ cần ghi tùy chọn đang bật, và dùng lại hạ tầng Raw Input cùng AppBar của **Hiện nhanh**.
+
+- **Ẩn khi cửa sổ phóng to.** Bước đầu của **Né cửa sổ** đã nêu ở mục ý tưởng KDE. Chỉ cần theo dõi sự kiện cửa sổ cộng `ABM_SETSTATE`, nên đề xuất làm trước các ý tưởng còn lại của nhóm đó.
+- **Phím tắt bật tắt tự ẩn.** Một lần `RegisterHotKey`, hủy đăng ký khi tắt tùy chọn hoặc thoát.
+- **Hiện nhanh theo từng màn hình.** Chỉ hiện taskbar trên màn hình đang có con trỏ thay vì mọi màn hình.
+- **Ẩn ngay không trượt.** Mặt đối xứng của **Hiện nhanh**, dùng cùng hai mốc phản hồi và cùng bộ ca TB.
+- **Giữ ẩn khi có ứng dụng toàn màn hình.** Giảm rủi ro hiện nhầm đã nêu ở phần đo độ phản hồi.
+- **Lăn chuột trên taskbar để đổi âm lượng.** Cần hook chuột toàn cục, nên có rủi ro cho CPU khi chờ và cho kiểm thử Smart App Control. Chỉ xem xét sau khi có số đo ở ca PF-02 và kết quả bước 7.
+
+### Không đề xuất đưa vào
+
+- **Ghim và sắp xếp ứng dụng ghim.** Windows 11 giữ danh sách trong dữ liệu nhị phân của Start và chính sách, không có API công khai, nên khôi phục không bảo đảm.
+- **Chọn biểu tượng khay nào hiện.** `HKCU\Control Panel\NotifyIconSettings` lưu theo GUID của từng ứng dụng, dễ khôi phục sai mục.
+- **Panel nổi, vừa nội dung và đổi cạnh.** Giữ ở mục ý tưởng KDE dưới dạng nghiên cứu riêng.
+
+### Năm mục đã vào bản đầu
+
+Năm mục `TaskbarAl`, `TaskbarGlomLevel` cùng `MMTaskbarGlomLevel`, `SearchboxTaskbarMode`, `TaskbarDa` và `ShowTaskViewButton` đã thuộc phạm vi bản đầu vì chúng định nghĩa trọn vẹn hai preset **Gọn** và **Làm việc** mà không thêm hạ tầng mới. Chi tiết triển khai ở [bước 2](#2-xây-dựng-phần-taskbar-bằng-win32) và điều kiện nghiệm thu ở [bộ ca TS-01 đến TS-10](./kiem-thu-qa-ba.md#năm-tùy-chọn-taskbar-của-bản-đầu). Các mục còn lại trong ba nhóm trên vẫn là đề xuất cho bản sau.
+
+## Các mô-đun personalize
+
+Các mô-đun dưới đây là phạm vi sản phẩm sau giai đoạn 1. Mỗi mô-đun ghi rõ cơ chế dự kiến, giới hạn đã biết, nội dung mốc khôi phục và nhóm ca kiểm thử. Mọi thay đổi hệ thống trong các mô-đun này đều tuân theo [mốc khôi phục trước mọi thay đổi](#mốc-khôi-phục-trước-mọi-thay-đổi) và quy tắc đọc lại trạng thái thực tế sau khi ghi.
+
+### Mô-đun A — Hình nền
+
+#### Hình nền tĩnh
+
+Dùng `IDesktopWallpaper` để đặt ảnh theo từng màn hình, chọn kiểu khớp ảnh, màu nền desktop và chế độ trình chiếu theo thư mục. Giao diện liệt kê màn hình theo thứ tự Windows báo và cho đặt ảnh khác nhau cho từng màn hình. Sau khi ghi qua COM, đọc lại ảnh, kiểu khớp và các cài đặt đã sửa. Khi COM không khả dụng, chỉ dùng `SystemParametersInfo(SPI_SETDESKWALLPAPER)` cho một ảnh dùng chung nếu có thể lưu đủ trạng thái để khôi phục và đọc lại ảnh đã đặt. [IDesktopWallpaper](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-idesktopwallpaper) · [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)
+
+Ứng dụng không sao chép ảnh của người dùng vào kho dữ liệu riêng. Mốc khôi phục ghi đường dẫn ảnh gốc theo ID màn hình, `WallpaperStyle` và `TileWallpaper`, màu nền desktop và trạng thái trình chiếu, gồm cả trường hợp giá trị chưa thiết lập. Khi ảnh gốc đã bị xóa khỏi đĩa lúc khôi phục, ứng dụng nêu rõ và để người dùng chọn tiếp thay vì đặt ảnh mặc định.
+
+**Nghiệm thu giai đoạn 2.** Đặt và khôi phục ảnh trên một và hai màn hình với hai mức DPI, qua cả sáu kiểu khớp ảnh, trên Windows 11 25H2 và 26H2 x64. Kiểm tra trạng thái trình chiếu, màn hình thay đổi khi đang áp dụng và đường dự phòng cho ảnh dùng chung. [BA-13, WP-01 đến WP-05 và WP-13](./kiem-thu-qa-ba.md#hình-nền-tĩnh-và-động)
+
+#### Hình nền động
+
+Hình nền động chạy trong **một tiến trình kết xuất riêng**. Hướng thử nghiệm là gắn cửa sổ kết xuất vào lớp `WorkerW` phía sau biểu tượng desktop, dùng thông điệp `0x052C` gửi tới `Progman` để yêu cầu Explorer tạo lớp này. Cấu trúc cửa sổ và khả năng gắn lại sau khi Explorer khởi động lại cần kiểm chứng theo bản dựng. Lively ghi nhận lỗi gắn cửa sổ trên 25H2 `26200.9711` dù video giải mã được. Khi gắn hoặc gắn lại thất bại, kết thúc tiến trình kết xuất và trả desktop về hình nền tĩnh đã lưu. [Báo cáo Lively](https://github.com/lively-community/lively/issues/3339)
+
+Nguồn nội dung của bản đầu mô-đun là **video cục bộ** giải mã bằng Media Foundation và **chuỗi ảnh hoặc GIF**. Nội dung web, shader và nội dung tải từ mạng để giai đoạn sau, vì chúng thêm bề mặt bảo mật, thêm phụ thuộc runtime và làm tăng dung lượng gói. Ứng dụng không có cửa hàng nội dung và không tải nội dung của bên thứ ba.
+
+Các quy tắc tạm dừng là bắt buộc, mỗi quy tắc là một tùy chọn riêng và một ca kiểm thử riêng: có cửa sổ toàn màn hình hoặc ứng dụng độc quyền đang chạy, phiên bị khóa hay đang dùng qua Remote Desktop, máy chạy pin hoặc đang bật tiết kiệm pin, và desktop không còn nhìn thấy được. Khi tạm dừng, tiến trình kết xuất giải phóng decoder và tài nguyên GPU chứ không chỉ ngừng vẽ. [Trạng thái nguồn điện](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus) · [Thông báo phiên làm việc](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)
+
+Mốc khôi phục ghi bản dựng Windows, phiên bản mô-đun, hình nền tĩnh trước đó và đường tắt tắt hình nền động. Mô-đun không tự nạp lại ở lần mở sau nếu mốc cho thấy lần trước chưa tắt sạch. Tiến trình kết xuất bị kết thúc bất thường thì tiến trình khay phát hiện và trả desktop về hình nền tĩnh.
+
+**Nghiệm thu.** Trên ít nhất một bản dựng của mỗi phiên bản mục tiêu: bật, tắt, bật lại, khởi động lại Explorer, đăng xuất rồi đăng nhập, kết thúc cưỡng chế tiến trình kết xuất, và xác minh từng quy tắc tạm dừng. Ghi CPU, GPU, RAM và mức tiêu thụ pin khi phát và khi tạm dừng. [Bộ ca WP-06 đến WP-12](./kiem-thu-qa-ba.md#hình-nền-tĩnh-và-động)
+
+### Mô-đun B — Biểu tượng ứng dụng và thư mục
+
+Giai đoạn 3 ưu tiên hai nhóm người dùng có quyền ghi. Biểu tượng hệ thống là phần mở rộng được xác minh và phát hành riêng.
+
+- **Shortcut `.lnk`** trên desktop, trong Start và các mục đã ghim: đổi biểu tượng qua `IShellLink::SetIconLocation`. Đây là nhóm chính và an toàn nhất. [IShellLink](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishelllinkw)
+- **Thư mục** ghi `IconResource` vào `desktop.ini` của thư mục người dùng chọn. [Tùy chỉnh thư mục bằng Desktop.ini](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-customize-folders-with-desktop-ini)
+- **Biểu tượng hệ thống** như This PC, Thùng rác và Mạng cần thử riêng `Shell Icons` hoặc `DefaultIcon` theo CLSID cho từng mục và vị trí hiển thị. Dùng `SHChangeNotify` để thông báo thay đổi và xác minh bằng giao diện Explorer. [SHChangeNotify](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify)
+
+Người dùng nhập bộ biểu tượng từ tệp `.ico` hoặc một thư mục chứa `.ico`. Ứng dụng lưu bảng ánh xạ tên mục sang đường dẫn tệp trong LocalAppData và không sao chép tệp của người dùng. Áp dụng theo từng mục, không có thao tác đổi hàng loạt toàn hệ thống trong bản đầu của mô-đun.
+
+#### Ứng dụng mặc định của Windows
+
+Với ứng dụng mặc định dạng MSIX, Windows lấy biểu tượng của mục ứng dụng gốc từ tài sản trong gói. Phạm vi thay đổi phụ thuộc vào mục Explorer thực sự hiển thị.
+
+| Mức | Việc làm được | Trạng thái |
+|---|---|---|
+| Shortcut trỏ tới ứng dụng | Tạo hoặc sửa một `.lnk` trỏ tới ứng dụng, kể cả ứng dụng MSIX qua `shell:AppsFolder\<PackageFamilyName>!App`, rồi đặt biểu tượng riêng cho shortcut đó. | Trong phạm vi ở cấp tệp shortcut. Khả năng hiện ở từng bề mặt được xác minh riêng. |
+| Mục trong namespace của shell | Thử thay biểu tượng cho từng mục hệ thống, chẳng hạn This PC, Thùng rác và Mạng. | Phần mở rộng sau giai đoạn 3 |
+| Chính gói ứng dụng | Thay tài sản hình ảnh trong gói MSIX. | Không đưa vào |
+
+Lý do không làm mức thứ ba: thư mục gói do `TrustedInstaller` sở hữu, sửa tài sản làm gói lệch chữ ký nên Windows có thể tự sửa chữa hoặc chặn chạy, và mỗi lần Store cập nhật ứng dụng là mất thay đổi. Không có API công khai nào cho việc này, và không có đường khôi phục bảo đảm.
+
+Ba giới hạn phải nói rõ trong giao diện, vì người dùng sẽ gặp ngay:
+
+- **Danh sách tất cả ứng dụng trong Start** lấy mục của ứng dụng MSIX từ `AppsFolder`, không lấy từ shortcut của người dùng. Shortcut có biểu tượng riêng xuất hiện như một mục thêm vào, chứ không thay mục gốc.
+- **Kết quả tìm kiếm trong Start** theo đúng nguồn của mục đó, nên kết quả khác nhau theo loại ứng dụng. Với ứng dụng MSIX mặc định của Windows, mục khớp nhất đến từ `AppsFolder` và giữ **biểu tượng gốc**; shortcut của người dùng chỉ hiện thêm thành một kết quả riêng mang biểu tượng mới, nên tìm kiếm là nơi cách làm theo shortcut lộ rõ giới hạn nhất. Với ứng dụng Win32 mà mục trong Start chính là một `.lnk` trong `%AppData%\Microsoft\Windows\Start Menu\Programs` hoặc `%ProgramData%`, kết quả tìm kiếm dùng luôn biểu tượng mới, nhưng có thể chậm vì Start giữ cache biểu tượng riêng và Windows Search cần lập chỉ mục lại. Mô-đun sửa shortcut sẵn có thay vì tạo bản trùng tên, để tìm kiếm không ra hai kết quả giống nhau. [Windows Search và mục ứng dụng](https://learn.microsoft.com/en-us/windows/win32/search/-search-indexing-process-overview)
+- **Nút trên taskbar khi ứng dụng đang chạy** dùng biểu tượng của chính cửa sổ, không dùng biểu tượng của shortcut đã ghim. Vì vậy biểu tượng riêng hiện khi ứng dụng chưa chạy và có thể trở về biểu tượng gốc khi cửa sổ mở, tùy ứng dụng khai báo `AppUserModelID` thế nào. Giao diện nói trước điều này thay vì để người dùng tưởng là lỗi. [Định danh ứng dụng trên taskbar](https://learn.microsoft.com/en-us/windows/win32/shell/appids)
+
+Với ứng dụng MSIX mặc định, phạm vi cam kết là biểu tượng trên shortcut desktop. Mục ghim khi ứng dụng chưa chạy cần xác minh theo cách ghim và bản dựng. Giao diện giải thích các giới hạn ở Start, tìm kiếm và nút đang chạy. Ghi kết quả trên Explorer thật ở IC-09 trước khi công bố phạm vi hỗ trợ.
+
+**Không đưa vào.** Sửa tài nguyên bên trong tệp thực thi của ứng dụng khác, vì việc này phá chữ ký số và không khôi phục được. Thay tài sản hình ảnh trong gói MSIX của ứng dụng mặc định, theo bảng trên.
+
+#### Ứng dụng của bên thứ ba
+
+Đây là nhóm mô-đun hỗ trợ đầy đủ nhất, nhưng điều quyết định là **cách ứng dụng được phân phối, không phải ai phát hành nó**. Mô-đun phân loại từng mục theo nguồn của nó chứ không theo tên nhà phát hành:
+
+| Dạng phân phối | Ví dụ | Mức hỗ trợ |
+|---|---|---|
+| Bộ cài Win32 hoặc MSI tạo shortcut `.lnk` trong Start | Chrome, Firefox, VS Code, Steam, Notepad++ | Đầy đủ: biểu tượng mới hiện ở desktop, danh sách tất cả ứng dụng, kết quả tìm kiếm và mục ghim khi chưa chạy |
+| Gói MSIX từ Store | Ứng dụng Store của bên thứ ba | Chỉ như ứng dụng mặc định: shortcut riêng, kèm ba giới hạn ở trên |
+| Tệp thực thi mang theo, không có shortcut | Bản portable | Đầy đủ sau khi người dùng tạo shortcut |
+
+Khác biệt chính so với ứng dụng MSIX mặc định: mục trong Start của ứng dụng Win32 **chính là** tệp `.lnk`, nên đổi biểu tượng của nó là đổi ở mọi nơi Windows hiển thị mục đó, gồm cả ô tìm kiếm.
+
+Hai vấn đề riêng của nhóm này:
+
+- **Quyền ghi theo phạm vi shortcut.** Shortcut dùng chung cho mọi tài khoản nằm trong `%ProgramData%\Microsoft\Windows\Start Menu\Programs` và tài khoản thường không ghi được, trong khi shortcut theo tài khoản nằm trong `%AppData%\Microsoft\Windows\Start Menu\Programs`. Bản đầu của mô-đun chỉ đổi các shortcut theo tài khoản và các shortcut trên desktop của người dùng. Mục nằm ở phạm vi dùng chung được đánh dấu **cần quyền quản trị** và bị khóa, kèm lý do. Mô-đun không tự sao chép mục dùng chung sang thư mục người dùng, vì việc đó tạo bản trùng tên và làm tìm kiếm ra hai kết quả.
+- **Cập nhật ứng dụng ghi lại shortcut.** Nhiều ứng dụng tự cập nhật và tạo lại `.lnk` của mình, nên biểu tượng trở về bản gốc. Mô-đun không tự áp dụng lại, vì như vậy là ghi vào hệ thống khi người dùng không yêu cầu. Thay vào đó, khi mở ứng dụng, mô-đun so biểu tượng hiện tại với bảng ánh xạ đã lưu và báo số mục đã trở về biểu tượng gốc, kèm nút áp dụng lại. Khi người dùng áp dụng lại, mốc khôi phục của mục đó được cập nhật theo giá trị mà bộ cài vừa ghi, chứ không giữ giá trị cũ đã lỗi thời.
+
+Rủi ro đã biết là cache biểu tượng của Explorer: biểu tượng có thể chưa đổi cho đến khi Explorer khởi động lại hoặc đăng nhập lại. Mô-đun có lệnh làm mới cache và ca kiểm thử xác nhận trạng thái sau cả hai mốc đó. Mốc khôi phục ghi `IconLocation` cùng chỉ số biểu tượng gốc của từng shortcut đã đổi, nội dung `desktop.ini` gốc hoặc việc tệp đó chưa tồn tại, và giá trị `Shell Icons` gốc gồm trạng thái chưa thiết lập.
+
+**Nghiệm thu giai đoạn 3.** Đổi và khôi phục shortcut và thư mục trên tài khoản thường ở 25H2 và 26H2 x64. Kiểm tra việc làm mới cache, khởi động lại Explorer, đăng nhập lại, shortcut có đích đã bị xóa và giới hạn của ứng dụng MSIX. Chạy IC-04 riêng khi có phần mở rộng biểu tượng hệ thống. [BA-15 và bộ ca IC](./kiem-thu-qa-ba.md#biểu-tượng-ứng-dụng-và-thư-mục)
+
+### Mô-đun C — Chủ đề Windows
+
+Giai đoạn 4 bắt đầu với hai cài đặt có thể áp dụng và khôi phục riêng. Giá trị Registry là cơ chế cần kiểm chứng, cùng với kết quả trong Settings và trên bề mặt Windows chịu tác động.
+
+- **Chế độ sáng và tối** riêng cho ứng dụng và cho hệ thống: `AppsUseLightTheme` và `SystemUsesLightTheme` trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`.
+- **Màu nhấn thủ công** dùng các giá trị DWM đã kiểm chứng trên cả hai phiên bản mục tiêu. Mốc khôi phục lưu cả chế độ màu nhấn tự động nếu đó là trạng thái ban đầu.
+
+Phần mở rộng gồm các cài đặt sau. Mỗi nhóm có điều kiện nghiệm thu riêng.
+
+- **Màu nhấn mở rộng** gồm đọc màu Windows chọn theo hình nền và kiểm tra riêng `ColorPrevalence` trên taskbar, Start và thanh tiêu đề.
+- **Con trỏ chuột**: `HKCU\Control Panel\Cursors` rồi `SystemParametersInfo(SPI_SETCURSORS)`.
+- **Bộ âm thanh**: `HKCU\AppEvents\Schemes`.
+- **Gói chủ đề `.theme`** do ứng dụng tạo và để Windows áp dụng. Đọc lại chủ đề đang dùng và các thành phần mà gói thay đổi. [Định dạng tệp chủ đề Windows](https://learn.microsoft.com/en-us/windows/win32/controls/themesfileformat-overview)
+
+Giao diện nói rõ một gói chủ đề thay đổi đồng thời hình nền, màu, âm thanh và con trỏ, trước khi người dùng áp dụng. Chủ đề của chính cửa sổ ứng dụng được bổ sung lựa chọn **Theo Windows** bên cạnh **Sáng** và **Tối** đã có.
+
+Mốc khôi phục cho từng cài đặt ghi các giá trị sắp sửa, gồm cả trạng thái chưa thiết lập. Với cả gói, ghi thêm chủ đề đang dùng và trạng thái các thành phần chịu tác động. Khi khôi phục cả gói, áp lại chủ đề cũ trước rồi chỉ ghi lại các giá trị còn lệch.
+
+**Nghiệm thu giai đoạn 4.** Đổi và khôi phục riêng sáng/tối và màu nhấn thủ công trên 25H2 và 26H2 x64. Kiểm tra xung đột với Settings, tương phản cao và chủ đề do người dùng lưu. Chạy thêm ca đúng phạm vi khi phát hành phần mở rộng. [BA-16 và bộ ca TH](./kiem-thu-qa-ba.md#chủ-đề-windows)
+
+### Mô-đun D — Taskbar nâng cao
+
+Mô-đun này tiếp tục phần taskbar của giai đoạn 1 và nhận cả các nhóm ở [Mở rộng tùy biến Taskbar](#mở-rộng-tùy-biến-taskbar).
+
+- **Trong suốt riêng của taskbar** là hướng thử nghiệm. Microsoft có tài liệu cho `SetWindowCompositionAttribute` và khuyến cáo tránh dùng. Gọi hàm trên `Shell_TrayWnd` chỉ là giả thuyết cần kiểm chứng bằng thay đổi hiển thị thực tế. Trên taskbar XAML, TranslucentTB có đường xử lý riêng trong Explorer dựa trên XAML Diagnostics. Dự án đó từng ghi nhận hiệu ứng mất trên 26H2 `26300.10075` khi cây XAML thay đổi. Kết quả thử nghiệm sẽ quyết định cơ chế và bản dựng hỗ trợ. [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/dwm/setwindowcompositionattribute) · [TranslucentTB #1367](https://github.com/TranslucentTB/TranslucentTB/issues/1367)
+- **Nền thích ứng theo trạng thái cửa sổ** dùng sự kiện để nhận diện khi desktop lộ ra hoặc khi có cửa sổ phóng to. Xác minh phần nhận diện riêng. Chỉ bật đổi nền thích ứng khi cơ chế kết xuất nền đã đạt trên bản dựng đó.
+- **Cỡ taskbar.** `TaskbarSi` đã bị vô hiệu hóa trên nhiều bản dựng Windows 11, nên chỉ hiện tùy chọn khi đọc lại xác nhận thay đổi có hiệu lực. Đổi cỡ thật ngoài ba mức đó cần mod Explorer và thuộc nhóm nghiên cứu.
+- **Hành vi kiểu KDE và GNOME**: ẩn khi cửa sổ phóng to, phím tắt bật tắt tự ẩn, hiện nhanh theo từng màn hình, ẩn ngay không trượt, giữ ẩn khi có ứng dụng toàn màn hình.
+- **Cảm giác Dock của macOS**: phần căn giữa, gộp theo ứng dụng và ẩn nhãn đã có ở giai đoạn 1. Hiệu ứng phóng to biểu tượng khi trỏ vào và thanh nổi vừa nội dung cần mod Explorer, nên chỉ nghiên cứu.
+
+**Nghiệm thu.** Mỗi tùy chọn Taskbar nâng cao cần xác minh bật, tắt và khôi phục trên ít nhất một bản dựng của mỗi phiên bản Windows mục tiêu trước khi công bố hỗ trợ cả hai phiên bản. Với hiệu ứng nền, kiểm tra thêm khởi động lại Explorer, độ đọc của biểu tượng và CPU, RAM của ứng dụng và Explorer. Chỉ bật hiệu ứng trên các bản dựng có bằng chứng đạt. Trên bản dựng chưa xác nhận hoặc khi hiệu ứng lỗi, dùng diện mạo Windows và giữ khả dụng các điều khiển Taskbar cơ bản. [TA-01 đến TA-04](./kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
+
+### Mô-đun E — Start, Trung tâm thông báo và File Explorer
+
+File Explorer giữ phạm vi của giai đoạn 1: một kiểu riêng cho dải tab, thanh địa chỉ và thanh lệnh, chỉ bật trên bản dựng đã xác nhận.
+
+Windows có chính sách bố trí mục ghim Start cho thiết bị được quản lý và API gửi thông báo của ứng dụng. Thiết lập hiển thị mục đề xuất và tệp gần đây chỉ được xem xét sau khi xác minh cách áp dụng và khôi phục trên bản dựng mục tiêu. Giao diện giải thích giới hạn của phần đổi diện mạo Start và Trung tâm thông báo trong CustomizeWindows. [Chính sách bố trí Start](https://learn.microsoft.com/en-us/windows/configuration/start/layout?pivots=windows-11) · [API thông báo của ứng dụng](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/)
+
+Đổi diện mạo thật của hai bề mặt này cần mod kiểu Windhawk nạp mã vào tiến trình shell. Hướng này giữ ở mục nghiên cứu, không có cam kết lộ trình, và chỉ xem xét khi có bằng chứng bật, tắt và khôi phục trên bản dựng cụ thể. Danh sách ứng dụng ghim trong Start vẫn [không đề xuất đưa vào](#không-đề-xuất-đưa-vào) vì Windows 11 giữ danh sách trong dữ liệu nhị phân và không bảo đảm khôi phục. [Windhawk](https://github.com/ramensoftware/windhawk-mods)
+
+### Mô-đun F — Widget desktop kiểu Rainmeter
+
+Widget cố định như đồng hồ khả thi dưới dạng cửa sổ riêng trên desktop. Hỗ trợ skin, bố cục, nhiều nguồn dữ liệu và script theo kiểu Rainmeter là phạm vi nghiên cứu lớn hơn. Windows App SDK có API công khai dành cho Widgets Board. [Tài liệu Rainmeter](https://docs.rainmeter.net/manual/skins/) · [Windows Widget providers](https://learn.microsoft.com/en-us/windows/apps/develop/widgets/widget-providers)
+
+## Ý tưởng taskbar từ KDE Plasma
+
+Các ý tưởng dưới đây có thể xem xét sau bản đầu. Hai preset **Gọn** và **Làm việc** đã được đưa vào phạm vi bản đầu.
+
+- **Tùy chọn theo màn hình và desktop ảo.** Plasma lọc cửa sổ theo desktop hiện tại và có widget để chuyển desktop. Windows cũng cho phép giới hạn các cửa sổ hiển thị theo desktop và điều chỉnh taskbar trên các màn hình phụ. Đề xuất gom các tùy chọn này vào mục nâng cao nếu người dùng cần, sau khi kiểm chứng thao tác đọc và khôi phục. [Sổ tay panel KDE](https://docs.kde.org/stable_kf6/en/plasma-desktop/plasma-desktop/panel.html) · [Desktop ảo Windows](https://support.microsoft.com/en-au/windows/experience/configure-multiple-desktops-in-windows)
+
+- **Né cửa sổ.** Trong Plasma, panel hiện khi có chỗ và ẩn khi một cửa sổ chạm vào vùng panel. Đề xuất cho bản sau bắt đầu bằng **Ẩn khi cửa sổ phóng to**. Win32 có thể nhận sự kiện cửa sổ nhưng lệnh tự ẩn công khai chỉ thay đổi chế độ chung của taskbar. Thử nhiều màn hình, Snap, toàn màn hình và kiểm tra bố cục để tránh taskbar hiện rồi ẩn lặp lại. Tách phép đo độ trễ trước khi hiện khỏi thời gian trượt, vì hai thông số này quyết định cảm giác khi chạm mép. [Plasma 6](https://kde.org/announcements/megarelease/6/#floating-panel) · [Win32 AppBar](https://learn.microsoft.com/en-us/windows/win32/shell/abm-setstate)
+
+- **Nền taskbar thích ứng.** Plasma có thể dùng nền trong khi nhìn desktop rồi chuyển sang nền đục khi có cửa sổ phóng to. Với Windows, thử nghiệm này phụ thuộc vào kết quả xác minh hiệu ứng nền và độ đọc trên từng bản dựng ở [mô-đun D](#mô-đun-d--taskbar-nâng-cao). [Tài liệu giao diện KDE](https://develop.kde.org/docs/plasma/theme/theme-elements/)
+
+- **Panel nổi, vừa nội dung và đổi cạnh.** Plasma cho phép để panel nổi và đặt chiều dài vừa nội dung. Windows đã bắt đầu triển khai tùy chọn đổi cạnh và taskbar nhỏ. Khả năng xuất hiện của tùy chọn phụ thuộc vào bản cập nhật và đợt triển khai, nên nhận diện tính năng trước khi đưa vào preset. Panel nổi và vừa nội dung là đề xuất nghiên cứu riêng vì thay đổi cả kích thước, vùng tương tác và hành vi nhiều màn hình. [Cấu hình panel KDE](https://github.com/KDE/plasma-desktop/blob/master/desktoppackage/contents/configuration/PanelConfiguration.qml) · [Bản cập nhật Windows 25H2](https://support.microsoft.com/en-us/servicing/os/windows-11/2026/08/kb5120998-windows-11-24h2-25h2-update) · [Tổng quan bản cập nhật 26H2](https://support.microsoft.com/en-us/windows/deployment/updates-lifecycle/inside-this-update)
+
+## Câu hỏi mở
+
+Danh tính nhà phát hành và nhà cung cấp ký số sẽ được xác định trước khi phát hành công khai.

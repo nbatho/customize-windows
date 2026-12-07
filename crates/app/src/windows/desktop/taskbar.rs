@@ -1,0 +1,591 @@
+use customize_windows_core::taskbar_settings::{
+    self as transaction, Error, Preset, Record, Records, SETTING_COUNT, Setting, Transaction, Value,
+};
+
+use crate::windows::taskbar_settings::{LockedSettings, Settings, saved_records};
+
+#[derive(Clone, Copy)]
+struct Draft {
+    before: Value,
+    desired: Value,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Apply,
+    Preset(Preset),
+    Restore,
+}
+
+// Add each setting after TS-01, TS-02 and TS-07 pass on both target versions.
+pub(super) const PRESET_VERIFIED: &[Setting] = &[];
+
+pub(super) const fn label(setting: Setting) -> &'static str {
+    match setting {
+        Setting::AutoHide => "Tự ẩn Taskbar",
+        Setting::Transparency => "Hiệu ứng trong suốt",
+        Setting::Alignment => "Căn nút Taskbar",
+        Setting::Combine => "Gộp nút cửa sổ",
+        Setting::CombineSecondary => "Gộp nút, màn hình phụ",
+        Setting::Search => "Nút Search",
+        Setting::Widgets => "Nút Widgets",
+        Setting::TaskView => "Nút Task View",
+    }
+}
+
+pub(super) fn value_label(setting: Setting, value: Option<Value>) -> String {
+    match (setting, value) {
+        (_, Some(Value::On)) => "Bật".into(),
+        (_, Some(Value::Off)) => "Tắt".into(),
+        (_, Some(Value::Missing)) => "Mặc định Windows".into(),
+        (Setting::Alignment, Some(Value::Number(0))) => "Căn trái".into(),
+        (Setting::Alignment, Some(Value::Number(1))) => "Căn giữa".into(),
+        (Setting::Combine | Setting::CombineSecondary, Some(Value::Number(0))) => "Luôn gộp".into(),
+        (Setting::Combine | Setting::CombineSecondary, Some(Value::Number(1))) => {
+            "Gộp khi thanh đầy".into()
+        }
+        (Setting::Combine | Setting::CombineSecondary, Some(Value::Number(2))) => {
+            "Không gộp".into()
+        }
+        (Setting::Search, Some(Value::Number(0))) => "Ẩn".into(),
+        (Setting::Search, Some(Value::Number(1))) => "Biểu tượng".into(),
+        (Setting::Search, Some(Value::Number(2))) => "Ô tìm kiếm".into(),
+        (Setting::Search, Some(Value::Number(3))) => "Biểu tượng kèm nhãn".into(),
+        (_, Some(Value::Number(number))) => format!("Không nhận diện ({number})"),
+        (_, None) => "Không dùng được".into(),
+    }
+}
+
+pub(super) struct Panel {
+    settings: Settings,
+    current: [Option<Value>; SETTING_COUNT],
+    unavailable: [Option<String>; SETTING_COUNT],
+    drafts: [Option<Draft>; SETTING_COUNT],
+    records: Records,
+    journal_readable: bool,
+    pub(super) feedback: String,
+    pub(super) details: Vec<String>,
+    operation: Option<(Action, Receiver<Outcome>)>,
+}
+
+struct Outcome {
+    clear_drafts: [bool; SETTING_COUNT],
+    feedback: String,
+    details: Vec<String>,
+}
+
+impl Panel {
+    pub(super) fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            current: [None; SETTING_COUNT],
+            unavailable: std::array::from_fn(|_| None),
+            drafts: [None; SETTING_COUNT],
+            records: [None; SETTING_COUNT],
+            journal_readable: true,
+            feedback: String::new(),
+            details: Vec::new(),
+            operation: None,
+        }
+    }
+
+    pub(super) fn refresh(&mut self) {
+        if self.busy() {
+            return;
+        }
+        for setting in Setting::ALL {
+            let index = setting as usize;
+            match self.settings.read(setting) {
+                Ok(value) => {
+                    self.current[index] = Some(value);
+                    self.unavailable[index] = None;
+                }
+                Err(error) => {
+                    self.current[index] = None;
+                    self.unavailable[index] = Some(error.to_string());
+                }
+            }
+        }
+        match saved_records() {
+            Ok(records) => {
+                self.records = records;
+                if !self.journal_readable && self.feedback == "Không đọc được mốc khôi phục."
+                {
+                    self.feedback.clear();
+                    self.details.clear();
+                }
+                self.journal_readable = true;
+            }
+            Err(error) => {
+                self.journal_readable = false;
+                self.feedback = "Không đọc được mốc khôi phục.".into();
+                self.details = vec![error.to_string()];
+            }
+        }
+    }
+
+    pub(super) fn available(&self, setting: Setting) -> bool {
+        !self.busy() && self.journal_readable && self.current[setting as usize].is_some()
+    }
+
+    pub(super) fn changed(&self, setting: Setting) -> bool {
+        self.drafts[setting as usize].is_some()
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.operation.is_some()
+    }
+
+    pub(super) fn value(&self, setting: Setting) -> Option<Value> {
+        self.drafts[setting as usize]
+            .map(|draft| draft.desired)
+            .or(self.current[setting as usize])
+    }
+
+    pub(super) fn status(&self, setting: Setting) -> String {
+        if self.busy() {
+            return "Đang xử lý…".into();
+        }
+        let index = setting as usize;
+        if let Some(reason) = &self.unavailable[index] {
+            return reason.clone();
+        }
+        let value = self.value(setting);
+        if self.drafts[index].is_some() {
+            format!(
+                "{} → {}",
+                value_label(setting, self.current[index]),
+                value_label(setting, value)
+            )
+        } else {
+            value_label(setting, value)
+        }
+    }
+
+    pub(super) fn auto_hide(&self) -> bool {
+        self.current[Setting::AutoHide as usize] == Some(Value::On)
+    }
+
+    pub(super) fn toggle(&mut self, setting: Setting) {
+        if !self.available(setting) {
+            return;
+        }
+        let index = setting as usize;
+        let Some(before) = self.current[index] else {
+            return;
+        };
+        let shown = self.value(setting).unwrap_or(before);
+        let choices = setting.choices();
+        let next = choices.iter().position(|&value| value == shown);
+        let desired = if choices == [Value::Off, Value::On] {
+            match (before, shown) {
+                (_, Value::On) => Value::Off,
+                (before, Value::Off) if !choices.contains(&before) => before,
+                _ => Value::On,
+            }
+        } else if let Some(index) = next {
+            choices.get(index + 1).copied().unwrap_or_else(|| {
+                if !choices.contains(&before) {
+                    before
+                } else {
+                    choices[0]
+                }
+            })
+        } else {
+            choices[0]
+        };
+        self.drafts[index] = (desired != before).then_some(Draft { before, desired });
+        self.feedback.clear();
+        self.details.clear();
+    }
+
+    pub(super) fn can_apply(&self) -> bool {
+        Setting::ALL
+            .into_iter()
+            .any(|setting| self.available(setting) && self.drafts[setting as usize].is_some())
+    }
+
+    pub(super) fn can_restore(&self) -> bool {
+        Setting::ALL
+            .into_iter()
+            .any(|setting| self.available(setting) && self.records[setting as usize].is_some())
+    }
+
+    pub(super) fn saved(&self, setting: Setting) -> Option<(Record, Option<Value>)> {
+        self.records[setting as usize].map(|record| (record, self.current[setting as usize]))
+    }
+
+    pub(super) fn start(&mut self, action: Action, notify: impl FnOnce() + Send + 'static) {
+        let settings = self.settings;
+        let drafts = self.drafts;
+        let (sender, receiver) = mpsc::channel();
+        match std::thread::Builder::new().spawn(move || {
+            let result = operate(settings, drafts, action);
+            // Send the completed value before notifying the UI thread.
+            let _ = sender.send(result);
+            notify();
+        }) {
+            Ok(_) => {
+                self.operation = Some((action, receiver));
+                self.feedback = if matches!(action, Action::Restore) {
+                    "Đang khôi phục…"
+                } else {
+                    "Đang áp dụng…"
+                }
+                .into();
+                self.details.clear();
+            }
+            Err(error) => {
+                self.feedback = "Không thể bắt đầu thao tác.".into();
+                self.details = vec![error.to_string()];
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self) -> Option<Action> {
+        let (action, operation) = self.operation.as_ref()?;
+        let action = *action;
+        let outcome = match operation.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Outcome {
+                clear_drafts: [false; SETTING_COUNT],
+                feedback: "Thao tác bị gián đoạn.".into(),
+                details: vec!["Mở Khôi phục để kiểm tra các mục đã lưu.".into()],
+            },
+        };
+        self.operation = None;
+        for (draft, clear) in self.drafts.iter_mut().zip(outcome.clear_drafts) {
+            if clear {
+                *draft = None;
+            }
+        }
+        self.feedback = outcome.feedback;
+        self.details = outcome.details;
+        self.refresh();
+        Some(action)
+    }
+}
+
+fn operate(settings: Settings, drafts: [Option<Draft>; SETTING_COUNT], action: Action) -> Outcome {
+    let (backend, mut records) = match LockedSettings::open(settings) {
+        Ok(opened) => opened,
+        Err(error) => {
+            return Outcome {
+                clear_drafts: [false; SETTING_COUNT],
+                feedback: "Không thể mở mốc khôi phục.".into(),
+                details: vec![error.to_string()],
+            };
+        }
+    };
+    operate_items(&backend, &mut records, drafts, action, PRESET_VERIFIED)
+}
+
+fn operate_items(
+    backend: &impl Transaction,
+    records: &mut Records,
+    drafts: [Option<Draft>; SETTING_COUNT],
+    action: Action,
+    preset_verified: &[Setting],
+) -> Outcome {
+    let mut failures = Vec::new();
+    let mut clear_drafts = [false; SETTING_COUNT];
+    let mut completed = 0;
+    let mut taskbar_registry_checked = false;
+    for setting in Setting::ALL {
+        let index = setting as usize;
+        let result = match action {
+            Action::Restore if records[index].is_some() => {
+                transaction::restore(backend, records, setting)
+            }
+            Action::Restore => continue,
+            Action::Apply => {
+                let Some(draft) = drafts[index] else {
+                    continue;
+                };
+                transaction::apply(backend, records, setting, draft.before, draft.desired)
+            }
+            Action::Preset(preset) => {
+                let Some(&(_, desired)) =
+                    preset.changes().iter().find(|&&(item, _)| item == setting)
+                else {
+                    continue;
+                };
+                backend
+                    .read(setting)
+                    .map_err(Error::from)
+                    .and_then(|current| {
+                        if !preset_verified.contains(&setting) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::Unsupported,
+                                "Chưa đủ bằng chứng trên Windows 11 25H2 và 26H2",
+                            )
+                            .into());
+                        }
+                        if !setting.accepts(current) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                value_label(setting, Some(current)),
+                            )
+                            .into());
+                        }
+                        transaction::apply(backend, records, setting, current, desired)
+                    })
+            }
+        };
+        match result {
+            Ok(()) => {
+                completed += 1;
+                taskbar_registry_checked |=
+                    !matches!(setting, Setting::AutoHide | Setting::Transparency);
+                clear_drafts[index] = true;
+            }
+            Err(error) => {
+                if matches!(action, Action::Apply) && matches!(error, Error::Conflict) {
+                    clear_drafts[index] = true;
+                }
+                let reason = match error {
+                    Error::Conflict => {
+                        "Cài đặt đã đổi bên ngoài ứng dụng. Đã giữ giá trị Windows hiện tại.".into()
+                    }
+                    Error::Verification => {
+                        "Windows trả về giá trị khác yêu cầu. Hãy kiểm tra lại hoặc dùng Khôi phục."
+                            .into()
+                    }
+                    Error::Io(error) => error.to_string(),
+                };
+                failures.push(format!("{} — {reason}", label(setting)));
+            }
+        }
+    }
+    let feedback = if !failures.is_empty() {
+        if completed == 0 {
+            "Thao tác chưa hoàn tất.".into()
+        } else {
+            format!("Đã đối chiếu {completed} mục. Còn mục cần xử lý.")
+        }
+    } else if taskbar_registry_checked {
+        format!("Đã đối chiếu {completed} mục. Kiểm tra hiển thị trên Taskbar.")
+    } else if matches!(action, Action::Restore) {
+        format!("Đã khôi phục và kiểm tra lại {completed} mục.")
+    } else {
+        format!("Đã áp dụng và kiểm tra lại {completed} mục.")
+    };
+    Outcome {
+        clear_drafts,
+        feedback,
+        details: failures,
+    }
+}
+use std::io;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Fake {
+        values: Cell<[Value; SETTING_COUNT]>,
+        saved: Cell<Records>,
+        unavailable: Cell<Option<Setting>>,
+        ignore_write: Cell<Option<Setting>>,
+        saves_left: Cell<usize>,
+        writes: Cell<usize>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                values: Cell::new([Value::Missing; SETTING_COUNT]),
+                saved: Cell::new([None; SETTING_COUNT]),
+                unavailable: Cell::new(None),
+                ignore_write: Cell::new(None),
+                saves_left: Cell::new(usize::MAX),
+                writes: Cell::new(0),
+            }
+        }
+
+        fn set(&self, setting: Setting, value: Value) {
+            let mut values = self.values.get();
+            values[setting as usize] = value;
+            self.values.set(values);
+        }
+
+        fn run(&self, action: Action, verified: &[Setting]) -> Outcome {
+            let mut records = self.saved.get();
+            operate_items(self, &mut records, [None; SETTING_COUNT], action, verified)
+        }
+    }
+
+    impl Transaction for Fake {
+        fn read(&self, setting: Setting) -> io::Result<Value> {
+            if self.unavailable.get() == Some(setting) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Chính sách đã khóa",
+                ));
+            }
+            Ok(self.values.get()[setting as usize])
+        }
+
+        fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+            assert!(self.saved.get()[setting as usize].unwrap().pending);
+            self.writes.set(self.writes.get() + 1);
+            if self.ignore_write.get() != Some(setting) {
+                self.set(setting, value);
+            }
+            Ok(())
+        }
+
+        fn save(&self, records: &Records) -> io::Result<()> {
+            let Some(left) = self.saves_left.get().checked_sub(1) else {
+                return Err(io::Error::other("Không lưu được"));
+            };
+            self.saves_left.set(left);
+            self.saved.set(*records);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn selecting_presets_preserves_unrelated_settings_and_original_baseline() {
+        let fake = Fake::new();
+        fake.set(Setting::Alignment, Value::Number(1));
+        fake.set(Setting::CombineSecondary, Value::Number(2));
+        let compact = Action::Preset(Preset::Compact);
+        let work = Action::Preset(Preset::Work);
+        let verified = &Setting::ALL;
+        assert!(fake.run(compact, verified).details.is_empty());
+        assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(0));
+        assert_eq!(fake.read(Setting::Search).unwrap(), Value::Number(1));
+        assert_eq!(fake.read(Setting::Widgets).unwrap(), Value::Off);
+        assert_eq!(fake.read(Setting::TaskView).unwrap(), Value::Missing);
+        assert!(fake.run(work, verified).details.is_empty());
+        assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(1));
+        assert_eq!(fake.read(Setting::TaskView).unwrap(), Value::On);
+        assert_eq!(fake.read(Setting::Alignment).unwrap(), Value::Number(1));
+        assert_eq!(
+            fake.read(Setting::CombineSecondary).unwrap(),
+            Value::Number(2)
+        );
+        let written = fake.writes.get();
+        assert!(fake.run(work, verified).details.is_empty());
+        assert_eq!(fake.writes.get(), written);
+        assert!(fake.run(Action::Restore, verified).details.is_empty());
+        for setting in [
+            Setting::Combine,
+            Setting::Search,
+            Setting::Widgets,
+            Setting::TaskView,
+        ] {
+            assert_eq!(fake.read(setting).unwrap(), Value::Missing);
+        }
+    }
+
+    #[test]
+    fn preset_skips_unavailable_and_unverified_items_with_reasons() {
+        let fake = Fake::new();
+        fake.unavailable.set(Some(Setting::Widgets));
+        let result = fake.run(
+            Action::Preset(Preset::Compact),
+            &[Setting::Combine, Setting::Widgets],
+        );
+        assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(0));
+        assert_eq!(fake.read(Setting::Search).unwrap(), Value::Missing);
+        assert_eq!(fake.writes.get(), 1);
+        assert!(result.details[0].contains("Search"));
+        assert!(result.details[1].contains("Chính sách đã khóa"));
+        assert_eq!(result.details.len(), 2);
+    }
+
+    #[test]
+    fn readback_mismatch_for_number_and_switch_leaves_other_records_recoverable() {
+        for (setting, desired) in [
+            (Setting::Search, Value::Number(1)),
+            (Setting::Widgets, Value::Off),
+        ] {
+            let fake = Fake::new();
+            fake.ignore_write.set(Some(setting));
+            let result = fake.run(Action::Preset(Preset::Compact), &Setting::ALL);
+            assert_eq!(result.details.len(), 1);
+            assert!(result.details[0].contains(label(setting)));
+            let failure = fake.saved.get()[setting as usize].unwrap();
+            assert_eq!(failure.intended, desired);
+            assert!(failure.pending);
+            assert!(!fake.saved.get()[Setting::Combine as usize].unwrap().pending);
+            assert!(fake.run(Action::Restore, &[]).details.is_empty());
+            assert_eq!(fake.saved.get(), [None; SETTING_COUNT]);
+        }
+    }
+
+    #[test]
+    fn explicit_change_can_restore_an_unknown_dword_without_coercion() {
+        let fake = Fake::new();
+        let setting = Setting::Combine;
+        let unknown = Value::Number(u32::MAX);
+        fake.set(setting, unknown);
+        assert!(value_label(setting, Some(unknown)).contains("Không nhận diện"));
+        let result = fake.run(Action::Preset(Preset::Compact), &Setting::ALL);
+        assert!(result.details[0].contains("Không nhận diện"));
+        assert_eq!(fake.read(setting).unwrap(), unknown);
+        let mut records = fake.saved.get();
+        transaction::apply(&fake, &mut records, setting, unknown, Value::Number(2)).unwrap();
+        assert!(fake.run(Action::Restore, &[]).details.is_empty());
+        assert_eq!(fake.read(setting).unwrap(), unknown);
+    }
+
+    #[test]
+    fn restore_keeps_failed_item_for_retry_and_preserves_external_edits() {
+        let fake = Fake::new();
+        fake.run(Action::Preset(Preset::Compact), &Setting::ALL);
+        fake.ignore_write.set(Some(Setting::Search));
+        fake.set(Setting::Combine, Value::Number(2));
+        let result = fake.run(Action::Restore, &[]);
+        assert_eq!(result.details.len(), 2);
+        assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(2));
+        assert_eq!(fake.read(Setting::Widgets).unwrap(), Value::Missing);
+        fake.ignore_write.set(None);
+        assert_eq!(fake.run(Action::Restore, &[]).details.len(), 1);
+        assert_eq!(fake.read(Setting::Search).unwrap(), Value::Missing);
+        assert!(fake.saved.get()[Setting::Combine as usize].is_some());
+    }
+
+    #[test]
+    fn journal_recovers_interruption_before_and_after_first_write() {
+        let setting = Setting::Alignment;
+        for stopped_after_write in [false, true] {
+            let fake = Fake::new();
+            let pending = Record {
+                original: Value::Missing,
+                previous: Value::Missing,
+                intended: Value::Number(0),
+                pending: true,
+            };
+            if stopped_after_write {
+                fake.saves_left.set(1);
+                let mut records = fake.saved.get();
+                assert!(
+                    transaction::apply(
+                        &fake,
+                        &mut records,
+                        setting,
+                        pending.original,
+                        pending.intended
+                    )
+                    .is_err()
+                );
+                assert_eq!(fake.read(setting).unwrap(), pending.intended);
+                fake.saves_left.set(2);
+            } else {
+                let mut records = fake.saved.get();
+                records[setting as usize] = Some(pending);
+                fake.save(&records).unwrap();
+            }
+            assert_eq!(fake.saved.get()[setting as usize], Some(pending));
+            assert!(fake.run(Action::Restore, &[]).details.is_empty());
+            assert_eq!(fake.read(setting).unwrap(), pending.original);
+            assert_eq!(fake.saved.get(), [None; SETTING_COUNT]);
+        }
+    }
+}

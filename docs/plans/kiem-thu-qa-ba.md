@@ -1,0 +1,368 @@
+# Bộ kiểm thử QA và BA trước đóng gói
+
+[Kế hoạch triển khai](./ke-hoach-trien-khai.md)
+
+Bộ kiểm thử này dùng để nghiệm thu bản build Rust và Win32 trước khi tạo bộ cài. Các kết quả đã xác nhận được ghi trong từng nhóm.
+
+Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biểu tượng shortcut và thư mục, rồi chủ đề Windows cơ bản. Chọn ca theo bảng phạm vi bên dưới và chạy trên Windows 11 25H2 và 26H2 x64 khi bản build ứng viên có tính năng tương ứng. Với hình nền động và hiệu ứng nền taskbar, ghi kết quả trên từng bản dựng thử nghiệm, gồm cả bản dựng chưa xác nhận. Ghi **Không áp dụng** kèm lý do cho phần chưa thuộc phạm vi bản build. [Lộ trình theo mô-đun](./ke-hoach-trien-khai.md#lộ-trình-theo-mô-đun)
+
+## Cách dùng bộ kiểm thử
+
+- **BA** xác nhận luồng người dùng, nội dung hai preset, trạng thái không tương thích và cách ứng dụng giải thích lỗi. **QA** chạy ma trận, xác nhận kết quả Windows thực tế, thu bằng chứng, ghi lỗi và kiểm thử lại sau khi sửa.
+
+- Trước vòng QA, ghi mã bản build ứng viên và các giả định về phạm vi. Với mỗi lượt chạy, ghi mã ca, bản build ứng dụng, phiên bản và bản dựng Windows, KB, cấu hình màn hình hoặc chủ đề có liên quan, kết quả thực tế, ảnh hoặc log, và mã lỗi.
+
+- Trạng thái dùng khi chạy gồm **Chưa chạy**, **Đạt**, **Không đạt**, **Bị chặn** và **Không áp dụng**. Ghi lý do với hai trạng thái cuối. Xác nhận lý do cho mỗi ca không áp dụng theo ma trận bên dưới.
+
+- Dùng ảnh chụp trước và sau cho thay đổi giao diện. Với cài đặt Taskbar, đọc lại trạng thái và đối chiếu Settings hoặc hành vi thực tế. Cất bằng chứng theo mã ca để BA có thể rà lại.
+
+## Ma trận chạy trước đóng gói
+
+| Môi trường | Ca cần chạy |
+|---|---|
+| Windows 11 25H2 x64 và 26H2 x64, tài khoản thường | Kiểm tra nhanh khi có bản build mới. Chạy toàn bộ ca Taskbar, preset và khôi phục có liên quan trên cả hai phiên bản trước khi đóng gói. |
+| Ít nhất một bản dựng x64 đã kiểm chứng preset Explorer | Chạy đủ ca Explorer áp dụng được, gồm cửa sổ mới, bàn phím, khôi phục và Explorer khởi động lại. |
+| Một bản dựng x64 chưa được kiểm chứng preset, trong phạm vi hệ điều hành mục tiêu | Chạy ca mod không khả dụng, cấu hình cũ sau cập nhật và hồi quy Taskbar. Nếu cả hai bản dựng hiện dùng đều được xác nhận, dùng một KB hoặc bản dựng chưa có trong danh sách. |
+| Hai màn hình, ít nhất hai mức DPI và các chế độ sáng, tối, tương phản cao | Chạy các ca có liên quan đến màn hình, giao diện, khả năng đọc và hành vi taskbar. |
+| Phần cứng dùng để so sánh KDE Plasma và Windows | Giữ chuột, màn hình, DPI hoặc tỷ lệ hiển thị tương đương và tần số làm tươi. Đo chế độ Hiện nhanh trên ít nhất một bản dựng của mỗi phiên bản Windows mục tiêu. Có ca bản dựng chưa xác nhận để kiểm tra tự ẩn mặc định. |
+| Máy ảo có snapshot và bản build kiểm thử có thể giả lập lỗi | Thử trạng thái thiếu, lỗi quyền truy cập, tắt ứng dụng giữa chừng và lỗi áp dụng hoặc khôi phục. Quay lại snapshot giữa các kịch bản gây gián đoạn. Cách dựng máy ảo và prompt cho từng nhóm ca ghi ở [prompt kiểm thử trên máy ảo](./prompt-kiem-thu-may-ao.md). |
+| Máy có pin, GPU rời hoặc GPU tích hợp, và một phiên Remote Desktop | Chạy các ca hình nền động: quy tắc tạm dừng theo nguồn điện, phiên bị khóa, phiên từ xa và ứng dụng toàn màn hình. Ghi loại GPU, driver và dung lượng pin. |
+| Explorer thật trên bản dựng thử nghiệm hiệu ứng nền taskbar và một bản dựng chưa xác nhận | Chạy TA-01 đến TA-04 theo phạm vi từng ca. Ghi phiên bản và bản dựng Windows, KB, cấu hình màn hình, trạng thái trong suốt của Windows, cơ chế đang thử và ảnh trước/sau. |
+| Tài khoản thường không có quyền quản trị, có shortcut và thư mục mẫu | Chạy các ca biểu tượng, gồm làm mới cache, Explorer khởi động lại và đăng nhập lại. Cần ít nhất một ứng dụng MSIX mặc định của Windows có bản cập nhật chờ trong Store cho IC-10, một ứng dụng Win32 cài cho mọi người dùng cho IC-12, và một ứng dụng Win32 tự cập nhật cho IC-13. |
+| Windows 11 25H2 x64 và 26H2 x64 dành cho đo tài nguyên | Chạy cùng bản release, DPI, số cửa sổ Explorer và thư mục mẫu. Đo Explorer khi bật preset trên bản dựng đã kiểm chứng. |
+
+## Ca kiểm thử theo yêu cầu
+
+| Yêu cầu | Ca nghiệm thu và kiểm thử liên quan |
+|---|---|
+| Tự ẩn, hiện nhanh, Alt+Tab và hiệu ứng Windows | BA-02 đến BA-03, TB-01 đến TB-25 |
+| Năm tùy chọn Taskbar của bản đầu | BA-04 đến BA-06, TS-01 đến TS-10, RV-02, RV-05 |
+| Preset Gọn và Làm việc | BA-04 đến BA-07, PS-01 đến PS-12, TS-01 đến TS-10, RV-01 đến RV-05 |
+| Giao diện Explorer theo bản dựng | BA-08 đến BA-09, EX-01 đến EX-15, UI-13 |
+| Khôi phục và thông báo lỗi | BA-06 đến BA-07, BA-11, RV-01 đến RV-16 |
+| Giao diện native, chạy nền và khả năng tiếp cận | BA-10, BA-12, UI-01 đến UI-13 |
+| RAM, CPU khi chạy nền và dung lượng tệp | PF-01 đến PF-06 và bước đo bộ cài sau khi ký |
+| Giai đoạn 2 · Hình nền tĩnh | BA-13, WP-01 đến WP-05, WP-13 |
+| Giai đoạn 3 · Biểu tượng shortcut và thư mục | BA-15, IC-01 đến IC-03, IC-05 đến IC-13, RV-01 đến RV-02 |
+| Giai đoạn 4 · Chủ đề Windows cơ bản | BA-16, TH-01, TH-02, TH-06 đến TH-08, RV-05 |
+| Phần mở rộng biểu tượng hệ thống và chủ đề | IC-04, TH-03 đến TH-05, TH-09. Chạy ca xung đột, tương phản cao và chủ đề người dùng tương ứng với phần được phát hành. |
+| Hình nền động theo bản dựng | BA-14, WP-06 đến WP-12, PF-07, PF-08, RV-15, RV-16 |
+| Hiệu ứng nền taskbar theo bản dựng | TA-01 đến TA-04 |
+| Windows mục tiêu và tài khoản người dùng | SM-01 đến SM-06, ma trận môi trường |
+| Bộ cài tải trực tiếp và Smart App Control | Kiểm tra sau khi có bộ cài đã ký |
+
+## Chiến lược tự động hóa
+
+Chạy unit test Rust cho cách chọn preset, điều kiện bật theo bản dựng, lưu baseline và phát hiện xung đột. Dùng bộ điều hợp giả lập cho các ca lỗi, thứ tự nút bấm, cập nhật một phần và thử lại. Trên máy Windows tương tác, dùng tự động hóa giao diện khi điều khiển có thể được định danh ổn định. Kiểm tra trực tiếp các kết quả thị giác, thao tác trên khay, DPI, bàn phím và các cửa sổ Explorer thật.
+
+## Nghiệm thu BA
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| BA-01 | Mở lần đầu trên máy đã có cấu hình Taskbar riêng. | Ứng dụng hiển thị trạng thái hiện tại. Chỉ mở ứng dụng chưa làm thay đổi Windows. |
+| BA-02 | Bật **Tự ẩn** và **Hiện nhanh** trên bản dựng tương thích rồi rê chuột vào cạnh. Tắt Hiện nhanh và thử lại. | Chế độ Hiện nhanh phản hồi theo tiêu chí đo. Khi tắt, taskbar dùng tự ẩn của Windows. Giao diện cho thấy chế độ đang hoạt động. |
+| BA-03 | Bật rồi tắt **Hiệu ứng trong suốt của Windows**. | Nhãn và mô tả nói rõ hiệu ứng có thể áp dụng cho các bề mặt Windows khác. Trạng thái ứng dụng khớp với Settings. |
+| BA-04 | Chọn **Gọn** rồi bấm Áp dụng. | Các cửa sổ được gộp theo ứng dụng, nút không có nhãn, Search là biểu tượng và Widgets ẩn. |
+| BA-05 | Chọn **Làm việc**. Mở ít cửa sổ rồi mở đủ để chật thanh. | Khi còn chỗ, nút có nhãn. Khi đầy, Windows gộp nút theo ứng dụng. Task View hiện. |
+| BA-06 | Ghi lại cấu hình riêng. Áp dụng Gọn, chuyển Làm việc rồi Khôi phục. | Taskbar trở về cấu hình trước khi dùng preset đầu tiên. Người dùng thấy kết quả khôi phục. |
+| BA-07 | Đổi một cài đặt trong Windows sau khi áp preset rồi bấm Khôi phục. | Ứng dụng báo rõ cài đặt bị thay đổi bên ngoài trước khi ghi đè. Các mục khác vẫn có thể khôi phục. |
+| BA-08 | Bật preset Explorer trên bản đã kiểm chứng. Dùng tab, thanh địa chỉ và nút lệnh. | Ba vùng phía trên đổi diện mạo. Người dùng vẫn mở, điều hướng và thao tác tệp bình thường. |
+| BA-09 | Mở mục Explorer trên bản Windows chưa kiểm chứng. | Ứng dụng giải thích vì sao preset chưa bật được. Các điều khiển Taskbar vẫn dùng được. |
+| BA-10 | Đóng cửa sổ ra khay, mở lại từ khay rồi dùng lệnh Thoát. | Người dùng phân biệt được đóng cửa sổ và thoát ứng dụng. Mở lại từ khay giữ đúng trạng thái. |
+| BA-11 | Tạo một lỗi có kiểm soát trong lúc áp dụng hoặc khôi phục. | Thông báo nêu mục gặp lỗi và cách thử lại. Giao diện hiển thị đúng trạng thái đã áp dụng. |
+| BA-12 | Hoàn thành các luồng trên bằng tài khoản thường và bàn phím. | Có thể tìm, dùng và khôi phục các tùy chọn. Hộp thoại và thông báo dùng câu dễ hiểu. |
+| BA-13 | Chọn ảnh cho từng màn hình trong cấu hình hai màn hình, đổi kiểu khớp ảnh rồi Khôi phục. | Mỗi màn hình nhận đúng ảnh và kiểu đã chọn. Khôi phục trả về hình nền trước đó, kể cả khi đó là trình chiếu. |
+| BA-14 | Bật hình nền động bằng một video cục bộ, mở một ứng dụng toàn màn hình, rút sạc, rồi tắt hình nền động. | Hình nền động tạm dừng theo từng quy tắc và giao diện nói rõ lý do đang tạm dừng. Khi tắt, desktop trở về hình nền tĩnh trước đó. |
+| BA-15 | Đổi biểu tượng của một shortcut và một thư mục, rồi Khôi phục. | Biểu tượng mới hiện sau khi làm mới. Khôi phục trả về biểu tượng gốc. Người dùng hiểu vì sao có mục không đổi được biểu tượng. |
+| BA-16 | Lần lượt đổi sáng/tối và màu nhấn thủ công. Khôi phục từng mục. | Người dùng thấy thay đổi đúng mục đã chọn và hiểu kết quả khôi phục. Hình nền, con trỏ và âm thanh giữ theo cấu hình trước đó. |
+
+## Kiểm tra bản build và môi trường
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| SM-01 | Ghi kết quả build và bộ kiểm tra Rust. Chạy build x64 với lockfile trên môi trường sạch. | Build chạy được. Định dạng, lint, unit test và integration test theo cấu hình dự án đều đạt. |
+| SM-02 | Chạy bản build ứng viên trên máy sạch 25H2 x64 bằng tài khoản thường. | Cửa sổ, hai nhóm cài đặt và khay mở được. Không xuất hiện yêu cầu quyền quản trị trong luồng sử dụng. |
+| SM-03 | Lặp lại luồng mở ứng dụng trên máy sạch 26H2 x64. | Các chức năng cơ bản mở được và trạng thái đọc được khớp Windows. |
+| SM-04 | Ghi bản dựng, KB và trạng thái khả dụng của các tùy chọn mục tiêu trên mỗi máy. | Có bằng chứng để làm lại phép thử. Danh sách bản dựng hỗ trợ Explorer khớp kết quả kiểm chứng. |
+| SM-05 | Thử hai tài khoản Windows có tùy chọn Taskbar khác nhau. | Mỗi tài khoản đọc và khôi phục cấu hình của chính mình. |
+| SM-06 | Thử giao diện trên một máy dùng ngôn ngữ khác máy phát triển. | Chuỗi và nút hiển thị đúng. Các phép kiểm tra dựa vào trạng thái, không nhầm vì nhãn Windows đã dịch. |
+
+## Taskbar và hiệu ứng hệ thống
+
+Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã xác nhận trạng thái AppBar tự ẩn tắt → bật → tắt và giá trị Registry trong suốt bật → tắt → bật. Đã kiểm tra mốc gốc cho cả hai mục, thoát rồi mở lại ứng dụng trước khi khôi phục, và đọc lại hai giá trị gốc. Kết quả xác nhận phần trạng thái hệ thống của TB-01, TB-02, TB-09 và đường lưu/mở lại/khôi phục tương ứng của RV-01. Ca TB-04 và RV-06 đã có kiểm thử giả lập. Vẫn cần đối chiếu thủ công hành vi khi rê mép Taskbar, trạng thái trong Settings và thay đổi thị giác, cùng kết quả trên Windows 11 25H2.
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| TB-01 | Chụp trạng thái taskbar lúc tự ẩn đang tắt rồi bật bằng ứng dụng. | Trạng thái được đọc lại đúng. Taskbar tự ẩn và xuất hiện khi chạm mép theo hành vi Windows. |
+| TB-02 | Bắt đầu khi tự ẩn đang bật rồi tắt trong ứng dụng. | Taskbar hiển thị ổn định theo Windows và giá trị trong Settings chuyển sang tắt. |
+| TB-03 | Bật và tắt tự ẩn trực tiếp trong Settings. Mở lại nhóm Taskbar. | Công tắc hiển thị trạng thái mới đọc được thay vì cấu hình cũ. |
+| TB-04 | Mô phỏng bộ chuyển Win32 báo đã nhận lệnh nhưng trạng thái đọc lại giữ nguyên. | Ứng dụng kiểm tra trạng thái thực tế và báo thao tác chưa đạt. |
+| TB-05 | Thử khi taskbar hoặc Explorer tạm vắng mặt trong lúc áp dụng. | Giao diện vẫn phản hồi. Tùy chọn báo chưa sẵn sàng hoặc cho thử lại khi shell trở lại. |
+| TB-06 | Đổi tự ẩn qua hai màn hình đang bật hiển thị taskbar. | Mỗi màn hình có hành vi theo thiết lập Windows. Ứng dụng khôi phục giá trị hệ thống chính xác. |
+| TB-07 | Rút rồi cắm lại màn hình phụ khi tự ẩn đang bật. | Trạng thái hiển thị được cập nhật. Ứng dụng không tự áp dụng lại tùy chọn khác. |
+| TB-08 | Mở cửa sổ Snap, cửa sổ phóng to và một ứng dụng toàn màn hình. | Hành vi tự ẩn theo Windows. Sau khi thoát toàn màn hình, người dùng lấy lại taskbar bình thường. |
+| TB-09 | Bật rồi tắt trong suốt với thiết lập hệ thống mặc định. | Giá trị đã đọc khớp Settings. Có thay đổi thị giác ở bề mặt Windows cho phép hiệu ứng. |
+| TB-10 | Thử trong suốt với sáng, tối và tương phản cao. | Ứng dụng hiển thị đúng cấu hình. Khi Windows hạn chế hiệu ứng, không báo thành công về mặt thị giác sai. |
+| TB-11 | Đổi hiệu ứng trong suốt từ Windows rồi trở lại ứng dụng. | Giao diện đọc lại đúng giá trị. Tùy chọn khôi phục nhận biết nếu giá trị đã đổi bên ngoài. |
+| TB-12 | Bấm đổi nhanh nhiều lần rồi kiểm tra giá trị chốt. | Giá trị cuối cùng mà ứng dụng xác nhận khớp Settings và giao diện Windows. |
+| TB-13 | Đo ít nhất 30 lượt ở mỗi cấu hình: KDE Plasma tự ẩn, Windows tự ẩn mặc định và Windows bật Hiện nhanh. Lặp lại với một bản dựng của mỗi phiên bản Windows mục tiêu. | Có số đo p95 từ chạm cạnh đến khung hình đầu và đến lúc taskbar hiện hoàn toàn, nhận được cú bấm. Đối chiếu cả hai với mốc KDE theo kế hoạch. |
+| TB-14 | Đo Hiện nhanh khi dùng hai màn hình với DPI khác nhau. Rê đến cạnh của từng màn hình có taskbar và thử qua cạnh chung. | Thanh trên màn hình đích xuất hiện đúng. Ghi độ trễ riêng từng màn hình. Khu vực ngoài cạnh kích hoạt vẫn thao tác bình thường. |
+| TB-15 | Rê sát cạnh nhưng chưa chạm, chạm rồi rời nhanh và chạm lại liên tiếp. | Taskbar phản hồi với ứng xử đã định ở cạnh. Không nhấp nháy, kẹt ở trạng thái lưng chừng hoặc hiện ở sai màn hình. |
+| TB-16 | Thử Hiện nhanh với cửa sổ Snap, cửa sổ phóng to và ứng dụng toàn màn hình. Sau đó quay về desktop. | Taskbar xuất hiện đúng khi chạm cạnh trong các trường hợp hỗ trợ. Ứng dụng toàn màn hình và vùng làm việc không bị gián đoạn ngoài hành vi Windows. |
+| TB-17 | Lặp 20 vòng hiện rồi ẩn taskbar. Đo app và Explorer sau khi quay về trạng thái chờ. | Các vòng không kẹt và không có hoạt động lặp bất thường lúc chờ. Ghi chênh lệch CPU và RAM so với tự ẩn mặc định. |
+| TB-18 | Mở app trên bản dựng khác 26300.9974 hoặc qua giả lập kiến trúc. | Hiện nhanh bị khóa và ứng dụng giải thích lý do. Tự ẩn theo Windows và các chức năng Taskbar tương thích vẫn dùng được. |
+| TB-19 | Khởi động lại Explorer khi Hiện nhanh đang bật. Kiểm tra khi shell chưa sẵn sàng và sau khi ổn định. | Tự ẩn mặc định vẫn là hành vi dự phòng. Sau kiểm tra tương thích, chức năng có thể hoạt động hoặc báo lý do chưa khả dụng. |
+| TB-20 | Bật Hiện nhanh bằng Áp dụng khi Windows đang tự ẩn. Thử tắt bằng Áp dụng, bật lại rồi bấm Khôi phục. Lặp với tự ẩn vốn tắt và bật cùng Hiện nhanh. | Gỡ đăng ký chuột được xác minh sau mỗi đường tắt. Hai cách tắt giữ tự ẩn của Windows nếu ứng dụng chưa đổi giá trị này. Khi khôi phục cả một thay đổi tự ẩn, Windows trở về giá trị ban đầu. |
+| TB-21 | Trên bản dựng hỗ trợ cả hai, bật preset Explorer cùng Hiện nhanh rồi thử Taskbar và khôi phục từng tính năng. | Hai tính năng độc lập. Nếu phát hiện xung đột, giao diện báo đúng và vẫn cho khôi phục. |
+| TB-22 | Bật tùy chọn Alt+Tab, giữ con trỏ giữa màn hình và chuyển giữa hai cửa sổ thường. | Taskbar hiện sau khi thả Alt và cửa sổ đích giữ tiêu điểm. |
+| TB-23 | Giữ Hiện nhanh bằng chuột ở trạng thái tắt. Bật tùy chọn Alt+Tab rồi chuyển cửa sổ. Sau đó bỏ chọn Alt+Tab và lặp lại. | Tùy chọn Alt+Tab chạy riêng và ngừng gửi yêu cầu hiện ngay khi bỏ chọn. Cài đặt tự ẩn không đổi. |
+| TB-24 | Chuyển qua một cửa sổ toàn màn hình, sau đó chuyển qua cửa sổ thường trên màn hình có taskbar riêng. | Taskbar không đè cửa sổ toàn màn hình. Khi cửa sổ đích thông thường và có taskbar tự ẩn, thanh của màn hình đích được chọn. |
+| TB-25 | Thử khi tự ẩn tắt, sau khi đóng prototype và khi khởi động với build lab không khớp. | Tùy chọn không tác động Taskbar trong các trường hợp đó. |
+
+Với ca TB-13, ghi phần cứng, phiên bản Plasma, bản dựng và KB Windows, kiểu hoạt ảnh, tần số màn hình, số lượt hợp lệ và cách ghi thời điểm chạm cạnh. Dùng quay tốc độ cao hoặc đo sự kiện có thể đối chiếu khung hình. Kiểm tra cú bấm vào một nút thử, và báo thời gian đến lúc tương tác được cùng với thời gian hiện hình. [Cách đo độ phản hồi](./ke-hoach-trien-khai.md#đo-độ-phản-hồi)
+
+[Kết quả đo prototype bằng chuột thật trên 26H2](../prototype-taskbar.md#phép-đo-bằng-chuột-thật-ngày-3122026) gồm 10 lượt mặc định, 10 lượt Hiện nhanh và 5 lượt sau khi tắt. Hai mốc hiện có dựa vào hình học cửa sổ. Chỉ cập nhật TB-13 sang **Đạt** sau khi có phép đo khung hình và thao tác nhận được trên hai phiên bản mục tiêu, kèm số đo đối chứng KDE Plasma.
+
+Kiểm tra phần trạng thái của TB-20 trên Windows 11 26H2 x64, bản dựng 26300.9974, đã xác nhận đăng ký chuột khi bật và gỡ đăng ký khi tắt bằng Áp dụng hoặc bằng Khôi phục. Hai thao tác tắt giữ tự ẩn ở trạng thái bật khi ứng dụng chỉ đổi Hiện nhanh. Kiểm tra bật cùng tự ẩn cũng trả tự ẩn về trạng thái tắt ban đầu khi khôi phục cả hai. Một trong hai lượt chuột mô phỏng xác nhận thanh hiện và ẩn ở mép, lượt còn lại con trỏ không tới vị trí yêu cầu. Phần thao tác bằng chuột thật và đo độ trễ vẫn cần thực hiện trên cửa sổ desktop mới.
+
+## Năm tùy chọn Taskbar của bản đầu
+
+Bộ ca này áp cho năm tùy chọn của bản đầu gồm **Căn nút taskbar** (`TaskbarAl`), **Gộp nút cửa sổ** (`TaskbarGlomLevel` và `MMTaskbarGlomLevel`), **Kiểu hiển thị Search** (`SearchboxTaskbarMode`), **Hiện Widgets** (`TaskbarDa`) và **Hiện nút Task View** (`ShowTaskViewButton`). Bộ ca TS kiểm tra từng mục ở mức đọc, ghi, xác minh và khôi phục. Bộ ca PS kiểm tra kết quả nhìn thấy của các mục thuộc cấu hình **Gọn** hoặc **Làm việc**. [Mô tả từng khóa](./ke-hoach-trien-khai.md#mở-rộng-tùy-biến-taskbar)
+
+Quy ước chung cho mọi ca trong bảng: sau mỗi lần ghi, đọc lại trạng thái thực tế và đối chiếu với giao diện Windows hoặc trang Settings, không lấy giá trị vừa ghi làm bằng chứng. Khóa chưa tồn tại là trạng thái mặc định của Windows, ghi lại đúng như vậy vào mốc khôi phục. Trên máy thử Windows 11 26H2 x64 bản dựng 26300, bốn trong năm mục chưa có giá trị khi bắt đầu, nên ca TS-02 áp cho hầu hết mục. Chạy cả bảng trên một bản dựng của mỗi phiên bản mục tiêu.
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| TS-01 | Với từng mục trong năm mục, đổi giá trị bằng ứng dụng theo cả hai chiều rồi đọc lại và đối chiếu Settings cùng taskbar thật. Ô của mục hiện giá trị hiện tại, hoặc dạng cũ → mới khi đang chờ áp dụng. Với Task View, thử thêm Win+Tab sau khi ẩn nút. | Mỗi mục đổi đúng theo cả hai chiều. Giá trị đọc lại khớp Settings và khớp thay đổi nhìn thấy trên taskbar. Ẩn nút Task View không làm mất tổ hợp phím của Windows. |
+| TS-02 | Chọn các mục chưa có giá trị trong Registry trên máy thử. Áp dụng rồi Khôi phục. | Mốc khôi phục ghi đúng trạng thái chưa thiết lập. Sau khi khôi phục, khóa trở về trạng thái chưa thiết lập thay vì giá trị mặc định do ứng dụng ghi. Kết quả đối chiếu với RV-02. |
+| TS-03 | Lần lượt đặt ba mức gộp nút ở cấu hình một màn hình, rồi lặp ở cấu hình hai màn hình có bật taskbar trên mọi màn hình. | Màn hình chính theo `TaskbarGlomLevel` và màn hình phụ theo `MMTaskbarGlomLevel`. Mức gộp khi thanh đầy chỉ gộp sau khi hết chỗ. Ứng dụng không đổi mức của màn hình phụ khi người dùng chỉ đổi màn hình chính. |
+| TS-04 | Lần lượt đặt bốn mức hiển thị Search, gồm mức ẩn hoàn toàn. Sau mỗi mức, mở tìm kiếm bằng bàn phím. | Taskbar hiển thị đúng dạng đã chọn. Ở mức ẩn, tìm kiếm vẫn mở được bằng phím và ứng dụng nói rõ nút đã bị ẩn chứ không phải tính năng bị tắt. |
+| TS-05 | Đổi căn nút giữa trái và giữa khi **Tự ẩn** và **Hiện nhanh** đang bật. Rê chuột vào cạnh kích hoạt sau mỗi lần đổi, ở cả hai mức DPI của ma trận. | Nút taskbar đổi vị trí. Cạnh kích hoạt, chiều cao đọc được của AppBar và độ phản hồi của Hiện nhanh không đổi. Không có hiện nhầm hoặc nhấp nháy mới so với TB-15. |
+| TS-06 | Thử trên máy mà Widgets đã bị gỡ hoặc bị chính sách tắt, và thử mục Task View khi nút không có trên bản dựng đang dùng. | Ứng dụng nhận diện mục không khả dụng và khóa tùy chọn kèm lý do. Không báo áp dụng thành công khi taskbar không đổi. Các mục còn lại vẫn áp dụng được. |
+| TS-07 | Đổi từng mục trong năm mục trực tiếp từ Settings hoặc menu chuột phải của taskbar, rồi mở lại trang Taskbar của ứng dụng. | Giao diện hiển thị giá trị mới đọc được. Khi mục đã được áp dụng trước đó, ứng dụng báo xung đột trước khi ghi đè theo RV-05. |
+| TS-08 | Áp dụng cả năm mục, khởi động lại Explorer, rồi mở lại ứng dụng và đọc trạng thái. Sau đó Khôi phục. | Giá trị giữ nguyên qua lần khởi động lại. Ứng dụng đọc lại đúng và không tự áp dụng lại. Khôi phục trả về đúng mốc đã lưu. |
+| TS-09 | Giả lập bộ chuyển báo ghi thành công nhưng đọc lại giữ giá trị cũ, cho một mục bool và một mục nhiều giá trị. | Ứng dụng báo mục đó chưa đạt và không đánh dấu preset hoặc lượt áp dụng là thành công. Các mục khác giữ trạng thái nhất quán theo PS-09 và PS-10. |
+| TS-10 | Đặt sẵn giá trị ngoài miền hợp lệ cho mục nhiều giá trị trong môi trường thử cô lập, ví dụ mức gộp hoặc kiểu Search nằm ngoài danh sách. Mở ứng dụng rồi thử áp dụng và khôi phục. | Ứng dụng báo trạng thái không nhận diện được và giữ nguyên giá trị hiện tại. Mốc khôi phục ghi đúng giá trị lạ đó để trả lại được. Không suy đoán giá trị mặc định để ghi đè. |
+
+Ghi cho mỗi lượt chạy: mã ca, bản dựng và KB Windows, giá trị trước và sau của từng khóa, ảnh chụp taskbar trước và sau, cấu hình màn hình và DPI. Với TS-03, TS-04 và TS-10, ghi rõ từng mức đã thử. Với TS-05, ghi kèm số đo độ phản hồi để đối chiếu với TB-13.
+
+### Kết quả ngày 05/12/2026
+
+Đã chạy 22 unit test trên Windows 11 26H2 x64 build **26300.9974**. `cargo fmt --all -- --check`, Clippy với `-D warnings` và build release x64 đều đạt. Lượt tiếp nối chạy lại sáu kiểm thử giả lập của luồng Taskbar, cả sáu đều đạt.
+
+| Ca | Kết quả từ kiểm thử tự động |
+|---|---|
+| TS-02, RV-02 | Mốc giữ trạng thái thiếu giá trị. Bộ chuyển giả lập trả đúng về trạng thái đó khi khôi phục. Đã đọc được mốc `CWT1` và chuyển sang `CWT2`. |
+| TS-03, TS-04, TS-06 | Kiểm tra ánh xạ DWORD, hai khóa gộp riêng và báo lý do khi bộ chuyển trả trạng thái không khả dụng. |
+| PS-07 đến PS-10, TS-09 | Kiểm tra chuyển preset, áp dụng lại, giữ mốc gốc và bỏ qua mục chưa xác nhận. Khi ghi một mục bool hoặc DWORD mà đọc lại sai, mục đó vẫn có mốc và các mục khác tiếp tục được xử lý. |
+| TS-10, RV-05, RV-07 đến RV-09, RV-11 | Thử DWORD ngoài miền, xung đột khi khôi phục, mốc dở dang trước và sau lần ghi đầu, khôi phục lỗi rồi thử lại, và từ chối mốc bị cắt ngắn. |
+
+Lịch sử Windows Update xác nhận build 26300.9974 đi cùng **KB5132061**. Phiên đo thấy hai màn hình và DPI hệ thống 96 từ desktop sandbox. `--probe` trả `taskbar_detected=false` trên desktop này. Taskbar thuộc desktop tương tác riêng và Computer Use từ chối quyền mở CustomizeWindows. Chưa có môi trường Windows 11 25H2 x64 để chạy ca. Kết quả đối chiếu Settings, ảnh trước/sau, các mức DPI và phép đo TS-05 trên Taskbar thật còn chờ. Các ca tương tác TS-01–TS-08, TS-10 và PS-01–PS-12 còn chờ trên 26H2 và 25H2. Điều kiện TS-01, TS-02 và TS-07 vẫn giữ toàn bộ mục ngoài preset phát hành.
+
+## Hai preset Gọn và Làm việc
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| PS-01 | Mở hai cửa sổ cùng ứng dụng rồi áp dụng Gọn. | Taskbar gộp chúng theo ứng dụng và ẩn nhãn cửa sổ. |
+| PS-02 | Đặt Search thành ô đầy đủ rồi áp dụng Gọn. | Search xuất hiện dưới dạng biểu tượng. Tìm kiếm vẫn mở được. |
+| PS-03 | Bật Widgets rồi áp dụng Gọn. | Nút Widgets trên taskbar được ẩn. |
+| PS-04 | Áp dụng Làm việc khi chiều rộng còn đủ cho các cửa sổ mở. | Nút cửa sổ hiển thị nhãn theo cấu hình của preset. |
+| PS-05 | Giữ Làm việc rồi tăng số cửa sổ đến khi taskbar đầy. | Windows bắt đầu gộp các nút theo tùy chọn khi đầy. Trạng thái được kiểm tra cả trong Settings. |
+| PS-06 | Ẩn Task View trong Settings rồi áp dụng Làm việc. | Task View hiện lại và có thể mở bằng biểu tượng. |
+| PS-07 | Từ cấu hình tùy chỉnh, áp dụng Gọn rồi Làm việc và ghi lại các giá trị từng bước. | Mỗi bước phản ánh các trường của preset đang áp dụng. Thông tin về cấu hình ban đầu vẫn dùng được để khôi phục. |
+| PS-08 | Đổi từ Làm việc sang Gọn rồi áp dụng Gọn lần nữa. | Kết quả cuối khớp Gọn. Lần áp lại không lưu đè mốc khôi phục ban đầu. |
+| PS-09 | Thử trên máy có một tùy chọn đích bị khóa hoặc chưa khả dụng. | Ứng dụng báo chính xác giới hạn trước hoặc trong khi áp dụng. Không báo toàn bộ preset đạt khi có mục chưa áp dụng. |
+| PS-10 | Giả lập lỗi ghi mục thứ hai trong preset. | Các mục đã ghi được hoàn tác hoặc đánh dấu để khôi phục. Thông báo cho biết mục nào bị lỗi. |
+| PS-11 | So sánh ứng dụng ghim và thứ tự nút trước và sau khi đổi preset. | Danh sách ghim và thứ tự ghim của người dùng được giữ. |
+| PS-12 | Áp hai preset ở cấu hình hai màn hình với các thiết lập màn hình phụ khác nhau. | Các mục trong phạm vi thay đổi đúng. Không áp đồng loạt thiết lập màn hình phụ khi preset không điều khiển chúng. |
+
+## Preset File Explorer
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| EX-01 | Trên bản được xác nhận, bật preset khi đã mở một cửa sổ Explorer. | Dải tab, thanh địa chỉ và thanh lệnh hiển thị diện mạo đã định. Có ảnh trước và sau. |
+| EX-02 | Mở thêm hai cửa sổ sau khi preset đã bật. | Cửa sổ Explorer mới nhận đúng preset. Cửa sổ đã mở vẫn hoạt động. |
+| EX-03 | So sánh vùng điều hướng và danh sách tệp trước và sau khi bật. | Hai vùng dùng giao diện Windows. Tùy chọn thư mục và dữ liệu mẫu được bảo toàn. |
+| EX-04 | Mở tab, đổi tab, dùng Ctrl+L, Back và Forward khi preset bật. | Tiêu điểm, điều hướng và tab hoạt động như trước. |
+| EX-05 | Chọn tệp mẫu và thử một lệnh trên thanh lệnh cùng menu tràn. | Các nút có thể bấm và gọi đúng thao tác. Không bị cắt hoặc che ở kích thước thử. |
+| EX-06 | Mở hộp chọn tệp của một ứng dụng khác khi preset bật. | Hộp thoại ngoài phạm vi không bị đổi giao diện. |
+| EX-07 | Tắt preset khi nhiều cửa sổ Explorer mở rồi so sánh với ảnh gốc. | Mọi cửa sổ thuộc phạm vi trở về giao diện gốc. Cửa sổ mới dùng giao diện Windows. |
+| EX-08 | Đổi Windows từ sáng sang tối trong lúc preset bật. | Nhãn, biểu tượng và trạng thái chọn dễ đọc. Khôi phục trả về giao diện tương ứng với chế độ hiện tại. |
+| EX-09 | Bật chủ đề tương phản cao rồi thử bật preset. | Điều khiển gốc vẫn dễ đọc và sử dụng. Nếu preset không đáp ứng tương phản, ứng dụng dùng giao diện Windows. |
+| EX-10 | Kéo cửa sổ qua hai màn hình có DPI khác nhau và thu nhỏ chiều rộng. | Các vùng đã đổi giao diện được căn đúng. Điều khiển vẫn nhận chuột và bàn phím. |
+| EX-11 | Khởi động lại Explorer khi preset bật rồi mở lại Explorer và ứng dụng. | Có thể tắt preset từ ứng dụng. Phục hồi không tạo vòng lặp khởi động lại. |
+| EX-12 | Giả lập lỗi giữa lúc áp dụng preset cho một hoặc nhiều cửa sổ. | Các vùng đã đổi được khôi phục hoặc có thông báo khôi phục rõ ràng. Cửa sổ vẫn thao tác được. |
+| EX-13 | Mở ứng dụng trên bản dựng không có trong danh sách đã xác nhận. | Mod không tải và không sửa giao diện Explorer. Taskbar vẫn có thể dùng và khôi phục. |
+| EX-14 | Dùng cấu hình cũ có preset bật trên bản chưa xác nhận sau cập nhật. | Preset cũ không tự áp dụng. Ứng dụng nêu lý do và vẫn mở được. |
+| EX-15 | Tạo xung đột có thể nhận biết với một công cụ chỉnh giao diện khác. | Ứng dụng dùng giao diện Windows hoặc báo giới hạn. Explorer vẫn hoạt động và có thể khôi phục. |
+
+## Hình nền tĩnh và động
+
+Chạy WP-01 đến WP-05 và WP-13 cho hình nền tĩnh. Chạy WP-06 đến WP-12 riêng khi có bản thử hình nền động. Ghi hình nền gốc, bản dựng Windows, số màn hình, độ phân giải và DPI. Với hình nền động, ghi thêm loại GPU và định dạng nội dung. [Mô-đun A trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-a--hình-nền)
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| WP-01 | Thử một màn hình, rồi hai màn hình khác DPI. Đặt ảnh cho từng màn hình, đọc lại và Khôi phục. | Mỗi màn hình nhận đúng ảnh. Giá trị đọc lại khớp Settings. Khôi phục trả ảnh gốc về đúng màn hình. |
+| WP-02 | Lần lượt đặt cả sáu kiểu khớp ảnh với một ảnh nhỏ hơn và một ảnh lớn hơn màn hình. | Diện mạo khớp kiểu đã chọn. Màu nền desktop áp dụng ở các kiểu có viền. Có ảnh trước và sau. |
+| WP-03 | Bật trình chiếu theo một thư mục, đổi chu kỳ, rồi Khôi phục. | Ảnh đổi theo chu kỳ. Khôi phục trả về đúng trạng thái trước đó, gồm trường hợp trước đó cũng là trình chiếu. |
+| WP-04 | Đặt hình nền rồi xóa tệp ảnh gốc trước khi Khôi phục. | Ứng dụng báo không tìm thấy ảnh gốc và không tự đặt ảnh mặc định. Người dùng chọn được ảnh khác. |
+| WP-05 | Cắm rút màn hình phụ và đổi độ phân giải trong lúc đang áp dụng hình nền. | Thao tác hoàn tất hoặc báo lỗi rõ ràng. Không có màn hình nào bị đặt sai ảnh. Mốc khôi phục vẫn đọc được. |
+| WP-06 | Bật hình nền động bằng một video cục bộ, tắt, rồi bật lại. | Nội dung chạy sau lớp biểu tượng desktop. Biểu tượng, chọn vùng và menu chuột phải trên desktop vẫn hoạt động. |
+| WP-07 | Bật hình nền động bằng một chuỗi ảnh hoặc GIF. | Nội dung chạy đúng tốc độ. Mức CPU và GPU được ghi lại để đối chiếu với ca video. |
+| WP-08 | Lần lượt kiểm tra từng quy tắc tạm dừng: cửa sổ toàn màn hình, ứng dụng độc quyền, khóa phiên, phiên Remote Desktop, chạy pin và tiết kiệm pin. | Mỗi quy tắc tạm dừng đúng lúc và phát lại khi điều kiện hết. Khi tạm dừng, decoder và tài nguyên GPU được giải phóng chứ không chỉ ngừng vẽ. |
+| WP-09 | Khởi động lại Explorer, rồi đăng xuất và đăng nhập lại khi hình nền động đang bật. Thử riêng khi không thể gắn lại vào lớp desktop. | Trên cấu hình đã xác nhận, cửa sổ kết xuất trở lại đúng lớp desktop. Khi gắn lại lỗi, tiến trình kết xuất dừng, ảnh tĩnh đã lưu trở lại và ứng dụng nêu lý do. Không xuất hiện cửa sổ video độc lập. |
+| WP-10 | Kết thúc cưỡng chế tiến trình kết xuất. | Tiến trình khay phát hiện và trả desktop về hình nền tĩnh. Giao diện cho bật lại. |
+| WP-11 | Buộc đóng ứng dụng khi hình nền động đang bật rồi mở lại. | Mốc cho biết mô-đun đang bật. Ứng dụng không tự nạp lại và cho tắt sạch trước khi dùng tiếp, theo RV-16. |
+| WP-12 | Mở mô-đun trên một bản dựng chưa được xác nhận cho hình nền động. | Chỉ hình nền tĩnh khả dụng. Giao diện nêu lý do. Các mô-đun khác không bị ảnh hưởng. |
+| WP-13 | Giả lập `IDesktopWallpaper` không khả dụng. Thử đặt ảnh dùng chung rồi Khôi phục. Thử lại từ cấu hình có ảnh riêng từng màn hình hoặc trình chiếu khi không đọc được mốc đầy đủ. | Đường dự phòng chỉ đặt ảnh dùng chung khi lưu được mốc khôi phục có thể dùng. Đọc lại ảnh qua cơ chế khả dụng và xác nhận ảnh thực tế sau khi áp dụng và sau khi khôi phục. Khi thiếu mốc đầy đủ, ứng dụng giải thích và giữ trạng thái hiện tại. |
+
+## Biểu tượng ứng dụng và thư mục
+
+Chạy ca shortcut và thư mục bằng tài khoản thường, với dữ liệu mẫu riêng. IC-04 dành cho phần mở rộng biểu tượng hệ thống. Xác nhận diện mạo trên Explorer thật, ghi rõ mốc làm mới cần thiết cho từng loại mục. [Mô-đun B trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục)
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| IC-01 | Đổi biểu tượng của một shortcut trên desktop và một shortcut trong thư mục Start của tài khoản, rồi Khôi phục. Lặp lại với shortcut có đích đã bị xóa. | Biểu tượng mới hiện sau khi làm mới. Khôi phục trả về đường dẫn và chỉ số biểu tượng gốc. Với đích đã bị xóa, ứng dụng xử lý đúng tệp shortcut và báo rõ nếu không thể áp dụng. |
+| IC-02 | Đổi biểu tượng của một thư mục chưa có `desktop.ini`, rồi Khôi phục. | Thư mục nhận biểu tượng mới. Khôi phục xóa đúng tệp mà ứng dụng đã tạo, không xóa tệp người dùng có sẵn. |
+| IC-03 | Đổi biểu tượng của một thư mục đã có `desktop.ini` với nội dung khác, rồi Khôi phục. | Các khóa khác trong tệp được giữ nguyên. Khôi phục trả về nội dung gốc. |
+| IC-04 | Với từng mục hệ thống được thử, kiểm tra biểu tượng trước và sau khi áp dụng và khôi phục tại từng vị trí dự kiến hỗ trợ. | Ghi riêng kết quả theo mục, vị trí và bản dựng. Chỉ công bố vị trí đã xác nhận đổi và khôi phục, gồm cả trường hợp giá trị gốc chưa thiết lập. |
+| IC-05 | Sau khi áp dụng và sau khi khôi phục, kiểm tra ngay, sau khi làm mới cache, sau khi khởi động lại Explorer và sau khi đăng nhập lại. | Ghi mốc đầu tiên cho kết quả đúng ở mỗi lượt. Kết quả đúng từ mốc mà giao diện hướng dẫn và giữ đúng sau khi khởi động lại Explorer và đăng nhập lại. |
+| IC-06 | Dùng tệp `.ico` không hợp lệ, tệp quá lớn và tệp bị xóa sau khi áp dụng. | Ứng dụng báo lỗi gắn với đúng mục và không ghi mốc sai. Các mục khác không bị ảnh hưởng. |
+| IC-07 | Thử đổi biểu tượng của một ứng dụng Store hoặc UWP và của một tệp thực thi. | Ứng dụng khóa mục đó và nêu lý do. Không có thay đổi nào được ghi. |
+| IC-08 | Đổi biểu tượng cho nhiều mục, buộc đóng ứng dụng giữa chừng, mở lại rồi Khôi phục. | Mở lại nhận biết kết quả dở dang. Các mục đã đổi được khôi phục và mục còn lỗi cho thử lại. |
+| IC-09 | Đặt biểu tượng riêng cho shortcut trỏ tới một ứng dụng MSIX mặc định như Notepad hoặc Paint. Kiểm tra desktop, Start, tìm kiếm và mục ghim trước và sau khi chạy ứng dụng. | Biểu tượng riêng hiện đúng trên shortcut desktop. Ghi riêng kết quả mục ghim theo cách ghim và bản dựng. Giao diện giải thích phạm vi của shortcut và các giới hạn ở Start, tìm kiếm, nút đang chạy. |
+| IC-10 | Thử chọn trực tiếp một ứng dụng mặc định dạng MSIX làm mục cần đổi biểu tượng. Sau đó cập nhật ứng dụng đó từ Store rồi kiểm tra lại shortcut đã đổi. | Ứng dụng khóa việc sửa gói và chỉ đề xuất đường shortcut, kèm lý do. Shortcut của người dùng giữ biểu tượng riêng sau khi ứng dụng được cập nhật. |
+| IC-11 | Đổi biểu tượng của một shortcut Win32 có sẵn trong thư mục Start của người dùng. Gõ tên ứng dụng vào ô tìm kiếm ngay sau khi áp dụng, sau khi làm mới cache, và sau khi Explorer khởi động lại. | Kết quả tìm kiếm cuối cùng dùng biểu tượng mới. Nếu có độ chậm, ghi lại mốc nào biểu tượng mới xuất hiện. Chỉ có một kết quả cho ứng dụng đó, không có bản trùng tên do mô-đun tạo ra. |
+| IC-12 | Trên tài khoản thường, chọn một ứng dụng Win32 chỉ có shortcut trong `%ProgramData%\Microsoft\Windows\Start Menu\Programs`, ví dụ bản cài cho mọi người dùng của một trình duyệt. | Mục bị khóa kèm lý do cần quyền quản trị. Không có thay đổi nào được ghi và mô-đun không tạo bản sao trong thư mục người dùng. |
+| IC-13 | Đổi biểu tượng một ứng dụng Win32 tự cập nhật. Buộc ứng dụng đó cập nhật hoặc cài lại cùng phiên bản để bộ cài ghi lại shortcut. Mở lại CustomizeWindows, dùng nút áp dụng lại, rồi Khôi phục. | Mô-đun không tự áp dụng lại. Giao diện báo đúng số mục đã trở về biểu tượng gốc. Sau khi áp dụng lại, mốc khôi phục mang giá trị mà bộ cài vừa ghi, và Khôi phục trả về đúng giá trị đó chứ không phải giá trị cũ. |
+
+## Chủ đề Windows
+
+Chạy TH-01, TH-02 và TH-06 đến TH-08 cho chủ đề cơ bản. TH-03 đến TH-05 và TH-09 dành cho phần mở rộng tương ứng. Ghi tên chủ đề và trạng thái màu nhấn trước mỗi ca. [Mô-đun C trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-c--chủ-đề-windows)
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| TH-01 | Đổi chế độ sáng và tối riêng cho ứng dụng và cho hệ thống theo cả hai chiều. Khôi phục sau mỗi lượt. | Hai giá trị đổi độc lập. Giá trị đọc lại khớp Settings và diện mạo thực tế. Khôi phục trả về đúng hai giá trị ban đầu. |
+| TH-02 | Đặt màu nhấn thủ công rồi Khôi phục. Lặp lại khi ban đầu Windows đang chọn màu nhấn tự động. | Màu đọc lại khớp Settings và bề mặt Windows có dùng màu nhấn. Khôi phục trả đúng màu và chế độ chọn màu ban đầu. |
+| TH-03 | Bật màu nhấn theo hình nền của Windows rồi đổi hình nền. | Ứng dụng đọc lại màu do Windows chọn chứ không tự tính. Giao diện hiển thị màu đang dùng. |
+| TH-04 | Đổi bộ con trỏ và bộ âm thanh, rồi Khôi phục. | Con trỏ và âm thanh đổi ngay sau khi áp dụng. Khôi phục trả về bộ gốc. |
+| TH-05 | Áp dụng một gói chủ đề của ứng dụng rồi Khôi phục. | Trước khi áp dụng có cảnh báo về phạm vi. Khôi phục áp lại chủ đề cũ rồi chỉ ghi lại các khóa còn lệch. |
+| TH-06 | Đổi lại sáng/tối hoặc màu nhấn từ Settings sau khi ứng dụng đã áp dụng, rồi bấm Khôi phục. Lặp với cả gói khi phần mở rộng có trong bản build. | Ứng dụng báo xung đột trước khi ghi đè theo RV-05. Các mục khác vẫn khôi phục được. |
+| TH-07 | Bật chủ đề tương phản cao rồi thử từng nhóm của mô-đun. | Các mục không áp dụng được bị khóa kèm lý do. Windows giữ chủ đề tương phản cao. |
+| TH-08 | Bắt đầu từ chủ đề do người dùng tự tạo và lưu. Đổi sáng/tối hoặc màu nhấn, rồi Khôi phục. Lặp với cả gói khi có phần mở rộng. | Chủ đề đã lưu vẫn còn trong Windows và giữ cấu hình gốc. Khôi phục từng cài đặt trả đúng diện mạo ban đầu. Khôi phục cả gói chọn lại đúng chủ đề đã dùng. |
+| TH-09 | Với phần mở rộng, đổi tùy chọn hiện màu nhấn trên taskbar, Start và thanh tiêu đề. Thử các chế độ sáng/tối có liên quan rồi Khôi phục. | Ghi kết quả từng bề mặt Windows cho phép. Giao diện báo đúng khi một lựa chọn không khả dụng. Khôi phục trả đúng trạng thái ban đầu. |
+
+## Hiệu ứng nền Taskbar nâng cao
+
+Chạy trên Explorer thật và ghi bằng chứng theo từng bản dựng. Kết quả trả về của lời gọi chỉ dùng để chẩn đoán. Kết quả đạt cần ảnh đối chiếu và xác nhận khả năng thao tác. [Mô-đun D trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-d--taskbar-nâng-cao)
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| TA-01 | Trên bản dựng thử nghiệm, bật hiệu ứng nền, tắt rồi bật lại và Khôi phục. Thử với nền sáng và tối, trên taskbar chính và phụ nếu được hỗ trợ. | Ảnh xác nhận nền đổi đúng trên taskbar. Biểu tượng vẫn đọc được và bấm được. Cài đặt trong suốt toàn hệ thống giữ giá trị ban đầu. Tắt và Khôi phục trả về diện mạo đã ghi trước đó. |
+| TA-02 | Kiểm tra nhận diện cửa sổ phóng to khi chưa áp hiệu ứng. Sau đó bật nền thích ứng trên bản dựng đã đạt TA-01. Phóng to, thu nhỏ và đóng cửa sổ trên từng màn hình được hỗ trợ. | Log xác nhận trạng thái nhận diện ở từng bước. Nền hiển thị đúng khi desktop lộ ra và khi có cửa sổ phóng to. Taskbar không đổi trạng thái lặp lại khi cửa sổ đứng yên. |
+| TA-03 | Khởi động lại Explorer khi hiệu ứng đang bật. Thử thêm khi cơ chế mất khả năng áp dụng và trên một bản dựng chưa xác nhận. | Explorer và Taskbar tiếp tục hoạt động. Khi tích hợp không còn khả dụng, nền trở về diện mạo Windows và ứng dụng nêu lý do. Các điều khiển Taskbar cơ bản vẫn dùng được. |
+| TA-04 | Đo ứng dụng và Explorer khi tắt hiệu ứng, khi bật và đứng yên, khi chuyển trạng thái cửa sổ và sau khi tắt. | Có số đo RAM và CPU theo cùng kịch bản. Ghi chênh lệch của từng tiến trình và đối chiếu mốc tài nguyên trong kế hoạch. |
+
+## Khôi phục và lỗi giữa chừng
+
+Bộ ca này kiểm tra cả điều kiện chặn: thao tác chỉ được bắt đầu sau khi mốc khôi phục ghi xong và đọc lại được. [Nội dung mốc theo từng loại thay đổi](./ke-hoach-trien-khai.md#mốc-khôi-phục-trước-mọi-thay-đổi)
+
+Kiểm tra hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, giữ khóa tệp mốc trong lúc bấm Áp dụng. Cả hai cài đặt Windows giữ giá trị ban đầu và cửa sổ vẫn chuyển trang được. Sau khi bỏ khóa, áp dụng thành công, đóng rồi mở lại ứng dụng và khôi phục thành công. Kịch bản kiểm tra trường hợp khóa bị giữ của RV-06 và phần giữ mốc của RV-01.
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| RV-01 | Đặt baseline khác mặc định cho ít nhất hai cài đặt. Áp dụng rồi khôi phục. | Giá trị sau khôi phục bằng baseline đã ghi, kể cả khi khác mặc định Windows. |
+| RV-02 | Kiểm tra trường có trạng thái ban đầu chưa được thiết lập trên máy thử. | Khôi phục trả về trạng thái chưa thiết lập nếu ứng dụng đã tạo giá trị. |
+| RV-03 | Áp dụng hai lần trước khi bấm Khôi phục. | Lần áp dụng tiếp theo không ghi đè baseline ban đầu. |
+| RV-04 | Chuyển qua lại giữa Gọn và Làm việc rồi chọn Khôi phục. | Các cài đặt do preset thay đổi trở về giá trị trước lần áp dụng đầu tiên. |
+| RV-05 | Sau khi áp dụng, đổi một mục từ Settings rồi khôi phục. | Mục xung đột được nhận diện. Người dùng thấy lựa chọn trước khi mục đó bị ghi đè. |
+| RV-06 | Giả lập lỗi khi ghi dữ liệu khôi phục trước khi áp dụng. | Ứng dụng báo lỗi và giữ nguyên các thiết lập chưa thể lưu mốc khôi phục. |
+| RV-07 | Buộc đóng sau khi lưu mốc và trước lần ghi cài đặt đầu tiên. | Mở lại phân biệt được thao tác chưa bắt đầu thay đổi Windows. Không đánh dấu đã áp dụng. |
+| RV-08 | Buộc đóng ngay sau lần ghi đầu tiên của một nhóm thay đổi. | Mở lại nhận biết kết quả dở dang và cho thử khôi phục bằng giá trị gốc. |
+| RV-09 | Giả lập lỗi một mục trong lúc khôi phục nhiều mục rồi thử lại. | Các mục đã khôi phục được ghi nhận. Lần thử lại xử lý các mục còn tồn tại. |
+| RV-10 | Chọn Khôi phục hai lần liên tiếp hay khi chưa từng áp dụng. | Không có thay đổi bổ sung. Trạng thái và thông báo phù hợp. |
+| RV-11 | Làm hỏng bản sao dữ liệu khôi phục trong môi trường thử cô lập. | Ứng dụng báo không đọc được dữ liệu và không ghi đè cài đặt dựa trên giá trị suy đoán. |
+| RV-12 | Khởi động lại ứng dụng trong lúc Explorer đang khởi động lại. | Có thể mở lại giao diện. Nếu chưa làm việc với shell được, ứng dụng giữ dữ liệu và báo thử lại. |
+| RV-13 | Bấm Áp dụng và Khôi phục sát nhau hoặc mở lại ứng dụng lần hai. | Trình tự cập nhật nhất quán. Không có hai lần ghi cạnh tranh làm mất mốc khôi phục. |
+| RV-14 | Chạy tích hợp bộ điều hợp giả lập khi từ chối truy cập vào một mục cài đặt. | Lỗi được hiển thị gắn với đúng mục. Trạng thái các mục còn lại và dữ liệu khôi phục vẫn nhất quán. |
+| RV-15 | Chặn ghi tệp mốc rồi bấm Áp dụng lần lượt cho cài đặt Registry, hành vi trong ứng dụng và mod Explorer. | Không có thay đổi hệ thống nào được ghi cho cả ba loại. Thông báo nêu rõ chưa lưu được mốc khôi phục. |
+| RV-16 | Bật mod Explorer, buộc đóng ứng dụng, rồi mở lại. | Mốc cho biết mod đang bật. Ứng dụng không tự nạp lại mod và cho tắt sạch trước khi dùng tiếp. |
+
+## Giao diện native và chạy nền
+
+Trên build 26300.9974, bật tự ẩn rồi thu nhỏ CustomizeWindows bằng nút tiêu đề hoặc menu hệ thống. Taskbar đang ẩn hiện lên để thấy nút ứng dụng được đánh dấu. Mở lại cửa sổ để xác nhận Windows có thể tự ẩn tiếp và đọc lại giá trị tự ẩn. Lặp với Hiện nhanh theo chuột đang tắt, thao tác thu về khay, Taskbar đã hiện và khi cửa sổ toàn màn hình nhận tiêu điểm.
+
+Kiểm tra hồi quy trên Windows 11 26H2 x64 build 26300.9974 xác nhận nút Thu nhỏ làm Taskbar hiện khi Hiện nhanh tắt. Khi mở lại cửa sổ, Taskbar tự ẩn và giá trị tự ẩn vẫn bật. Kiểm tra dùng một cửa sổ riêng để giữ phiên CustomizeWindows đang chạy.
+
+Ba lượt hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, xác nhận năm lần khởi chạy đồng thời chỉ tạo một cửa sổ, 12 vòng chuyển giữa bốn trang mỗi lượt, kéo cạnh qua phép kiểm tra vị trí con trỏ, thay đổi kích thước theo hai tỷ lệ và phóng to rồi hoàn nguyên. Đã thu cửa sổ về khay, mở lại bằng lần khởi chạy tiếp theo và thoát từ giao diện. Kết quả bao phủ luồng khởi chạy lại của UI-01, UI-02, UI-05 và một phần UI-03. Các ca DPI khác màn hình, thao tác trực tiếp trên menu khay và Explorer khởi động lại vẫn cần máy thử tương tác.
+
+Trên bản dựng 26300.9974, kiểm tra tự động đọc alpha của cửa sổ Win32 từ 209 xuống 204 khi giảm Opacity từ 82% xuống 80%.
+
+Kiểm tra bốn mục thanh bên cùng trang Khôi phục mở từ nút ở chân trang Taskbar, thu/mở thanh bên, trạng thái khóa của hai nút preset khi chưa có tùy chọn nào qua bộ ca TS, mở trang Taskbar của Windows và kiểm tra trạng thái Explorer chưa hỗ trợ. Trong **Cài đặt**, kéo thanh độ mờ hoặc dùng nút tăng/giảm và kiểm tra thanh tiêu đề, thanh bên, các nút và nền cùng đổi độ mờ. Chọn **Sáng** hoặc **Tối**, thoát rồi mở lại để kiểm tra lưu lựa chọn. Kiểm tra phạm vi 20–100%, điều hướng bàn phím và thao tác ở mức mờ nhất. Trang Khôi phục khóa nút khi chưa có mục cần khôi phục. Trên trang Taskbar, kiểm tra dòng tóm tắt số mục có thể khôi phục, và dải xem trước đổi theo từng lựa chọn đang chờ: căn trái hoặc căn giữa, bốn kiểu Search, ba mức gộp nút, ẩn hiện Widgets và Task View. Khi có lưu ý hoặc thông báo lỗi chiếm chỗ, dải xem trước ẩn đi và phần chữ vẫn đọc đủ. Nếu hệ thống không đăng ký được biểu tượng khay, ứng dụng khóa nút **Thu về khay** và cho phép đóng để thoát.
+
+Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã chuyển qua bốn trang, kiểm tra nút áp dụng Explorer bị khóa, thu cửa sổ về khay, mở lại cửa sổ đang chạy bằng lần khởi chạy thứ hai và thoát từ trang Chạy nền. Kết quả xác nhận một phần UI-01, UI-02, UI-03 và UI-05. Kiểm thử trực tiếp biểu tượng và menu khay, khởi động lại Explorer, Narrator, độ tương phản và các mức DPI vẫn cần thực hiện theo bảng bên dưới.
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| UI-01 | Mở ứng dụng rồi đóng cửa sổ theo thao tác chạy nền đã thiết kế. | Cửa sổ ẩn, biểu tượng khay vẫn hiện và có thể mở lại. |
+| UI-02 | Từ khay, mở ứng dụng rồi kiểm tra trạng thái sau khi Settings vừa đổi. | Hiện một cửa sổ và trạng thái mới nhất của Windows. |
+| UI-03 | Chọn Thoát từ menu khay rồi theo dõi tiến trình. | Tiến trình và biểu tượng khay kết thúc. Các thao tác khôi phục đã phát sinh được xử lý theo luồng đã định. |
+| UI-04 | Khởi động lại Explorer khi ứng dụng ở khay. | Biểu tượng xuất hiện lại một lần. Menu mở và hoạt động. |
+| UI-05 | Mở ứng dụng lần hai từ Start khi một phiên đang chạy. | Cửa sổ của phiên hiện tại được đưa ra. Có một phiên quản lý cài đặt. |
+| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. | Thứ tự Tab dễ theo dõi, có tiêu điểm rõ và kích hoạt đúng thao tác. |
+| UI-07 | Dùng Narrator đọc nhóm chức năng, công tắc và thông báo lỗi. | Tên, trạng thái điều khiển và lý do mục không khả dụng được đọc rõ. |
+| UI-08 | Đặt DPI 100%, 150% và 200%, dùng thêm màn hình có DPI khác. | Các nhãn, nút áp dụng và nút khôi phục vẫn đọc và bấm được. |
+| UI-09 | Thử chế độ sáng, tối và tương phản cao cho cửa sổ chính. | Nhãn và trạng thái có độ tương phản phù hợp. Có thể nhận biết tiêu điểm và lỗi. |
+| UI-10 | Mở lại cửa sổ lần đầu sau khi để ứng dụng chờ ở khay. | Cửa sổ hiển thị đầy đủ các điều khiển và đọc đúng trạng thái Windows. |
+| UI-11 | Khi preset Explorer bật, mở rồi đóng lặp lại cửa sổ chính và menu khay. | Cửa sổ và menu vẫn dùng được, chỉ có một biểu tượng khay và trạng thái preset nhất quán. |
+| UI-12 | Thử khi máy khóa rồi mở khóa, hoặc ngủ rồi thức dậy. | Khay và cửa sổ mở lại được. Trạng thái được đọc lại mà không nhân đôi biểu tượng. |
+| UI-13 | Xem thông báo trên bản chưa hỗ trợ Explorer, rồi dùng áp dụng và khôi phục Taskbar. | Người dùng hiểu phần nào đang khả dụng và hoàn tất Taskbar bình thường. |
+
+## RAM, CPU và dung lượng trước đóng gói
+
+Dùng bản release x64 có cùng cấu hình build. Ghi phiên bản Windows, KB, số bộ xử lý logic, RAM, DPI và các tiến trình ứng dụng. Đối với RAM và CPU, đợi trạng thái ổn định rồi lấy số đo trong 5 phút, lặp 3 lần và báo trung vị cùng giá trị cao nhất quan sát được. Với Explorer, giữ cùng số cửa sổ, thư mục và màn hình ở lượt đối chứng và lượt bật preset. Ghi riêng các lần Explorer đổi PID hoặc có hoạt động nền gây nhiễu. Đối chiếu số liệu với [mốc tham chiếu trong kế hoạch](./ke-hoach-trien-khai.md#ram-cpu-và-dung-lượng).
+
+Ngày 05/12/2026 đã đo hai EXE x64 cùng mã nguồn cho phần dung lượng của PF-06 và hoàn thành ba lượt đối chứng 5 phút của PF-02 khi ứng dụng chưa chạy. PF-01, PF-04 và các trạng thái còn lại của PF-02 chờ phiên desktop có thể đưa ứng dụng về khay. Lượt PF-02 có preset bật cần thêm bản hỗ trợ preset Explorer. Chưa có bộ cài đã ký và chưa kiểm tra giao diện của bản tối ưu kích thước. [Số đo và cấu hình build](../benchmarks/2026-12-05-taskbar-resources.md)
+
+### RAM
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| PF-01 | Đo `PrivateWorkingSetSize` và `PrivateUsage` của ứng dụng khi mở giao diện rồi thu về khay với Hiện nhanh và preset Explorer tắt. | Có số đo riêng ở hai trạng thái để đối chiếu với mục tiêu ở khay là 15 MiB RAM riêng và 25 MiB bộ nhớ riêng đã cam kết. |
+| PF-02 | Đo `explorer.exe` khi ứng dụng chưa chạy, khi ứng dụng ở khay với preset tắt, khi bật preset và sau khôi phục. | Ghi RAM riêng và bộ nhớ riêng đã cam kết cho từng trạng thái. So phần tăng RAM riêng của Explorer khi bật preset với mốc 15 MiB. |
+| PF-03 | Sau lượt làm nóng, lặp 20 vòng mở và đóng cửa sổ, bật và khôi phục preset. Lấy mẫu ở cùng trạng thái sau mỗi vòng. | RAM riêng, bộ nhớ riêng đã cam kết và số handle ổn định sau làm nóng. Có dữ liệu để điều tra nếu thấy tăng liên tục. |
+
+### CPU khi chạy nền
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| PF-04 | Để ứng dụng chờ ở khay, tắt Hiện nhanh và preset Explorer. Tính CPU từ chênh lệch thời gian user và kernel trên cùng khoảng 5 phút. | So với mốc trung bình 0,5% của một bộ xử lý logic. Nếu có hoạt động lặp không giải thích được, lấy trace WPR/WPA để xác định nguồn. |
+| PF-05 | Bật preset Explorer, đo khi chờ rồi thực hiện một lượt mở cửa sổ và chuyển tab như nhau ở trạng thái preset bật và tắt. | Có số đo cho ứng dụng và Explorer, đồng thời mở cửa sổ và chuyển tab vẫn phản hồi. Sau lượt thao tác, CPU trở lại mức chờ ổn định. |
+| PF-07 | Đo CPU, GPU và RAM của tiến trình kết xuất ở ba trạng thái phát, tạm dừng và tắt, với cùng tệp nội dung và độ phân giải. | Có số đo cho từng trạng thái. Khi tạm dừng, RAM và tài nguyên GPU trở về gần mức vừa khởi động. Khi tắt, tiến trình không còn tồn tại. |
+| PF-08 | Trên máy chạy pin, đo mức tiêu thụ trong 30 phút với hình nền động bật, hình nền động tạm dừng theo quy tắc pin, và hình nền động tắt. | Có ba số đo so sánh được. Quy tắc tạm dừng theo pin làm giảm mức tiêu thụ về gần lượt tắt. |
+
+### Dung lượng
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| PF-06 | So bản release chuẩn với các cấu hình tối ưu kích thước. Ghi kích thước EXE, DLL, tài nguyên và runtime trong danh sách tệp sẽ đóng gói. Chạy kiểm tra nhanh trên ứng viên nhỏ hơn. | Có kích thước và cấu hình build đối chiếu được. Cấu hình được chọn đủ chức năng và còn PDB khớp bản build trong kho nội bộ. |
+
+## Điều kiện cho phép đóng gói
+
+- BA xác nhận hai preset và các luồng áp dụng, khôi phục, chạy nền, thông báo trên bản chưa tương thích. QA chạy lại các ca quan trọng với cùng bản build ứng viên được bàn giao để đóng gói.
+
+- Tất cả ca bắt buộc áp dụng cho bản phát hành phải đạt. Dừng đóng gói nếu Explorer hoặc Taskbar bị gián đoạn, áp dụng sai phạm vi, mất khả năng khôi phục, hoặc preset bắt buộc chưa hoạt động theo phạm vi đã thống nhất. Với lỗi nhỏ về hình thức, ghi ảnh hưởng và quyết định của BA/QA trước khi tiếp tục.
+
+- Có bảng tổng hợp theo bản dựng Windows và danh sách lỗi còn mở. Mỗi lỗi đã sửa cần ca kiểm thử lại và hồi quy ở các luồng liên quan.
+- Kèm dữ liệu độ phản hồi và danh sách bản dựng đạt **Hiện nhanh** của cả 25H2 lẫn 26H2. Thiếu một phiên bản mục tiêu thì chưa đạt điều kiện đóng gói bản đầu.
+- Năm tùy chọn Taskbar của bản đầu phải đạt TS-01, TS-02 và TS-07 trên một bản dựng của mỗi phiên bản mục tiêu. Mục nào chưa đạt thì rút khỏi hai preset và ghi lý do, thay vì giữ trong preset ở trạng thái chưa xác minh.
+- Đính kèm số đo của PF-01 đến PF-06. Đối chiếu mốc đề xuất với kết quả bản thử và ghi ngưỡng nghiệm thu đã chốt cùng lý do nếu phát hiện hồi quy tài nguyên.
+- Với bản phát hành sau giai đoạn 1, đối chiếu ca bắt buộc với phạm vi trong bảng yêu cầu. Với hình nền động hoặc hiệu ứng nền taskbar, ghi danh sách bản dựng đã đạt trên Explorer thật và kết quả khi cơ chế không khả dụng.
+
+## Kiểm tra sau khi có bộ cài đã ký
+
+Xác minh chữ ký, nhà phát hành và dấu thời gian. Ghi SHA-256 của đúng gói đã ký để đối chiếu với gói dùng khi kiểm thử và phát hành. Trên máy thử sạch, dùng `citool.exe -lp` để xác nhận `VerifiedAndReputableDesktop` có `Is Currently Enforced` là `true`. Chạy lại cài đặt, khởi chạy, hai preset Taskbar, preset Explorer, khôi phục, thoát và gỡ cài đặt. Nếu một tệp bị chặn, đối chiếu với sự kiện `3077` trong nhật ký Code Integrity. Kết quả chức năng trước đóng gói và kết quả Smart App Control trên bộ cài có chữ ký là hai mốc nghiệm thu. [Quy trình kiểm thử Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
+
+Trên bản dựng được công bố của mỗi phiên bản Windows, bật **Hiện nhanh**, đo lại theo TB-13 trên ứng viên đã ký và tắt để xác nhận trở về tự ẩn của Windows.
+
+Đo kích thước đúng bộ cài đã ký và tổng dung lượng tệp do ứng dụng cài trên máy sạch. So với hai mốc tham chiếu 10 MiB và 20 MiB. Ghi dữ liệu người dùng và log ở mục riêng để so sánh các lần phát hành.
