@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::{HEIGHT, WIDTH};
+use super::{CAPTION_HEIGHT, HEIGHT, WIDTH};
 
 pub(super) struct Viewport {
     pub(super) scale: f64,
@@ -84,7 +84,7 @@ pub(super) fn hit_test(window: HWND, lparam: LPARAM) -> i32 {
     let viewport = Viewport::for_window(window);
     let x = f64::from(cursor.x) / viewport.scale;
     let y = f64::from(cursor.y) / viewport.scale;
-    if y < 44.0 && x < f64::from(viewport.width - 116) {
+    if y < f64::from(CAPTION_HEIGHT) && x < f64::from(viewport.width - 116) {
         HTCAPTION as i32
     } else {
         HTCLIENT as i32

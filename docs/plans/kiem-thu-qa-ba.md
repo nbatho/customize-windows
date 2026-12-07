@@ -302,6 +302,8 @@ Kiểm tra bốn mục thanh bên cùng trang Khôi phục mở từ nút ở ch
 
 Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã chuyển qua bốn trang, kiểm tra nút áp dụng Explorer bị khóa, thu cửa sổ về khay, mở lại cửa sổ đang chạy bằng lần khởi chạy thứ hai và thoát từ trang Chạy nền. Kết quả xác nhận một phần UI-01, UI-02, UI-03 và UI-05. Kiểm thử trực tiếp biểu tượng và menu khay, khởi động lại Explorer, Narrator, độ tương phản và các mức DPI vẫn cần thực hiện theo bảng bên dưới.
 
+Ngày 07/12/2026, kiểm tra thanh bên trên Windows 11 26H2 x64, bản dựng 26300.9974, ở 96 DPI và với hồ sơ ứng dụng biệt lập. Theo UI-06, xác nhận thứ tự Tab khi mở và thu gọn, điều hướng đến bốn trang và tiêu điểm Taskbar trên trang Khôi phục. Theo UI-08, xác nhận thu/mở ở cửa sổ 820 × 500 pixel. Theo UI-09, kiểm tra ảnh GDI Sáng/Tối, vạch mục chọn và thao tác ở độ mờ 20%. Các mức DPI 150% và 200%, Narrator, đổi màu nhấn, tương phản cao và độ tương phản sau khi Windows trộn cửa sổ 20% với nền desktop vẫn cần kiểm tra trên máy tương tác.
+
 | Mã | Thao tác | Kết quả mong đợi |
 |---|---|---|
 | UI-01 | Mở ứng dụng rồi đóng cửa sổ theo thao tác chạy nền đã thiết kế. | Cửa sổ ẩn, biểu tượng khay vẫn hiện và có thể mở lại. |
@@ -309,10 +311,10 @@ Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã chuy�
 | UI-03 | Chọn Thoát từ menu khay rồi theo dõi tiến trình. | Tiến trình và biểu tượng khay kết thúc. Các thao tác khôi phục đã phát sinh được xử lý theo luồng đã định. |
 | UI-04 | Khởi động lại Explorer khi ứng dụng ở khay. | Biểu tượng xuất hiện lại một lần. Menu mở và hoạt động. |
 | UI-05 | Mở ứng dụng lần hai từ Start khi một phiên đang chạy. | Cửa sổ của phiên hiện tại được đưa ra. Có một phiên quản lý cài đặt. |
-| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. | Thứ tự Tab dễ theo dõi, có tiêu điểm rõ và kích hoạt đúng thao tác. |
+| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. Thu gọn rồi mở lại thanh bên, sau đó mở trang Khôi phục từ Taskbar. | Thứ tự Tab dễ theo dõi, tiêu điểm nhìn thấy được. Tab bỏ qua các mục điều hướng ẩn khi thu gọn, rồi đi lại qua bốn mục đúng thứ tự khi mở. Trang Khôi phục đánh dấu Taskbar và giữ tiêu điểm ở một điều khiển hiện có. |
 | UI-07 | Dùng Narrator đọc nhóm chức năng, công tắc và thông báo lỗi. | Tên, trạng thái điều khiển và lý do mục không khả dụng được đọc rõ. |
-| UI-08 | Đặt DPI 100%, 150% và 200%, dùng thêm màn hình có DPI khác. | Các nhãn, nút áp dụng và nút khôi phục vẫn đọc và bấm được. |
-| UI-09 | Thử chế độ sáng, tối và tương phản cao cho cửa sổ chính. | Nhãn và trạng thái có độ tương phản phù hợp. Có thể nhận biết tiêu điểm và lỗi. |
+| UI-08 | Đặt DPI 100%, 150% và 200%, dùng thêm màn hình có DPI khác và thử kích thước cửa sổ nhỏ nhất. | Các nhãn, nút áp dụng và nút khôi phục vẫn đọc và bấm được. Mép thanh bên bám đúng biên nội dung ở cả hai chế độ. |
+| UI-09 | Thử chế độ sáng, tối và tương phản cao cho cửa sổ chính. Đổi màu nhấn trong Windows khi ứng dụng đang mở. | Thanh bên phân biệt được mục đang chọn và tiêu điểm. Vạch nhấn cập nhật theo Windows khi đủ tương phản, dùng màu thay thế dễ thấy khi cần, và theo bảng màu hệ thống trong chế độ tương phản cao. Các nhãn và lỗi vẫn đọc được. |
 | UI-10 | Mở lại cửa sổ lần đầu sau khi để ứng dụng chờ ở khay. | Cửa sổ hiển thị đầy đủ các điều khiển và đọc đúng trạng thái Windows. |
 | UI-11 | Khi preset Explorer bật, mở rồi đóng lặp lại cửa sổ chính và menu khay. | Cửa sổ và menu vẫn dùng được, chỉ có một biểu tượng khay và trạng thái preset nhất quán. |
 | UI-12 | Thử khi máy khóa rồi mở khóa, hoặc ngủ rồi thức dậy. | Khay và cửa sổ mở lại được. Trạng thái được đọc lại mà không nhân đôi biểu tượng. |

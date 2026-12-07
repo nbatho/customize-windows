@@ -31,7 +31,7 @@ use super::reveal::Attempt;
 use super::taskbar_settings::Settings;
 use fast::FastReveal;
 use frame::Viewport;
-use paint::{Canvas, Rect, Style};
+use paint::{Canvas, Rect, SidebarPalette, Style};
 use taskbar::{Action, Panel};
 
 const CLASS: *const u16 = w!("CustomizeWindows.Desktop");
@@ -44,6 +44,12 @@ const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
+const CAPTION_HEIGHT: i32 = 44;
+const SIDEBAR_INSET: i32 = 8;
+const SIDEBAR_TOP: i32 = CAPTION_HEIGHT + 16;
+const SIDEBAR_TOGGLE_SIZE: i32 = 32;
+const NAV_ROW_HEIGHT: i32 = 40;
+const NAV_ROW_GAP: i32 = 4;
 const SLIDER_WIDTH: i32 = 200;
 const SLIDER_Y: i32 = 148;
 const MIN_OPACITY: u8 = 20;
@@ -84,13 +90,12 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
 
-const NAV_ITEMS: [(usize, &str); 4] = [
-    (NAV, "Taskbar"),
-    (NAV + 1, "File Explorer"),
-    (NAV + 2, "Chạy nền"),
-    (APPEARANCE, "Cài đặt"),
+const NAV_ITEMS: [(usize, &str, Page); 4] = [
+    (NAV, "Taskbar", Page::Taskbar),
+    (NAV + 1, "File Explorer", Page::Explorer),
+    (NAV + 2, "Chạy nền", Page::Background),
+    (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
-const NAV_PAGES: [Page; 3] = [Page::Taskbar, Page::Explorer, Page::Background];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -101,7 +106,14 @@ enum Page {
     Appearance,
 }
 
-impl Page {}
+impl Page {
+    fn sidebar_page(self) -> Self {
+        match self {
+            Self::Restore => Self::Taskbar,
+            page => page,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Button {
@@ -111,6 +123,7 @@ struct Button {
     label: &'static str,
     style: Style,
     enabled: bool,
+    visible: bool,
 }
 
 struct Desktop {
@@ -119,6 +132,7 @@ struct Desktop {
     collapsed: bool,
     opacity: u8,
     dark: bool,
+    sidebar_palette: SidebarPalette,
     appearance_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
@@ -163,8 +177,29 @@ impl Desktop {
             .map(|error| format!("Không lưu được giao diện. {error}"));
     }
 
+    fn sidebar_width(&self) -> i32 {
+        if self.collapsed { 64 } else { 224 }
+    }
+
     fn left(&self) -> i32 {
-        if self.collapsed { 93 } else { 252 }
+        self.sidebar_width() + 24
+    }
+
+    fn refresh_sidebar_palette(&mut self, window: HWND) {
+        let palette = SidebarPalette::read(self.dark);
+        if self.sidebar_palette == palette {
+            return;
+        }
+        self.sidebar_palette = palette;
+        // SAFETY: The parent and sidebar controls are owned by this GUI thread.
+        unsafe {
+            InvalidateRect(window, null(), 0);
+            for button in &self.buttons {
+                if matches!(button.style, Style::Collapse | Style::Nav(_)) {
+                    InvalidateRect(button.window, null(), 0);
+                }
+            }
+        }
     }
 
     fn auto_hide_selected(&self) -> bool {
@@ -240,6 +275,7 @@ impl Desktop {
         let footer = viewport.height - 46;
         let left = self.left();
         let width = viewport.width - 36 - left;
+        let collapsed = self.collapsed;
         let mut add = |id, label, rect, style, enabled| {
             next.push(Button {
                 window: null_mut(),
@@ -248,6 +284,7 @@ impl Desktop {
                 label,
                 style,
                 enabled,
+                visible: !collapsed || !matches!(style, Style::Nav(_)),
             });
         };
 
@@ -258,16 +295,29 @@ impl Desktop {
             } else {
                 "Thu gọn thanh bên"
             },
-            Rect(if self.collapsed { 12 } else { 164 }, 58, 36, 36),
+            Rect(
+                SIDEBAR_INSET,
+                SIDEBAR_TOP,
+                SIDEBAR_TOGGLE_SIZE,
+                SIDEBAR_TOGGLE_SIZE,
+            ),
             Style::Collapse,
             true,
         );
-        for (index, (id, label)) in NAV_ITEMS.into_iter().enumerate() {
+        for (index, (id, label, page)) in NAV_ITEMS.into_iter().enumerate() {
             add(
                 id,
                 label,
-                Rect(10, 103 + 43 * index as i32, left - 56, 40),
-                Style::Nav(index),
+                Rect(
+                    SIDEBAR_INSET,
+                    SIDEBAR_TOP
+                        + SIDEBAR_TOGGLE_SIZE
+                        + 16
+                        + (NAV_ROW_HEIGHT + NAV_ROW_GAP) * index as i32,
+                    self.sidebar_width() - 2 * SIDEBAR_INSET,
+                    NAV_ROW_HEIGHT,
+                ),
+                Style::Nav(page),
                 true,
             );
         }
@@ -520,9 +570,17 @@ impl Desktop {
                     if old.enabled != button.enabled {
                         EnableWindow(button.window, i32::from(button.enabled));
                     }
+                    if old.visible != button.visible {
+                        ShowWindow(
+                            button.window,
+                            if button.visible { SW_SHOWNA } else { SW_HIDE },
+                        );
+                    }
                 } else {
                     EnableWindow(button.window, i32::from(button.enabled));
-                    ShowWindow(button.window, SW_SHOWNA);
+                    if button.visible {
+                        ShowWindow(button.window, SW_SHOWNA);
+                    }
                 }
                 InvalidateRect(button.window, null(), 0);
             }
@@ -543,9 +601,18 @@ impl Desktop {
             }
         }
         if self.layout(window) {
-            // SAFETY: The page's navigation button was just created or reused
-            // on this thread, so focus remains usable when a page button disappears.
-            unsafe { SetFocus(self.buttons[1 + page as usize].window) };
+            let focused_id = if self.collapsed {
+                SIDEBAR
+            } else {
+                NAV_ITEMS
+                    .iter()
+                    .find(|(_, _, candidate)| *candidate == page.sidebar_page())
+                    .map_or(SIDEBAR, |(id, _, _)| *id)
+            };
+            if let Some(button) = self.buttons.iter().find(|button| button.id == focused_id) {
+                // SAFETY: The selected control is visible and owned by this GUI thread.
+                unsafe { SetFocus(button.window) };
+            }
         } else {
             self.page = previous;
         }
@@ -600,13 +667,18 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 => self.navigate(window, NAV_PAGES[id - NAV]),
-            APPEARANCE => self.navigate(window, Page::Appearance),
+            NAV..=102 | APPEARANCE => {
+                if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
+                    self.navigate(window, *page);
+                }
+            }
             RESTORE => self.navigate(window, Page::Restore),
             BACK => self.navigate(window, Page::Taskbar),
             SIDEBAR => {
                 self.collapsed = !self.collapsed;
-                self.layout(window);
+                if !self.layout(window) {
+                    self.collapsed = !self.collapsed;
+                }
             }
             COMPACT | WORK if self.page == Page::Taskbar && !self.taskbar.busy() => {
                 let preset = if id == WORK {
@@ -700,6 +772,7 @@ impl Desktop {
             }
             LIGHT | DARK if self.page == Page::Appearance => {
                 self.dark = id == DARK;
+                self.refresh_sidebar_palette(window);
                 self.save_appearance();
                 self.layout(window);
             }
@@ -933,9 +1006,14 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_SETTINGCHANGE => {
+                desktop.refresh_sidebar_palette(window);
                 // SAFETY: Defer shell reads until the system broadcast returns.
                 unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
                 Some(0)
+            }
+            WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                desktop.refresh_sidebar_palette(window);
+                None
             }
             REFRESH_SETTINGS => {
                 // SAFETY: Visibility is queried for the current window.
@@ -1038,7 +1116,10 @@ unsafe extern "system" fn window_proc(
             WM_COMMAND if wparam >> 16 == BN_CLICKED as usize => {
                 let id = wparam & 0xffff;
                 if desktop.buttons.iter().any(|button| {
-                    button.id == id && button.window == lparam as HWND && button.enabled
+                    button.id == id
+                        && button.window == lparam as HWND
+                        && button.enabled
+                        && button.visible
                 }) {
                     desktop.command(window, id);
                 }
@@ -1179,6 +1260,7 @@ pub(super) fn run() -> io::Result<()> {
                 collapsed: false,
                 opacity,
                 dark,
+                sidebar_palette: SidebarPalette::read(dark),
                 appearance_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),

@@ -2,13 +2,17 @@ use std::ptr::{copy_nonoverlapping, null_mut};
 
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+};
 use windows_sys::w;
 
 use super::frame::Viewport;
 use super::taskbar::{label, value_label};
-use super::{Button, Desktop, Page, SLIDER_WIDTH, SLIDER_Y, WIDTH};
+use super::{Button, CAPTION_HEIGHT, Desktop, Page, SLIDER_WIDTH, SLIDER_Y, WIDTH};
 
 const INK: u32 = 0x1b1b1f;
 const MUTED: u32 = 0x525860;
@@ -16,7 +20,6 @@ const ACCENT: u32 = 0x005fb8;
 const BLUE_TEXT: u32 = 0x004c89;
 const WHITE: u32 = 0xffffff;
 const LINE: u32 = 0xdde1e5;
-const SIDEBAR: u32 = 0xf3f6f8;
 const CAPTION: u32 = 0xf3f6fa;
 const SUBTLE: u32 = 0xe9edf2;
 const SELECTED: u32 = 0xdfe6ed;
@@ -50,7 +53,7 @@ impl Rect {
 pub(super) enum Style {
     Caption(&'static str),
     Collapse,
-    Nav(usize),
+    Nav(Page),
     Choice(bool),
     Setting(Setting),
     FastReveal,
@@ -58,12 +61,6 @@ pub(super) enum Style {
     Secondary,
     Primary,
 }
-
-const NAV_ICONS: [(&[u8], &[u8]); 3] = [
-    (asset!("panel_muted"), asset!("panel")),
-    (asset!("folder_muted"), asset!("folder")),
-    (asset!("layers"), asset!("layers_active")),
-];
 
 // Giá trị sẽ có sau khi áp dụng. Khóa chưa tồn tại dùng mặc định của Windows 11.
 fn preview_number(desktop: &Desktop, setting: Setting, default: u32) -> u32 {
@@ -148,6 +145,106 @@ fn color(value: u32) -> COLORREF {
     ((value & 255) << 16) | (value & 0xff00) | ((value >> 16) & 255)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SidebarPalette {
+    rail: COLORREF,
+    divider: COLORREF,
+    toggle: COLORREF,
+    selection: COLORREF,
+    text: COLORREF,
+    selected_text: COLORREF,
+    indicator: COLORREF,
+}
+
+impl SidebarPalette {
+    pub(super) fn read(dark: bool) -> Self {
+        let size = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+        let mut contrast = HIGHCONTRASTW {
+            cbSize: size,
+            ..HIGHCONTRASTW::default()
+        };
+        // SAFETY: The output has the size supplied in cbSize. Only dwFlags is
+        // read. User32 retains the scheme pointer, as noted by .NET's
+        // PInvokeCore.SystemParametersInfo wrapper.
+        unsafe {
+            if SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                size,
+                (&mut contrast as *mut HIGHCONTRASTW).cast(),
+                0,
+            ) != 0
+                && contrast.dwFlags & HCF_HIGHCONTRASTON != 0
+            {
+                let rail = GetSysColor(COLOR_WINDOW);
+                let text = GetSysColor(COLOR_WINDOWTEXT);
+                let selected_text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+                return Self {
+                    rail,
+                    divider: text,
+                    toggle: rail,
+                    selection: GetSysColor(COLOR_HIGHLIGHT),
+                    text,
+                    selected_text,
+                    indicator: selected_text,
+                };
+            }
+        }
+        let (base, text, fallback) = if dark {
+            (INK, WHITE, 0x8bccff)
+        } else {
+            (WHITE, INK, ACCENT)
+        };
+        // Match the Figma layers by compositing the neutral text color over
+        // the neutral background, then over the rail for interactive items.
+        let rail = blend(base, text, 35);
+        let selection = blend(rail, text, 85);
+        let mut accent = 0;
+        let mut opaque = 0;
+        // SAFETY: Both out parameters are writable until the call returns.
+        let result = unsafe { DwmGetColorizationColor(&mut accent, &mut opaque) };
+        let accent = accent & 0xff_ffff;
+        let (accent_luminance, selection_luminance) = (luminance(accent), luminance(selection));
+        let contrast = (accent_luminance.max(selection_luminance) + 0.05)
+            / (accent_luminance.min(selection_luminance) + 0.05);
+        Self {
+            rail: color(rail),
+            divider: color(blend(rail, text, 160)),
+            toggle: color(blend(rail, text, 60)),
+            selection: color(selection),
+            text: color(text),
+            selected_text: color(text),
+            indicator: color(if result >= 0 && contrast >= 3.0 {
+                accent
+            } else {
+                fallback
+            }),
+        }
+    }
+}
+
+fn blend(base: u32, ink: u32, amount: u32) -> u32 {
+    [0, 8, 16].into_iter().fold(0, |rgb, shift| {
+        let from = (base >> shift) & 255;
+        let to = (ink >> shift) & 255;
+        rgb | (((from * (1000 - amount) + to * amount + 500) / 1000) << shift)
+    })
+}
+
+fn luminance(rgb: u32) -> f64 {
+    [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
+        .into_iter()
+        .map(|(shift, weight)| {
+            let channel = f64::from((rgb >> shift) & 255) / 255.0;
+            weight
+                * if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+        })
+        .sum()
+}
+
 pub(super) struct Canvas {
     dc: HDC,
     scale: f64,
@@ -164,7 +261,7 @@ impl Canvas {
             match value {
                 WHITE => 0x242830,
                 LINE => 0x3a424e,
-                SIDEBAR | CAPTION => 0x1b1f27,
+                CAPTION => 0x1b1f27,
                 SUBTLE => 0x2b313c,
                 SELECTED => 0x323c49,
                 ACCENT => 0x216cbe,
@@ -198,22 +295,30 @@ impl Canvas {
     }
 
     fn fill(&self, rect: Rect, fill: u32) {
+        self.fill_color(rect, self.surface(fill));
+    }
+
+    fn fill_color(&self, rect: Rect, fill: COLORREF) {
         // SAFETY: The paint DC is borrowed for this call. FillRect does not take
         // ownership of the brush and the local RECT remains valid.
         unsafe {
-            let brush = CreateSolidBrush(self.surface(fill));
+            let brush = CreateSolidBrush(fill);
             FillRect(self.dc, &rect.scaled(self.scale), brush);
             DeleteObject(brush);
         }
     }
 
     fn card(&self, rect: Rect, fill: u32, border: u32, radius: i32) {
+        self.card_color(rect, self.surface(fill), self.surface(border), radius);
+    }
+
+    fn card_color(&self, rect: Rect, fill: COLORREF, border: COLORREF, radius: i32) {
         let rect = rect.scaled(self.scale);
         let diameter = (f64::from(radius * 2) * self.scale).round() as i32;
         // SAFETY: Restore the previous objects before deleting brushes and pens.
         unsafe {
-            let brush = CreateSolidBrush(self.surface(fill));
-            let pen = CreatePen(PS_SOLID, 1, self.surface(border));
+            let brush = CreateSolidBrush(fill);
+            let pen = CreatePen(PS_SOLID, 1, border);
             if brush.is_null() || pen.is_null() {
                 DeleteObject(brush);
                 DeleteObject(pen);
@@ -238,6 +343,23 @@ impl Canvas {
     }
 
     fn text(&self, rect: Rect, value: &str, size: i32, weight: i32, ink: u32, alignment: u32) {
+        self.text_color(
+            rect,
+            value,
+            (size, weight, w!("Segoe UI")),
+            self.ink(ink),
+            alignment,
+        );
+    }
+
+    fn text_color(
+        &self,
+        rect: Rect,
+        value: &str,
+        (size, weight, font_name): (i32, i32, *const u16),
+        ink: COLORREF,
+        alignment: u32,
+    ) {
         if value.is_empty() {
             return;
         }
@@ -261,7 +383,7 @@ impl Canvas {
                 CLIP_DEFAULT_PRECIS as u32,
                 CLEARTYPE_QUALITY as u32,
                 DEFAULT_PITCH as u32,
-                w!("Segoe UI"),
+                font_name,
             );
             let old = if font.is_null() {
                 null_mut()
@@ -269,7 +391,7 @@ impl Canvas {
                 SelectObject(self.dc, font)
             };
             let mode = SetBkMode(self.dc, TRANSPARENT as i32);
-            let previous_color = SetTextColor(self.dc, self.ink(ink));
+            let previous_color = SetTextColor(self.dc, ink);
             DrawTextW(
                 self.dc,
                 value.as_ptr(),
@@ -291,6 +413,10 @@ impl Canvas {
     }
 
     fn image(&self, rect: Rect, image: &[u8], opacity: u8) {
+        self.bitmap(rect, image, opacity, None);
+    }
+
+    fn bitmap(&self, rect: Rect, image: &[u8], opacity: u8, tint: Option<COLORREF>) {
         let width = i32::from_le_bytes(image[0..4].try_into().unwrap());
         let height = i32::from_le_bytes(image[4..8].try_into().unwrap());
         let pixels = &image[8..];
@@ -320,7 +446,16 @@ impl Canvas {
             let source = CreateCompatibleDC(self.dc);
             if !source.is_null() {
                 copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
-                if self.dark && width <= 80 {
+                if let Some(tint) = tint {
+                    let [r, g, b, _] = tint.to_le_bytes();
+                    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
+                    for pixel in pixels.chunks_exact_mut(4) {
+                        let alpha = u16::from(pixel[3]);
+                        for (channel, color) in pixel[..3].iter_mut().zip([b, g, r]) {
+                            *channel = ((u16::from(color) * alpha + 127) / 255) as u8;
+                        }
+                    }
+                } else if self.dark && width <= 80 {
                     // DIB pixels are premultiplied. Keep alpha and brighten dark
                     // icon pixels toward their alpha so they read on dark cards.
                     let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
@@ -381,41 +516,47 @@ impl Canvas {
                 );
             }
             Style::Collapse => {
-                self.fill(bounds, SIDEBAR);
-                self.card(bounds, if pressed { SELECTED } else { WHITE }, LINE, 6);
-                self.icon(9, 9, 18, asset!("collapse"));
+                let palette = desktop.sidebar_palette;
+                self.fill_color(bounds, palette.rail);
+                let (fill, ink) = if pressed {
+                    (palette.selection, palette.selected_text)
+                } else {
+                    (palette.toggle, palette.text)
+                };
+                self.card_color(bounds, fill, fill, 4);
+                let icon = if desktop.collapsed {
+                    asset!("expand")
+                } else {
+                    asset!("collapse")
+                };
+                self.bitmap(Rect(7, 7, 18, 18), icon, 255, Some(ink));
             }
-            Style::Nav(index) => {
-                self.fill(bounds, SIDEBAR);
-                let active = super::NAV_PAGES.get(index) == Some(&desktop.page)
-                    || (index == NAV_ICONS.len() && desktop.page == Page::Appearance);
+            Style::Nav(page) => {
+                let palette = desktop.sidebar_palette;
+                let active = desktop.page.sidebar_page() == page;
+                self.fill_color(bounds, palette.rail);
                 if active || pressed {
-                    self.card(bounds, SELECTED, SELECTED, 5);
+                    self.card_color(bounds, palette.selection, palette.selection, 4);
                 }
                 if active {
-                    self.card(Rect(3, 12, 3, 16), ACCENT, ACCENT, 2);
-                }
-                if let Some(&(normal, selected)) = NAV_ICONS.get(index) {
-                    self.icon(15, 10, 19, if active { selected } else { normal });
-                } else {
-                    self.text(
-                        Rect(13, 0, 23, height),
-                        "⚙",
-                        19,
-                        400,
-                        if active { BLUE_TEXT } else { MUTED },
-                        DT_CENTER,
+                    self.card_color(
+                        Rect(8, (height - 16) / 2, 4, 16),
+                        palette.indicator,
+                        palette.indicator,
+                        2,
                     );
                 }
-                if !desktop.collapsed {
-                    self.label(
-                        Rect(43, 0, width - 50, height),
-                        button.label,
-                        14,
-                        if active { 600 } else { 500 },
-                        INK,
-                    );
-                }
+                self.text_color(
+                    Rect(24, 0, width - 40, height),
+                    button.label,
+                    (14, 400, w!("Segoe UI Variable Text")),
+                    if active || pressed {
+                        palette.selected_text
+                    } else {
+                        palette.text
+                    },
+                    DT_LEFT,
+                );
             }
             Style::Choice(selected) => {
                 self.fill(bounds, 0xf2f6fc);
@@ -1047,41 +1188,22 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         asset!("wallpaper"),
         if desktop.dark { 13 } else { 46 },
     );
-    canvas.fill(Rect(0, 0, viewport.width, 44), CAPTION);
-    canvas.fill(
-        Rect(0, 44, desktop.left() - 36, viewport.height - 44),
-        SIDEBAR,
+    canvas.fill(Rect(0, 0, viewport.width, CAPTION_HEIGHT), CAPTION);
+    let rail = desktop.sidebar_width();
+    let rail_height = viewport.height - CAPTION_HEIGHT;
+    canvas.fill_color(
+        Rect(0, CAPTION_HEIGHT, rail, rail_height),
+        desktop.sidebar_palette.rail,
     );
-    canvas.fill(
-        Rect(
-            desktop.left() - 36,
-            footer - 11,
-            viewport.width - desktop.left() + 36,
-            57,
-        ),
-        0xf1f6f8,
+    canvas.fill_color(
+        Rect(rail - 1, CAPTION_HEIGHT, 1, rail_height),
+        desktop.sidebar_palette.divider,
     );
-    canvas.fill(
-        Rect(
-            desktop.left() - 36,
-            footer - 11,
-            viewport.width - desktop.left() + 36,
-            1,
-        ),
-        LINE,
-    );
+    canvas.fill(Rect(rail, footer - 11, viewport.width - rail, 57), 0xf1f6f8);
+    canvas.fill(Rect(rail, footer - 11, viewport.width - rail, 1), LINE);
     canvas.card(Rect(16, 9, 25, 25), ACCENT, ACCENT, 4);
     canvas.icon(21, 14, 15, asset!("logo"));
     canvas.label(Rect(50, 0, 220, 44), "CustomizeWindows", 13, 600, INK);
-    if !desktop.collapsed {
-        canvas.label(
-            Rect(10, viewport.height - 30, 190, 16),
-            "Windows 11 · x64",
-            12,
-            400,
-            MUTED,
-        );
-    }
     let x = desktop.left();
     let width = viewport.width - 36 - x;
     let title = match desktop.page {
