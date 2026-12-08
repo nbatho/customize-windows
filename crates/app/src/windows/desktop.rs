@@ -2,15 +2,17 @@
 mod appearance;
 mod fast;
 mod frame;
+mod live;
 mod paint;
 mod taskbar;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+use customize_windows_core::live_wallpaper::Rule;
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
 use windows_sys::Win32::Foundation::*;
@@ -26,6 +28,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
+use super::live_wallpaper::{Controller as LiveController, LIVE_TIMER};
 use super::reveal;
 use super::reveal::Attempt;
 use super::taskbar_settings::Settings;
@@ -42,6 +45,8 @@ const EXIT_DESKTOP: u32 = WM_APP + 3;
 const REFRESH_SETTINGS: u32 = WM_APP + 4;
 const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
+pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
+pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -89,10 +94,13 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::TaskView,
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
+const LIVE_NAV: usize = 164;
+const LAST_RULE: usize = live::FIRST_RULE + Rule::ALL.len() - 1;
 
-const NAV_ITEMS: [(usize, &str, Page); 4] = [
+const NAV_ITEMS: [(usize, &str, Page); 5] = [
     (NAV, "Taskbar", Page::Taskbar),
     (NAV + 1, "File Explorer", Page::Explorer),
+    (LIVE_NAV, "Hình nền động", Page::LiveWallpaper),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
@@ -101,6 +109,7 @@ const NAV_ITEMS: [(usize, &str, Page); 4] = [
 enum Page {
     Taskbar,
     Explorer,
+    LiveWallpaper,
     Restore,
     Background,
     Appearance,
@@ -136,6 +145,7 @@ struct Desktop {
     appearance_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
+    live: LiveController,
     fast: FastReveal,
     exit_after_operation: bool,
     tray: bool,
@@ -147,6 +157,8 @@ struct Desktop {
 
 thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+    static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -449,6 +461,67 @@ impl Desktop {
                     self.can_restore(),
                 );
             }
+            Page::LiveWallpaper => {
+                let live = &self.live;
+                let editable = live.supported && !live.active() && !live.stale;
+                add(
+                    live::FILE,
+                    "Chọn video hoặc GIF…",
+                    Rect(left, 130, 165, 34),
+                    Style::Secondary,
+                    editable,
+                );
+                add(
+                    live::FOLDER,
+                    "Chọn thư mục ảnh…",
+                    Rect(left + 176, 130, 158, 34),
+                    Style::Secondary,
+                    editable,
+                );
+                for (index, rule) in Rule::ALL.into_iter().enumerate() {
+                    let column = (index % 2) as i32;
+                    let y = 251 + (index / 2) as i32 * 49;
+                    let half = (width - 12) / 2;
+                    add(
+                        live::FIRST_RULE + rule as usize,
+                        rule.label(),
+                        Rect(left + column * (half + 12), y, half, 39),
+                        Style::Choice(live.rules.enabled(rule)),
+                        live.supported && !live.stale,
+                    );
+                }
+                add(
+                    live::SETTINGS,
+                    "Hình nền tĩnh của Windows",
+                    Rect(left, footer, 194, 34),
+                    Style::Quiet,
+                    true,
+                );
+                if live.stale {
+                    add(
+                        live::RECOVER,
+                        "Dọn mốc phiên trước",
+                        Rect(965 + right, footer, 179, 34),
+                        Style::Primary,
+                        !live.active(),
+                    );
+                } else {
+                    add(
+                        live::STOP,
+                        "Tắt",
+                        Rect(956 + right, footer, 76, 34),
+                        Style::Secondary,
+                        live.active(),
+                    );
+                    add(
+                        live::START,
+                        "Bật thử nghiệm",
+                        Rect(1042 + right, footer, 102, 34),
+                        Style::Primary,
+                        editable && live.source.is_some(),
+                    );
+                }
+            }
             Page::Background => {
                 add(
                     EXIT,
@@ -594,6 +667,9 @@ impl Desktop {
     fn navigate(&mut self, window: HWND, page: Page) {
         let previous = self.page;
         self.page = page;
+        if page == Page::LiveWallpaper {
+            self.live.inspect();
+        }
         if matches!(page, Page::Taskbar | Page::Restore) {
             self.taskbar.refresh();
             if !self.taskbar.busy() {
@@ -667,10 +743,48 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE => {
+            NAV..=102 | APPEARANCE | LIVE_NAV => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
                 }
+            }
+            live::FILE..=LAST_RULE if self.page == Page::LiveWallpaper => {
+                match id {
+                    live::FILE | live::FOLDER => {
+                        let chosen = if id == live::FILE {
+                            live::pick_file(window)
+                        } else {
+                            live::pick_folder(window)
+                        };
+                        match chosen {
+                            Ok(Some(path)) => {
+                                self.live.source = Some(path);
+                                self.live.message.clear();
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.live.message = error.to_string(),
+                        }
+                    }
+                    live::START => self.live.start(window),
+                    live::STOP => self.live.stop(window, "Đã tắt hình nền động."),
+                    live::RECOVER => self.live.recover(),
+                    live::SETTINGS => {
+                        if let Err(error) = live::open_settings(window) {
+                            self.live.message = error.to_string();
+                        }
+                    }
+                    live::FIRST_RULE..=LAST_RULE => {
+                        if let Some(rule) = Rule::ALL
+                            .into_iter()
+                            .find(|rule| *rule as usize == id - live::FIRST_RULE)
+                        {
+                            self.live.rules.toggle(rule);
+                            self.live.recheck(window);
+                        }
+                    }
+                    _ => {}
+                }
+                self.layout(window);
             }
             RESTORE => self.navigate(window, Page::Restore),
             BACK => self.navigate(window, Page::Taskbar),
@@ -887,7 +1001,8 @@ unsafe extern "system" fn window_proc(
                 return true;
             };
             slot.as_mut().is_some_and(|desktop| {
-                if desktop.taskbar.busy() {
+                desktop.live.stop(window, "Đã tắt hình nền động khi thoát.");
+                if desktop.taskbar.busy() || desktop.live.active() {
                     desktop.exit_after_operation = true;
                     true
                 } else {
@@ -902,9 +1017,18 @@ unsafe extern "system" fn window_proc(
         unsafe { DestroyWindow(window) };
         return 0;
     }
+    let mut owns_state = false;
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
+            if msg == LIVE_EVENT {
+                LIVE_EVENT_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == LIVE_RECHECK {
+                LIVE_RECHECK_DEFERRED.set(true);
+                return Some(0);
+            }
             if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
                 // SAFETY: Repost scalar parameters. A deferred button command
                 // is checked against its current child HWND before dispatch.
@@ -913,6 +1037,7 @@ unsafe extern "system" fn window_proc(
             }
             return None;
         };
+        owns_state = true;
         let desktop = slot.as_mut()?;
         match msg {
             WM_CREATE => {
@@ -1035,11 +1160,46 @@ unsafe extern "system" fn window_proc(
                     }
                     desktop.layout(window);
                 }
-                if desktop.exit_after_operation && !desktop.taskbar.busy() {
+                if desktop.exit_after_operation && !desktop.taskbar.busy() && !desktop.live.active()
+                {
                     // SAFETY: Defer destruction until the state borrow ends.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
                 Some(0)
+            }
+            LIVE_EVENT => {
+                desktop.live.event(window);
+                if desktop.page == Page::LiveWallpaper {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.taskbar.busy() && !desktop.live.active()
+                {
+                    // SAFETY: Finish teardown after the owning GUI borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
+                Some(0)
+            }
+            LIVE_RECHECK | WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
+                desktop.live.recheck(window);
+                if desktop.page == Page::LiveWallpaper {
+                    desktop.layout(window);
+                }
+                if msg == WM_POWERBROADCAST {
+                    None
+                } else {
+                    Some(0)
+                }
+            }
+            WM_TIMER if wparam == LIVE_TIMER => {
+                desktop.live.timeout(window);
+                if desktop.page == Page::LiveWallpaper {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            WM_ENDSESSION if wparam != 0 => {
+                desktop.live.stop(window, "Windows đang kết thúc phiên.");
+                None
             }
             WM_INPUT => {
                 match desktop.fast.mouse() {
@@ -1063,6 +1223,10 @@ unsafe extern "system" fn window_proc(
             }
             WM_DISPLAYCHANGE => {
                 desktop.fast.reset_contact();
+                desktop.live.recheck(window);
+                if desktop.page == Page::LiveWallpaper {
+                    desktop.layout(window);
+                }
                 None
             }
             WM_PAINT => {
@@ -1141,8 +1305,10 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.taskbar.busy() {
+                } else if desktop.taskbar.busy() || desktop.live.active() {
                     desktop.exit_after_operation = true;
+                    // SAFETY: Stop the live renderer on the normal exit path.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                     Some(0)
                 } else {
                     None
@@ -1151,6 +1317,7 @@ unsafe extern "system" fn window_proc(
             WM_DESTROY => {
                 desktop.clear_minimize_attention(window);
                 desktop.stop_fast();
+                desktop.live.teardown();
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -1158,6 +1325,7 @@ unsafe extern "system" fn window_proc(
             }
             registered if registered != 0 && registered == desktop.taskbar_created => {
                 desktop.fast.reset_contact();
+                desktop.live.shell_restart(window);
                 desktop.tray_icon(window, true);
                 desktop.taskbar.refresh();
                 if !desktop.taskbar.busy() {
@@ -1174,6 +1342,17 @@ unsafe extern "system" fn window_proc(
             _ => None,
         }
     });
+    if owns_state {
+        // SAFETY: The outer callback released the GUI state after modal reentry.
+        unsafe {
+            if LIVE_EVENT_DEFERRED.replace(false) {
+                PostMessageW(window, LIVE_EVENT, 0, 0);
+            }
+            if LIVE_RECHECK_DEFERRED.replace(false) {
+                PostMessageW(window, LIVE_RECHECK, 0, 0);
+            }
+        }
+    }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
     response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })
 }
@@ -1264,6 +1443,7 @@ pub(super) fn run() -> io::Result<()> {
                 appearance_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
+                live: LiveController::new(build),
                 fast: FastReveal::new(build),
                 exit_after_operation: false,
                 tray: false,

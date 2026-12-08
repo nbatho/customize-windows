@@ -155,6 +155,13 @@ fn fullscreen_window(foreground: HWND, monitor: Rect, tray: HWND) -> bool {
     window_rect(foreground).is_some_and(|bounds| bounds.covers(monitor))
 }
 
+pub(super) fn foreground_fullscreen() -> bool {
+    // SAFETY: This only queries the currently active window.
+    let foreground = unsafe { GetForegroundWindow() };
+    window_monitor_bounds(foreground)
+        .is_some_and(|monitor| fullscreen_window(foreground, monitor, taskbar()))
+}
+
 fn hidden_tray(main: HWND, is_hidden_here: impl Fn(Rect) -> bool) -> Option<HWND> {
     let owner = process_id(main);
     if owner == 0 {

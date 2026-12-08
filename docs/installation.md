@@ -53,7 +53,9 @@ Khi đã có `Cargo.toml` và `Cargo.lock`, build từ thư mục gốc. Tên pa
 ```powershell
 cargo build --workspace --locked --target x86_64-pc-windows-msvc
 cargo run --locked --target x86_64-pc-windows-msvc -p customize-windows
-cargo build --release --locked --target x86_64-pc-windows-msvc -p customize-windows
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
 ```
 
 Mặc định, Cargo lưu đầu ra theo target trong `target/x86_64-pc-windows-msvc/` ở thư mục gốc workspace. Kiểm chứng thao tác thay đổi Settings và Explorer trên máy thử Windows 11 x64 với snapshot trước khi thử nghiệm. [Quy ước kiểm tra và PR](../CONTRIBUTING.md) · [Bộ ca QA/BA](plans/kiem-thu-qa-ba.md)
+
+Trang **Hình nền động** cần `customize-wallpaper-renderer.exe` nằm cùng thư mục với `customize-windows.exe`. Lệnh build workspace tạo cả hai tệp ở cùng hồ sơ debug hoặc release.

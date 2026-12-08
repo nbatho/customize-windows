@@ -214,6 +214,8 @@ Chạy WP-01 đến WP-05 và WP-13 cho hình nền tĩnh. Chạy WP-06 đến W
 | WP-10 | Kết thúc cưỡng chế tiến trình kết xuất. | Tiến trình khay phát hiện và trả desktop về hình nền tĩnh. Giao diện cho bật lại. |
 | WP-11 | Buộc đóng ứng dụng khi hình nền động đang bật rồi mở lại. | Mốc cho biết mô-đun đang bật. Ứng dụng không tự nạp lại và cho tắt sạch trước khi dùng tiếp, theo RV-16. |
 | WP-12 | Mở mô-đun trên một bản dựng chưa được xác nhận cho hình nền động. | Chỉ hình nền tĩnh khả dụng. Giao diện nêu lý do. Các mô-đun khác không bị ảnh hưởng. |
+
+Ngày 08/12/2026, renderer x64 đã đọc được một MP4 qua Media Foundation, một GIF hai khung và một chuỗi BMP từ ổ cục bộ. Trên Windows 11 26H2 x64 **26300.9974**, đã xác nhận Explorer tạo WorkerW, cửa sổ renderer gắn dưới lớp biểu tượng và việc đóng Job Object gỡ cửa sổ con. Phép lấy mẫu chưa xác nhận màu kết xuất xuất hiện trên desktop. WP-06 đến WP-12, PF-07, PF-08, RV-15 và RV-16 vẫn chờ nghiệm thu.
 | WP-13 | Giả lập `IDesktopWallpaper` không khả dụng. Thử đặt ảnh dùng chung rồi Khôi phục. Thử lại từ cấu hình có ảnh riêng từng màn hình hoặc trình chiếu khi không đọc được mốc đầy đủ. | Đường dự phòng chỉ đặt ảnh dùng chung khi lưu được mốc khôi phục có thể dùng. Đọc lại ảnh qua cơ chế khả dụng và xác nhận ảnh thực tế sau khi áp dụng và sau khi khôi phục. Khi thiếu mốc đầy đủ, ứng dụng giải thích và giữ trạng thái hiện tại. |
 
 ## Biểu tượng ứng dụng và thư mục
