@@ -1,4 +1,6 @@
 mod desktop;
+mod icons;
+mod journal;
 mod reveal;
 mod taskbar_settings;
 

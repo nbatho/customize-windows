@@ -1042,6 +1042,67 @@ impl Canvas {
         );
     }
 
+    fn icons(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let panel = &desktop.icons;
+        let entry = panel.selected_entry();
+        let selected = panel.current.as_ref().map_or_else(
+            || "Chưa chọn shortcut hoặc thư mục.".into(),
+            |item| item.path.display().to_string(),
+        );
+        self.label(Rect(x, 177, width, 28), &selected, 15, 600, INK);
+        let status = entry.map_or("", super::icons::status_label);
+        self.label(Rect(x, 209, width, 28), status, 14, 400, MUTED);
+
+        let icon = panel
+            .icon
+            .as_ref()
+            .or_else(|| entry.map(|entry| &entry.icon));
+        let icon = icon.map_or_else(
+            || "Chưa chọn tệp ICO.".into(),
+            |path| path.display().to_string(),
+        );
+        self.label(Rect(x, 304, width, 28), &icon, 15, 600, INK);
+
+        let reapply = panel
+            .rows
+            .iter()
+            .filter(|entry| entry.status == crate::windows::icons::Status::Reapply)
+            .count();
+        let pending = panel
+            .rows
+            .iter()
+            .filter(|entry| entry.status == crate::windows::icons::Status::Pending)
+            .count();
+        self.label(
+            Rect(x, 423, width, 26),
+            &format!(
+                "{} mục đã lưu · {reapply} cần áp dụng lại · {pending} lần ghi dở dang",
+                panel.rows.len()
+            ),
+            14,
+            400,
+            MUTED,
+        );
+        self.label(Rect(x, 463, width, 25),
+            "Shortcut MSIX chỉ đổi biểu tượng của tệp đã chọn. Start và kết quả của ứng dụng gốc giữ biểu tượng gói.",
+            13, 400, MUTED);
+        self.label(Rect(x, 489, width, 25),
+            "Start có thể cập nhật chậm. Khi ứng dụng đang chạy, Taskbar có thể dùng biểu tượng của cửa sổ.",
+            13, 400, MUTED);
+        let detail = if panel.busy() {
+            "Đang xử lý biểu tượng…"
+        } else {
+            &panel.detail
+        };
+        self.label(
+            Rect(x, footer - 48, width, 30),
+            detail,
+            14,
+            400,
+            if panel.failed { AMBER } else { MUTED },
+        );
+    }
+
     fn background(&self, desktop: &Desktop, x: i32, width: i32) {
         let left = width * 3 / 5 - 6;
         let right = x + left + 20;
@@ -1209,6 +1270,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let title = match desktop.page {
         Page::Taskbar => "Taskbar",
         Page::Explorer => "File Explorer",
+        Page::Icons => "Biểu tượng shortcut và thư mục",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
         Page::Appearance => "Cài đặt",
@@ -1231,6 +1293,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             canvas.taskbar(desktop, x, width, footer);
         }
         Page::Explorer => canvas.explorer(desktop, x, width, footer),
+        Page::Icons => canvas.icons(desktop, x, width, footer),
         Page::Restore => canvas.restore(desktop, x, width, footer),
         Page::Background => {
             canvas.text(

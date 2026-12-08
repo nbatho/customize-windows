@@ -2,10 +2,11 @@
 mod appearance;
 mod fast;
 mod frame;
+mod icons;
 mod paint;
 mod taskbar;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -42,6 +43,7 @@ const EXIT_DESKTOP: u32 = WM_APP + 3;
 const REFRESH_SETTINGS: u32 = WM_APP + 4;
 const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
+const ICONS_FINISHED: u32 = WM_APP + 9;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -80,6 +82,7 @@ const LIGHT: usize = 125;
 const DARK: usize = 126;
 const DETAILS: usize = 127;
 const TASKBAR_OPTION: usize = 130;
+const ICONS_NAV: usize = 137;
 const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::Alignment,
     Setting::Search,
@@ -90,9 +93,10 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
 
-const NAV_ITEMS: [(usize, &str, Page); 4] = [
+const NAV_ITEMS: [(usize, &str, Page); 5] = [
     (NAV, "Taskbar", Page::Taskbar),
     (NAV + 1, "File Explorer", Page::Explorer),
+    (ICONS_NAV, "Biểu tượng", Page::Icons),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
@@ -101,6 +105,7 @@ const NAV_ITEMS: [(usize, &str, Page); 4] = [
 enum Page {
     Taskbar,
     Explorer,
+    Icons,
     Restore,
     Background,
     Appearance,
@@ -136,6 +141,7 @@ struct Desktop {
     appearance_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
+    icons: icons::Panel,
     fast: FastReveal,
     exit_after_operation: bool,
     tray: bool,
@@ -147,6 +153,7 @@ struct Desktop {
 
 thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+    static ICONS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -154,6 +161,10 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 impl Desktop {
+    fn busy(&self) -> bool {
+        self.taskbar.busy() || self.icons.busy()
+    }
+
     fn minimize_attention(&mut self, window: HWND) {
         if !self.minimize_attention && reveal::hidden_after_minimize(window) {
             self.minimize_attention = true;
@@ -449,6 +460,95 @@ impl Desktop {
                     self.can_restore(),
                 );
             }
+            Page::Icons => {
+                let panel = &self.icons;
+                let enabled = panel.enabled();
+                let selected = panel.current.is_some();
+                let entry = panel.selected_entry();
+                let reapply = entry.is_some_and(|entry| {
+                    entry.status == super::icons::Status::Reapply && !entry.icon_missing
+                });
+                let restore =
+                    entry.is_some_and(|entry| entry.status != super::icons::Status::Missing);
+                let apply = entry.is_none_or(|entry| entry.status == super::icons::Status::Applied);
+                for (id, label, rect, available) in [
+                    (
+                        icons::SHORTCUT,
+                        "Chọn shortcut…",
+                        Rect(left, 131, 142, 34),
+                        enabled,
+                    ),
+                    (
+                        icons::FOLDER,
+                        "Chọn thư mục…",
+                        Rect(left + 152, 131, 142, 34),
+                        enabled,
+                    ),
+                    (
+                        icons::SAVED,
+                        "Mục đã lưu",
+                        Rect(left + 304, 131, 104, 34),
+                        enabled && !panel.rows.is_empty(),
+                    ),
+                    (
+                        icons::CHOOSE,
+                        "Chọn tệp ICO…",
+                        Rect(left, 258, 142, 34),
+                        enabled,
+                    ),
+                    (
+                        icons::IMPORT,
+                        "Nhập bộ ICO…",
+                        Rect(left + 152, 258, 142, 34),
+                        enabled,
+                    ),
+                    (
+                        icons::LIBRARY,
+                        "Bộ ICO đã nhập",
+                        Rect(left + 304, 258, 134, 34),
+                        enabled && !panel.imported.is_empty(),
+                    ),
+                    (
+                        icons::REFRESH,
+                        "Làm mới biểu tượng",
+                        Rect(left, 378, 158, 34),
+                        enabled && selected,
+                    ),
+                    (
+                        icons::REAPPLY,
+                        "Áp dụng lại",
+                        Rect(left + 168, 378, 112, 34),
+                        enabled && reapply,
+                    ),
+                    (
+                        icons::LIST_REFRESH,
+                        "Làm mới danh sách",
+                        Rect(left, footer, 146, 34),
+                        enabled,
+                    ),
+                    (
+                        icons::DETAILS,
+                        "Chi tiết",
+                        Rect(left + 156, footer, 80, 34),
+                        enabled && !panel.detail.is_empty(),
+                    ),
+                    (
+                        icons::RESTORE,
+                        "Khôi phục",
+                        Rect(921 + right, footer, 112, 34),
+                        enabled && restore,
+                    ),
+                ] {
+                    add(id, label, rect, Style::Secondary, available);
+                }
+                add(
+                    icons::APPLY,
+                    "Áp dụng",
+                    Rect(1044 + right, footer, 100, 34),
+                    Style::Primary,
+                    enabled && apply && selected && panel.icon.is_some(),
+                );
+            }
             Page::Background => {
                 add(
                     EXIT,
@@ -601,6 +701,10 @@ impl Desktop {
             }
         }
         if self.layout(window) {
+            if page == Page::Icons {
+                self.icons.refresh(window);
+                self.layout(window);
+            }
             let focused_id = if self.collapsed {
                 SIDEBAR
             } else {
@@ -667,9 +771,15 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE => {
+            NAV..=102 | APPEARANCE | ICONS_NAV => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
+                }
+            }
+            id if self.page == Page::Icons && icons::COMMANDS.contains(&id) => {
+                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
+                    self.icons.command(window, button.window, id);
+                    self.layout(window);
                 }
             }
             RESTORE => self.navigate(window, Page::Restore),
@@ -887,7 +997,7 @@ unsafe extern "system" fn window_proc(
                 return true;
             };
             slot.as_mut().is_some_and(|desktop| {
-                if desktop.taskbar.busy() {
+                if desktop.busy() {
                     desktop.exit_after_operation = true;
                     true
                 } else {
@@ -902,9 +1012,14 @@ unsafe extern "system" fn window_proc(
         unsafe { DestroyWindow(window) };
         return 0;
     }
+    let mut owns_state = false;
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
+            if msg == ICONS_FINISHED {
+                ICONS_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
             if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
                 // SAFETY: Repost scalar parameters. A deferred button command
                 // is checked against its current child HWND before dispatch.
@@ -913,6 +1028,7 @@ unsafe extern "system" fn window_proc(
             }
             return None;
         };
+        owns_state = true;
         let desktop = slot.as_mut()?;
         match msg {
             WM_CREATE => {
@@ -1035,8 +1151,19 @@ unsafe extern "system" fn window_proc(
                     }
                     desktop.layout(window);
                 }
-                if desktop.exit_after_operation && !desktop.taskbar.busy() {
+                if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: Defer destruction until the state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
+                Some(0)
+            }
+            ICONS_FINISHED => {
+                desktop.icons.finish();
+                if desktop.page == Page::Icons {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: This message defers destruction until after the state borrow.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
                 Some(0)
@@ -1141,7 +1268,7 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.taskbar.busy() {
+                } else if desktop.busy() {
                     desktop.exit_after_operation = true;
                     Some(0)
                 } else {
@@ -1174,6 +1301,10 @@ unsafe extern "system" fn window_proc(
             _ => None,
         }
     });
+    if owns_state && ICONS_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the borrow and owns this window.
+        unsafe { PostMessageW(window, ICONS_FINISHED, 0, 0) };
+    }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
     response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })
 }
@@ -1264,6 +1395,7 @@ pub(super) fn run() -> io::Result<()> {
                 appearance_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
+                icons: icons::Panel::new(super::icons::supported(build)),
                 fast: FastReveal::new(build),
                 exit_after_operation: false,
                 tray: false,
