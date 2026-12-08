@@ -15,7 +15,7 @@ Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người
 | Sau giai đoạn 4 | [Hình nền động](#hình-nền-động) | Tiến trình kết xuất riêng gắn vào `WorkerW` | Thử nghiệm theo bản dựng, dùng hình nền tĩnh khi không khả dụng |
 | Sau giai đoạn 4 | [Taskbar nâng cao](#mô-đun-d--taskbar-nâng-cao) | Theo dõi sự kiện cửa sổ và kiểm chứng riêng cơ chế đổi nền taskbar XAML | Thử nghiệm hiệu ứng riêng theo bản dựng |
 | E | [Start, Trung tâm thông báo và File Explorer](#mô-đun-e--start-trung-tâm-thông-báo-và-file-explorer) | Windows Settings, bản xem trước preset và mở File Explorer | Lối mở cài đặt và giao diện xem trước chờ QA. Preset Explorer chờ xác nhận bản dựng. |
-| — | [Widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Cửa sổ widget riêng | Nghiên cứu, chưa cam kết |
+| F | [Widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Cửa sổ Win32 riêng và định dạng ngày giờ theo Windows | Đồng hồ cố định chờ nghiệm thu. Skin và script ở phạm vi nghiên cứu. |
 
 Mỗi giai đoạn chỉ được công bố sau khi có bằng chứng áp dụng, đọc lại và khôi phục trên các bản dựng mục tiêu. Các mô-đun độc lập nhau: một mô-đun bị khóa vì bản dựng không hỗ trợ thì các mô-đun còn lại vẫn dùng được.
 
@@ -152,7 +152,7 @@ Nội dung mốc theo từng loại thay đổi:
 
 ### 4. Hoàn thiện cửa sổ native và chế độ chạy nền
 
-Thanh bên mở các trang tùy biến, **Chạy nền** và **Cài đặt**. Trang **Khôi phục** mở từ nút ở chân trang Taskbar, vì nó hiển thị đúng danh sách mục mà trang Taskbar đã đổi. Hai nút preset bị khóa khi chưa có tùy chọn nào qua bộ ca TS, kèm câu nêu lý do. Dưới các tùy chọn, trang Taskbar có một dòng cho biết Khôi phục sẽ trả lại bao nhiêu mục, và một dải xem trước vẽ taskbar theo đúng giá trị sẽ có sau khi bấm Áp dụng. Dải xem trước nhường chỗ cho lưu ý và thông báo lỗi khi không còn đủ khoảng trống. Trang Cài đặt chứa chủ đề **Sáng**, **Tối** và **Độ mờ cửa sổ**, với lựa chọn lưu trong LocalAppData. Độ mờ tác động lên toàn cửa sổ Win32, giới hạn 20–100%. Tệp thực thi dùng Windows GUI subsystem khi mở trực tiếp. Trang Taskbar dùng chung đăng ký WinEvent với chế độ lab cho **Hiện Taskbar sau Alt+Tab**. Ứng dụng chỉ đăng ký khi người dùng bật tùy chọn và gỡ đăng ký khi tắt. Thay đổi dùng binding và biểu tượng có sẵn, không thêm crate, tài nguyên hình ảnh hay vòng lặp thăm dò. Đo lại CPU, RAM và kích thước bản dựng theo PF-01, PF-02 và PF-06 trước phát hành. Explorer hiện thông báo bản dựng chưa hỗ trợ.
+Thanh bên mở các trang tùy biến, **Chạy nền** và **Cài đặt**. Trang **Khôi phục** mở từ nút ở chân trang Taskbar, vì nó hiển thị đúng danh sách mục mà trang Taskbar đã đổi. Hai nút preset bị khóa khi chưa có tùy chọn nào qua bộ ca TS, kèm câu nêu lý do. Dưới các tùy chọn, trang Taskbar có một dòng cho biết Khôi phục sẽ trả lại bao nhiêu mục, và một dải xem trước vẽ taskbar theo đúng giá trị sẽ có sau khi bấm Áp dụng. Dải xem trước nhường chỗ cho lưu ý và thông báo lỗi khi không còn đủ khoảng trống. Trang Cài đặt chứa chủ đề **Sáng**, **Tối** và **Độ mờ cửa sổ**, với lựa chọn lưu trong LocalAppData. Độ mờ tác động lên toàn cửa sổ Win32, giới hạn 20–100%. Tệp thực thi dùng Windows GUI subsystem khi mở trực tiếp. Trang Taskbar dùng chung đăng ký WinEvent với chế độ lab cho **Hiện Taskbar sau Alt+Tab**. Ứng dụng chỉ đăng ký khi người dùng bật tùy chọn và gỡ đăng ký khi tắt. Thay đổi dùng binding và biểu tượng có sẵn, không thêm crate, tài nguyên hình ảnh hay vòng lặp thăm dò. Đo lại CPU, RAM và kích thước bản dựng theo PF-01, PF-02 và PF-06 trước phát hành. Explorer có bản xem trước và hiển thị trạng thái tương thích của preset.
 
 Thanh bên bám [component Figma dùng chung](https://www.figma.com/design/gOMs4CxljjW3AFqMOLuf1C/CustomizeWindows?node-id=57-1603) với chiều rộng 224 DIP khi mở và 64 DIP khi thu gọn. Ở chế độ thu gọn, chỉ nút mở rộng còn hiện và các mục điều hướng được bỏ qua khi Tab. Trang Khôi phục giữ Taskbar là mục đang chọn. Thanh bên đọc màu nhấn Windows khi có thông báo đổi màu hoặc chủ đề và dùng màu hệ thống trong chế độ tương phản cao.
 
@@ -279,7 +279,9 @@ Trang **Hình nền động** trên nhánh thử nghiệm giới hạn ở Windo
 
 Renderer dùng các thư viện Windows có sẵn và một bộ đệm GDI theo kích thước desktop khi phát. Tiến trình khay dùng thông báo từ Windows và renderer. Đo CPU, GPU, RAM, pin và dung lượng đầu ra ở PF-06 đến PF-08 trước khi công bố hỗ trợ.
 
-**Nghiệm thu.** Trên ít nhất một bản dựng của mỗi phiên bản mục tiêu: bật, tắt, bật lại, khởi động lại Explorer, đăng xuất rồi đăng nhập, kết thúc cưỡng chế tiến trình kết xuất, và xác minh từng quy tắc tạm dừng. Ghi CPU, GPU, RAM và mức tiêu thụ pin khi phát và khi tạm dừng. [Bộ ca WP-06 đến WP-12](./kiem-thu-qa-ba.md#hình-nền-tĩnh-và-động)
+Hai trang hình nền xử lý lần lượt các thao tác có thể ảnh hưởng đến mốc gốc. Khi hình nền động đang chạy, người dùng tắt nó trước khi áp dụng hoặc khôi phục hình nền tĩnh. Giao dịch hình nền tĩnh đang chạy cần hoàn tất trước khi bật hình nền động.
+
+**Nghiệm thu.** Trên ít nhất một bản dựng của mỗi phiên bản mục tiêu: bật, tắt, bật lại, khởi động lại Explorer, đăng xuất rồi đăng nhập, kết thúc cưỡng chế tiến trình kết xuất, và xác minh từng quy tắc tạm dừng. Ghi CPU, GPU, RAM và mức tiêu thụ pin khi phát và khi tạm dừng. [Bộ ca WP-06 đến WP-12 và WP-14](./kiem-thu-qa-ba.md#hình-nền-tĩnh-và-động)
 
 ### Mô-đun B — Biểu tượng ứng dụng và thư mục
 
@@ -392,7 +394,11 @@ Trang **Start và Trung tâm thông báo** mở **Cá nhân hóa > Start** hoặ
 
 ### Mô-đun F — Widget desktop kiểu Rainmeter
 
-Widget cố định như đồng hồ khả thi dưới dạng cửa sổ riêng trên desktop. Hỗ trợ skin, bố cục, nhiều nguồn dữ liệu và script theo kiểu Rainmeter là phạm vi nghiên cứu lớn hơn. Windows App SDK có API công khai dành cho Widgets Board. [Tài liệu Rainmeter](https://docs.rainmeter.net/manual/skins/) · [Windows Widget providers](https://learn.microsoft.com/en-us/windows/apps/develop/widgets/widget-providers)
+Đồng hồ cố định hiển thị ở góc trên bên phải vùng làm việc của màn hình chính, với ngày và giờ địa phương theo định dạng Windows. Bật hoặc tắt đồng hồ từ trang **Widget desktop** hay menu khay. Lựa chọn áp dụng trong phiên ứng dụng, nên widget mặc định tắt khi mở lại. Cửa sổ độc lập tiếp tục chạy khi ứng dụng thu về khay, nằm dưới các cửa sổ làm việc và cho phép chuột thao tác với nội dung bên dưới. Ứng dụng dùng API công khai và giới hạn tùy chọn ở nhóm bản dựng mục tiêu 26200 và 26300. [Cửa sổ phân lớp Win32](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features) · [Định dạng giờ Win32](https://learn.microsoft.com/en-us/windows/win32/api/datetimeapi/nf-datetimeapi-gettimeformatex)
+
+Widget dùng một cửa sổ và một bộ hẹn giờ trên luồng Win32 hiện có. Đồng hồ vẽ lại ở đầu mỗi phút hoặc khi Windows báo thay đổi liên quan. Tắt widget hủy cả bộ hẹn giờ lẫn cửa sổ. Mô-đun dùng thêm tính năng Globalization của binding `windows-sys` hiện có. Mức tăng RAM, CPU và dung lượng chờ đo theo WD-05. [Bộ hẹn giờ Win32](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-timers) · [Các ca widget desktop](./kiem-thu-qa-ba.md#widget-desktop)
+
+Skin, bố cục tùy chỉnh, nhiều nguồn dữ liệu và script kiểu Rainmeter vẫn ở phạm vi nghiên cứu. Windows App SDK có API dành cho Widgets Board. [Tài liệu Rainmeter](https://docs.rainmeter.net/manual/skins/) · [Windows Widget providers](https://learn.microsoft.com/en-us/windows/apps/develop/widgets/widget-providers)
 
 ## Ý tưởng taskbar từ KDE Plasma
 

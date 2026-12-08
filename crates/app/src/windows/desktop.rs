@@ -1,14 +1,15 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
 mod advanced;
 mod appearance;
+mod clock;
 mod fast;
 mod frame;
 mod icons;
 mod live;
 mod paint;
 mod taskbar;
-mod wallpaper;
 mod theme;
+mod wallpaper;
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -101,8 +102,6 @@ const DETAILS: usize = 127;
 const ALT_TAB: usize = 128;
 const ALT_TAB_LABEL: &str = "Hiện Taskbar sau Alt+Tab";
 const WALLPAPER_NAV: usize = 129;
-const OPEN_START_SETTINGS: usize = 223;
-const OPEN_NOTIFICATION_SETTINGS: usize = 224;
 const TASKBAR_OPTION: usize = 130;
 const ICONS_NAV: usize = 137;
 const THEME_NAV: usize = 138;
@@ -117,8 +116,12 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
 const LIVE_NAV: usize = 164;
-const OPEN_EXPLORER: usize = 225;
 const LAST_RULE: usize = live::FIRST_RULE + Rule::ALL.len() - 1;
+const WIDGETS: usize = 220;
+const TOGGLE_CLOCK: usize = 221;
+const OPEN_START_SETTINGS: usize = 223;
+const OPEN_NOTIFICATION_SETTINGS: usize = 224;
+const OPEN_EXPLORER: usize = 225;
 
 const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (NAV, "Taskbar", Page::Taskbar),
@@ -133,6 +136,7 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (ICONS_NAV, "Biểu tượng", Page::Icons),
     (THEME_NAV, "Chủ đề Windows", Page::Theme),
     (LIVE_NAV, "Hình nền động", Page::LiveWallpaper),
+    (WIDGETS, "Widget desktop", Page::Widgets),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
@@ -147,6 +151,7 @@ enum Page {
     Icons,
     Theme,
     LiveWallpaper,
+    Widgets,
     Restore,
     Background,
     Appearance,
@@ -181,6 +186,8 @@ struct Desktop {
     dark: bool,
     sidebar_palette: SidebarPalette,
     appearance_error: Option<String>,
+    clock: Option<clock::Clock>,
+    clock_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
     wallpaper: wallpaper::Panel,
@@ -255,6 +262,10 @@ impl Desktop {
             || self.icons.busy()
             || self.theme.busy()
             || self.live.active()
+    }
+
+    fn clock_available(&self) -> bool {
+        self.build.is_some_and(WindowsBuild::is_lab_target)
     }
 
     fn minimize_attention(&mut self, window: HWND) {
@@ -643,6 +654,19 @@ impl Desktop {
                     Rect(953 + right, footer, 191, 34),
                     Style::Secondary,
                     self.can_restore_temporary_auto_hide(),
+                );
+            }
+            Page::Widgets => {
+                add(
+                    TOGGLE_CLOCK,
+                    if self.clock.is_some() {
+                        "Tắt đồng hồ"
+                    } else {
+                        "Bật đồng hồ"
+                    },
+                    Rect(left + 16, 211, 132, 36),
+                    Style::Secondary,
+                    self.clock_available(),
                 );
             }
             Page::Restore => {
@@ -1328,6 +1352,23 @@ impl Desktop {
                 self.layout(window);
             }
             RESTORE => self.navigate(window, Page::Restore),
+            TOGGLE_CLOCK if self.clock_available() => {
+                self.clock_error = None;
+                if self.clock.is_some() {
+                    self.clock = None;
+                } else {
+                    match clock::Clock::show() {
+                        Ok(clock) => self.clock = Some(clock),
+                        Err(error) => {
+                            self.clock_error =
+                                Some(format!("Không thể mở đồng hồ desktop. {error}"));
+                            self.navigate(window, Page::Widgets);
+                            self.show(window);
+                        }
+                    }
+                }
+                self.layout(window);
+            }
             BACK => self.navigate(window, Page::Taskbar),
             SIDEBAR => {
                 self.collapsed = !self.collapsed;
@@ -1501,6 +1542,14 @@ impl Desktop {
             }
             AppendMenuW(menu, MF_STRING, OPEN, w!("Mở CustomizeWindows"));
             AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Tắt preset Explorer"));
+            let mut clock_flags = MF_STRING;
+            if !self.clock_available() {
+                clock_flags |= MF_GRAYED;
+            }
+            if self.clock.is_some() {
+                clock_flags |= MF_CHECKED;
+            }
+            AppendMenuW(menu, clock_flags, TOGGLE_CLOCK, w!("Đồng hồ desktop"));
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, EXIT, w!("Thoát"));
             let mut point = POINT::default();
@@ -1809,8 +1858,12 @@ unsafe extern "system" fn window_proc(
             }
             WM_TIMER if wparam == LIVE_TIMER => {
                 desktop.live.timeout(window);
-                if desktop.page == Page::LiveWallpaper {
+                if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper) {
                     desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: The owning window will decide whether it can exit after this callback.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
                 Some(0)
             }
@@ -1998,6 +2051,7 @@ unsafe extern "system" fn window_proc(
                 desktop.switch_event = None;
                 desktop.live.teardown();
                 desktop.advanced.stop();
+                desktop.clock = None;
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -2147,6 +2201,8 @@ pub(super) fn run() -> io::Result<()> {
                 dark,
                 sidebar_palette: SidebarPalette::read(dark),
                 appearance_error: None,
+                clock: None,
+                clock_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
                 wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),

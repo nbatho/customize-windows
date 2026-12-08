@@ -8,6 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::w;
 
+use super::clock;
 use super::frame::Viewport;
 use super::taskbar::{label, value_label};
 use super::{Button, CAPTION_HEIGHT, Desktop, Page, SLIDER_WIDTH, SLIDER_Y, WIDTH};
@@ -1178,6 +1179,26 @@ impl Canvas {
         self.label(Rect(x, footer - 48, width, 30), message, 14, 400, MUTED);
     }
 
+    fn widgets(&self, desktop: &Desktop, x: i32, width: i32) {
+        self.card(Rect(x, 126, width, 138), WHITE, LINE, 6);
+        self.label(Rect(x + 16, 138, width - 32, 28), "Đồng hồ", 19, 600, INK);
+        self.label(
+            Rect(x + 16, 172, width - 32, 26),
+            "Hiện ngày giờ ở góc trên bên phải màn hình chính, theo định dạng Windows.",
+            14,
+            400,
+            MUTED,
+        );
+        let (message, ink) = if let Some(error) = desktop.clock_error.as_deref() {
+            (error, AMBER)
+        } else if !desktop.clock_available() {
+            ("Tùy chọn dành cho bản dựng Windows 11 25H2 và 26H2 mục tiêu.", AMBER)
+        } else {
+            ("Có thể bật hoặc tắt đồng hồ từ menu khay trong phiên hiện tại.", MUTED)
+        };
+        self.label(Rect(x, 279, width, 26), message, 14, 400, ink);
+    }
+
     fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
         let mut rows: Vec<_> = Setting::ALL
             .into_iter()
@@ -1477,6 +1498,31 @@ pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
     );
 }
 
+pub(super) fn draw_clock(dc: HDC, area: RECT, time: &str, date: &str) {
+    let scale = (f64::from(area.right) / f64::from(clock::WIDTH))
+        .min(f64::from(area.bottom) / f64::from(clock::HEIGHT));
+    if scale <= 0.0 {
+        return;
+    }
+    let canvas = Canvas::new(dc, scale, false);
+    // SAFETY: These brushes are shared system resources. The HDC and client
+    // rectangle belong to the caller's active widget paint cycle.
+    let (ink, accent) = unsafe {
+        FillRect(dc, &area, GetSysColorBrush(COLOR_WINDOW));
+        (GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_HIGHLIGHT))
+    };
+    canvas.fill_color(Rect(0, 0, 4, clock::HEIGHT), accent);
+    for (text, y, height, size, weight) in [(time, 10, 54, 36, 600), (date, 66, 29, 16, 400)] {
+        canvas.text_color(
+            Rect(16, y, clock::WIDTH - 32, height),
+            text,
+            (size, weight, w!("Segoe UI")),
+            ink,
+            DT_LEFT,
+        );
+    }
+}
+
 pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport) {
     let canvas = Canvas::new(dc, viewport.scale, desktop.dark);
     let right = viewport.width - WIDTH;
@@ -1529,6 +1575,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Icons => "Biểu tượng shortcut và thư mục",
         Page::Theme => "Chủ đề Windows",
         Page::LiveWallpaper => "Hình nền động",
+        Page::Widgets => "Widget desktop",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
         Page::Appearance => "Cài đặt",
@@ -1552,6 +1599,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         }
         Page::StartNotifications => canvas.start_notifications(x, width),
         Page::Explorer => canvas.explorer(desktop, x, width),
+        Page::Widgets => canvas.widgets(desktop, x, width),
         Page::Wallpaper => canvas.wallpaper(desktop, x, width, footer),
         Page::Icons => canvas.icons(desktop, x, width, footer),
         Page::Theme => canvas.theme(desktop, x, width, footer),

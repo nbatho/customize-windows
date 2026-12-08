@@ -47,9 +47,10 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Giai đoạn 3 · Biểu tượng shortcut và thư mục | BA-15, IC-01 đến IC-03, IC-05 đến IC-13, RV-01 đến RV-02 |
 | Giai đoạn 4 · Chủ đề Windows cơ bản | BA-16, TH-01, TH-02, TH-06 đến TH-08, RV-05 |
 | Phần mở rộng biểu tượng hệ thống và chủ đề | IC-04, TH-03 đến TH-05, TH-09. Chạy ca xung đột, tương phản cao và chủ đề người dùng tương ứng với phần được phát hành. |
-| Hình nền động theo bản dựng | BA-14, WP-06 đến WP-12, PF-07, PF-08, RV-15, RV-16 |
+| Hình nền động theo bản dựng | BA-14, WP-06 đến WP-12, WP-14, PF-07, PF-08, RV-15, RV-16 |
 | Hiệu ứng nền taskbar theo bản dựng | TA-01 đến TA-04 |
 | Hành vi tự ẩn Taskbar nâng cao | TA-05 đến TA-08 |
+| Đồng hồ trên desktop | WD-01 đến WD-06 |
 | Windows mục tiêu và tài khoản người dùng | SM-01 đến SM-06, ma trận môi trường |
 | Bộ cài tải trực tiếp và Smart App Control | Kiểm tra sau khi có bộ cài đã ký |
 
@@ -231,6 +232,7 @@ Chạy WP-01 đến WP-05 và WP-13 cho hình nền tĩnh. Chạy WP-06 đến W
 | WP-11 | Buộc đóng ứng dụng khi hình nền động đang bật rồi mở lại. | Mốc cho biết mô-đun đang bật. Ứng dụng không tự nạp lại và cho tắt sạch trước khi dùng tiếp, theo RV-16. |
 | WP-12 | Mở mô-đun trên một bản dựng chưa được xác nhận cho hình nền động. | Chỉ hình nền tĩnh khả dụng. Giao diện nêu lý do. Các mô-đun khác không bị ảnh hưởng. |
 | WP-13 | Giả lập `IDesktopWallpaper` không khả dụng. Với một màn hình và ảnh BMP gốc còn tồn tại, thử đặt BMP dùng chung rồi Khôi phục. Lặp lại với hai màn hình, một ảnh chỉ còn trong bộ nhớ đệm, hoặc với trình chiếu. | Đường dự phòng chỉ đặt ảnh dùng chung khi lưu được mốc khôi phục có thể dùng. Đọc lại ảnh qua SPI và xác nhận ảnh thực tế sau khi áp dụng và sau khi khôi phục. Khi thiếu mốc đầy đủ, ứng dụng giải thích và giữ trạng thái hiện tại. |
+| WP-14 | Trên bản dựng thử được hình nền động, thử áp dụng hoặc khôi phục hình nền tĩnh khi renderer đang chạy. Sau khi tắt renderer, bắt đầu áp dụng ảnh tĩnh và chuyển ngay sang trang hình nền động. | Trang hình nền tĩnh giải thích lý do khóa thao tác cho đến khi renderer dừng. Trang hình nền động chỉ cho bật khi thao tác hình nền tĩnh hoàn tất. Mốc và nền gốc vẫn khôi phục được. |
 
 Ngày 08/12/2026, renderer x64 đã đọc được một MP4 qua Media Foundation, một GIF hai khung và một chuỗi BMP từ ổ cục bộ. Trên Windows 11 26H2 x64 **26300.9974**, đã xác nhận Explorer tạo WorkerW, cửa sổ renderer gắn dưới lớp biểu tượng và việc đóng Job Object gỡ cửa sổ con. Phép lấy mẫu chưa xác nhận màu kết xuất xuất hiện trên desktop. WP-06 đến WP-12, PF-07, PF-08, RV-15 và RV-16 vẫn chờ nghiệm thu.
 
@@ -349,6 +351,19 @@ Ngày 07/12/2026, kiểm tra thanh bên trên Windows 11 26H2 x64, bản dựng 
 | UI-11 | Khi preset Explorer bật, mở rồi đóng lặp lại cửa sổ chính và menu khay. | Cửa sổ và menu vẫn dùng được, chỉ có một biểu tượng khay và trạng thái preset nhất quán. |
 | UI-12 | Thử khi máy khóa rồi mở khóa, hoặc ngủ rồi thức dậy. | Khay và cửa sổ mở lại được. Trạng thái được đọc lại mà không nhân đôi biểu tượng. |
 | UI-13 | Xem thông báo trên bản chưa hỗ trợ Explorer, rồi dùng áp dụng và khôi phục Taskbar. | Người dùng hiểu phần nào đang khả dụng và hoàn tất Taskbar bình thường. |
+
+## Widget desktop
+
+Chạy WD-01 đến WD-06 trên Windows 11 25H2 và 26H2 x64. Ghi phiên bản, số bản dựng, DPI, định dạng vùng và cấu hình màn hình. Các ca dưới đây chờ kiểm thử.
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| WD-01 | Bật đồng hồ từ trang **Widget desktop**, thu ứng dụng về khay, tắt và bật lại qua menu khay, rồi thoát và mở lại. | Mỗi lần bật có đúng một đồng hồ. Thu về khay giữ widget hoạt động. Tắt hoặc thoát dọn cửa sổ và bộ hẹn giờ. Phiên mới mặc định tắt. |
+| WD-02 | Quan sát qua một lần đổi phút và qua nửa đêm. Đổi định dạng 12/24 giờ, vùng và múi giờ, rồi đưa Windows vào chế độ ngủ và đánh thức. | Ngày giờ khớp giờ địa phương và định dạng Windows, cập nhật ở đầu phút hoặc sau khi hệ thống báo thay đổi. |
+| WD-03 | Đặt một shortcut dưới widget, sau đó thử bấm, kéo chọn và mở menu ngữ cảnh tại vị trí đó. Mở thêm cửa sổ thường và thử Windows+D. | Cửa sổ ứng dụng khác có thể che widget. Chuột đến được biểu tượng và desktop. Widget không lấy tiêu điểm hay xuất hiện trong Alt+Tab hoặc Taskbar. Ghi lại trạng thái hiển thị của widget khi chuyển qua Windows+D. |
+| WD-04 | Đổi màn hình chính, thử DPI 100%, 150%, 200%, đổi vùng làm việc và bật chủ đề tương phản cao. | Đồng hồ nằm gọn ở góc trên bên phải vùng làm việc của màn hình chính. Ngày giờ vẫn đọc được và màu bám cài đặt tương phản Windows. |
+| WD-05 | Đo RAM và CPU trong 10 phút khi tắt rồi bật widget với ứng dụng ở khay. Sau đó tắt lại, đối chiếu chu kỳ thức dậy và kích thước bản release với bản nền. | Khi bật, chỉ làm mới theo phút và sự kiện. Khi tắt lại, không còn lượt thức dậy do widget. Ghi chênh lệch RAM, CPU và dung lượng theo PF-01, PF-02 và PF-06. |
+| WD-06 | Mở trên bản dựng ngoài phạm vi. Trên bản dựng mục tiêu, giả lập lỗi tạo cửa sổ hoặc bộ hẹn giờ rồi thử bật lại. | Bản ngoài phạm vi khóa nút và nêu điều kiện. Khi khởi tạo lỗi, không để lại cửa sổ hay trạng thái bật và lần thử lại vẫn khả dụng. |
 
 ## RAM, CPU và dung lượng trước đóng gói
 
