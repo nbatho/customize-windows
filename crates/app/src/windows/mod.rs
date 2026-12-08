@@ -1,3 +1,4 @@
+mod advanced_events;
 mod desktop;
 mod icons;
 mod journal;

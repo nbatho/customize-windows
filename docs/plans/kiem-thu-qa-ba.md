@@ -48,6 +48,7 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Phần mở rộng biểu tượng hệ thống và chủ đề | IC-04, TH-03 đến TH-05, TH-09. Chạy ca xung đột, tương phản cao và chủ đề người dùng tương ứng với phần được phát hành. |
 | Hình nền động theo bản dựng | BA-14, WP-06 đến WP-12, PF-07, PF-08, RV-15, RV-16 |
 | Hiệu ứng nền taskbar theo bản dựng | TA-01 đến TA-04 |
+| Hành vi tự ẩn Taskbar nâng cao | TA-05 đến TA-08 |
 | Windows mục tiêu và tài khoản người dùng | SM-01 đến SM-06, ma trận môi trường |
 | Bộ cài tải trực tiếp và Smart App Control | Kiểm tra sau khi có bộ cài đã ký |
 
@@ -272,6 +273,12 @@ Chạy trên Explorer thật và ghi bằng chứng theo từng bản dựng. K�
 | TA-02 | Kiểm tra nhận diện cửa sổ phóng to khi chưa áp hiệu ứng. Sau đó bật nền thích ứng trên bản dựng đã đạt TA-01. Phóng to, thu nhỏ và đóng cửa sổ trên từng màn hình được hỗ trợ. | Log xác nhận trạng thái nhận diện ở từng bước. Nền hiển thị đúng khi desktop lộ ra và khi có cửa sổ phóng to. Taskbar không đổi trạng thái lặp lại khi cửa sổ đứng yên. |
 | TA-03 | Khởi động lại Explorer khi hiệu ứng đang bật. Thử thêm khi cơ chế mất khả năng áp dụng và trên một bản dựng chưa xác nhận. | Explorer và Taskbar tiếp tục hoạt động. Khi tích hợp không còn khả dụng, nền trở về diện mạo Windows và ứng dụng nêu lý do. Các điều khiển Taskbar cơ bản vẫn dùng được. |
 | TA-04 | Đo ứng dụng và Explorer khi tắt hiệu ứng, khi bật và đứng yên, khi chuyển trạng thái cửa sổ và sau khi tắt. | Có số đo RAM và CPU theo cùng kịch bản. Ghi chênh lệch của từng tiến trình và đối chiếu mốc tài nguyên trong kế hoạch. |
+| TA-05 | Bật phím tắt, thu ứng dụng về khay, nhấn và giữ **Ctrl+Alt+Shift+F9**. Nhấn lần hai, tắt đăng ký và thử khi một ứng dụng khác đang giữ cùng tổ hợp. | Mỗi lần nhấn chỉ đổi tự ẩn một lần. Tắt đăng ký thì tổ hợp không còn đổi Taskbar. Nếu đăng ký bị từ chối, giao diện báo rõ. Khôi phục trên trang Taskbar trả về giá trị trước lần dùng phím đầu tiên. |
+| TA-06 | Bật quy tắc phóng to. Phóng to, Snap, thu nhỏ rồi chuyển giữa cửa sổ thường và cửa sổ phóng to trên cả hai màn hình. Thử khi tự ẩn vốn bật và vốn tắt. | Quy tắc chỉ tác động theo cửa sổ đang dùng. Khi rời điều kiện hoặc tắt quy tắc, cấu hình tự ẩn trước quy tắc trở lại. Taskbar phụ vẫn theo chế độ tự ẩn chung của Windows. |
+| TA-07 | Bật riêng quy tắc toàn màn hình rồi vào và thoát toàn màn hình trên màn hình chính và phụ. Lặp khi **Hiện nhanh** đang bật trên bản dựng hỗ trợ. | Quy tắc yêu cầu tự ẩn khi cửa sổ đang dùng ở toàn màn hình và trả lại sau khi thoát. Hiện nhanh chọn đúng màn hình có con trỏ và bỏ qua cửa sổ toàn màn hình theo cơ chế hiện có. |
+| TA-08 | Buộc đóng ứng dụng khi tự ẩn tạm thời đang bật, mở lại rồi bấm **Khôi phục tự ẩn tạm thời**. Thử lại với mốc không ghi được và với lần thay đổi tự ẩn từ Windows khi quy tắc đang chạy. | Phiên mới hiển thị mốc và không tự bật lại quy tắc. Không ghi được mốc thì tự ẩn giữ nguyên. Khôi phục chỉ trả giá trị tự ẩn đã lưu và giữ các lựa chọn Taskbar khác. Thay đổi bên ngoài có thể nhận diện thì dừng quy tắc thay vì ghi lặp. |
+
+TA-05 đến TA-08 chờ kiểm thử trên Windows 11 25H2 và 26H2 x64. TA-01 đến TA-04 vẫn dành cho hiệu ứng nền riêng và nền thích ứng khi có bản dựng đã xác nhận.
 
 ## Khôi phục và lỗi giữa chừng
 

@@ -1,4 +1,5 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
+mod advanced;
 mod appearance;
 mod fast;
 mod frame;
@@ -33,7 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 use super::live_wallpaper::{Controller as LiveController, LIVE_TIMER};
-use super::reveal;
+use super::{advanced_events, reveal};
 use super::reveal::Attempt;
 use super::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 use super::taskbar_settings::Settings;
@@ -55,6 +56,7 @@ const ICONS_FINISHED: u32 = WM_APP + 9;
 const THEME_FINISHED: u32 = WM_APP + 10;
 pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
 pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
+pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -113,6 +115,7 @@ const LAST_RULE: usize = live::FIRST_RULE + Rule::ALL.len() - 1;
 
 const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (NAV, "Taskbar", Page::Taskbar),
+    (advanced::OPEN_ADVANCED, "Taskbar nâng cao", Page::AdvancedTaskbar),
     (NAV + 1, "File Explorer", Page::Explorer),
     (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
     (ICONS_NAV, "Biểu tượng", Page::Icons),
@@ -125,6 +128,7 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Taskbar,
+    AdvancedTaskbar,
     Explorer,
     Wallpaper,
     Icons,
@@ -170,6 +174,7 @@ struct Desktop {
     icons: icons::Panel,
     theme: theme::Panel,
     live: LiveController,
+    advanced: advanced::Advanced,
     fast: FastReveal,
     switch_event: Option<SwitchEvent>,
     exit_after_operation: bool,
@@ -187,6 +192,8 @@ thread_local! {
     static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_SETTINGS: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -544,6 +551,34 @@ impl Desktop {
                     Rect(1032 + right, footer, 112, 34),
                     Style::Primary,
                     false,
+                );
+            }
+            Page::AdvancedTaskbar => {
+                let editable = self.advanced.can_change_rules(&self.taskbar);
+                add(
+                    advanced::HOTKEY,
+                    "Phím tắt bật/tắt tự ẩn",
+                    Rect(left, 142, 214, 38),
+                    Style::Choice(self.advanced.hotkey()),
+                    self.advanced.supported,
+                );
+                for (id, rule, label, x) in [
+                    (advanced::MAXIMIZED, advanced::Rule::Maximized, "Ẩn khi cửa sổ phóng to", left),
+                    (advanced::FULLSCREEN, advanced::Rule::Fullscreen, "Giữ tự ẩn khi toàn màn hình", left + 238),
+                ] {
+                    add(id, label, Rect(x, 240, 225, 38),
+                        Style::Choice(self.advanced.rule(rule)), editable);
+                }
+                add(
+                    advanced::OPEN_BASIC, "Về Taskbar", Rect(left, footer, 105, 34),
+                    Style::Secondary, true,
+                );
+                add(
+                    advanced::TEMPORARY_RESTORE,
+                    "Khôi phục tự ẩn tạm thời",
+                    Rect(953 + right, footer, 191, 34),
+                    Style::Secondary,
+                    self.can_restore_temporary_auto_hide(),
                 );
             }
             Page::Restore => {
@@ -936,7 +971,8 @@ impl Desktop {
                 );
             }
         }
-        if matches!(self.page, Page::Taskbar | Page::Restore) && !self.taskbar.details.is_empty() {
+        if matches!(self.page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar)
+            && !self.taskbar.details.is_empty() {
             add(
                 DETAILS,
                 "Chi tiết",
@@ -1036,7 +1072,7 @@ impl Desktop {
         if page == Page::LiveWallpaper {
             self.live.inspect();
         }
-        if matches!(page, Page::Taskbar | Page::Restore) {
+        if matches!(page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar) {
             self.taskbar.refresh();
             if !self.taskbar.busy() {
                 self.sync_taskbar_behaviors();
@@ -1122,9 +1158,26 @@ impl Desktop {
         });
     }
 
+    fn reconcile_advanced(&mut self, window: HWND) {
+        if let Some(action) = self.advanced.next_action(window, &self.taskbar) {
+            self.start_settings(window, action);
+            if !self.taskbar.busy() {
+                self.advanced.finish(action, &self.taskbar);
+            }
+        }
+    }
+
+    fn can_restore_temporary_auto_hide(&self) -> bool {
+        self.advanced.supported
+            && !self.advanced.watching()
+            && !self.taskbar.busy()
+            && self.taskbar.adaptive_saved()
+            && self.taskbar.auto_hide_available()
+    }
+
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE | WALLPAPER_NAV | ICONS_NAV | THEME_NAV | LIVE_NAV => {
+            NAV..=102 | APPEARANCE | WALLPAPER_NAV | ICONS_NAV | THEME_NAV | LIVE_NAV | advanced::OPEN_ADVANCED => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
                 }
@@ -1183,6 +1236,29 @@ impl Desktop {
                             self.live.rules.toggle(rule);
                             self.live.recheck(window);
                         }
+                    }
+                    _ => {}
+                }
+                self.layout(window);
+            }
+            advanced::OPEN_BASIC => self.navigate(window, Page::Taskbar),
+            advanced::HOTKEY | advanced::MAXIMIZED | advanced::FULLSCREEN | advanced::TEMPORARY_RESTORE
+                if self.page == Page::AdvancedTaskbar =>
+            {
+                match id {
+                    advanced::HOTKEY => self.advanced.toggle_hotkey(window),
+                    advanced::MAXIMIZED | advanced::FULLSCREEN => {
+                        let rule = if id == advanced::MAXIMIZED {
+                            advanced::Rule::Maximized
+                        } else {
+                            advanced::Rule::Fullscreen
+                        };
+                        self.advanced.toggle_rule(window, &self.taskbar, rule);
+                        self.reconcile_advanced(window);
+                    }
+                    _ if self.can_restore_temporary_auto_hide() => {
+                        self.advanced.message.clear();
+                        self.start_settings(window, Action::AdaptiveAutoHide(false));
                     }
                     _ => {}
                 }
@@ -1266,7 +1342,7 @@ impl Desktop {
                 }
                 self.layout(window);
             }
-            DETAILS if matches!(self.page, Page::Taskbar | Page::Restore) => {
+            DETAILS if matches!(self.page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar) => {
                 let details = wide(&self.taskbar.details.join("\n"));
                 // SAFETY: The owned UTF-16 buffer and static caption remain live
                 // until the modal dialog returns on this GUI thread.
@@ -1413,6 +1489,8 @@ unsafe extern "system" fn window_proc(
             };
             slot.as_mut().is_some_and(|desktop| {
                 desktop.live.stop(window, "Đã tắt hình nền động khi thoát.");
+                desktop.advanced.stop();
+                desktop.reconcile_advanced(window);
                 if desktop.busy() {
                     desktop.exit_after_operation = true;
                     true
@@ -1450,6 +1528,14 @@ unsafe extern "system" fn window_proc(
             }
             if msg == LIVE_RECHECK {
                 LIVE_RECHECK_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == ADVANCED_RECHECK || msg == SETTINGS_FINISHED {
+                if msg == ADVANCED_RECHECK {
+                    DEFERRED_ADVANCED.set(true);
+                } else {
+                    DEFERRED_SETTINGS.set(true);
+                }
                 return Some(0);
             }
             if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
@@ -1573,20 +1659,28 @@ unsafe extern "system" fn window_proc(
                 if desktop.page == Page::Theme && visible && desktop.theme.refresh(window) {
                     desktop.layout(window);
                 }
-                if !desktop.taskbar.busy() && (desktop.fast.running() || desktop.switch_event.is_some() || visible) {
+                if !desktop.taskbar.busy()
+                    && (desktop.fast.running()
+                        || desktop.switch_event.is_some()
+                        || desktop.advanced.watching()
+                        || visible)
+                {
                     desktop.taskbar.refresh();
                     desktop.sync_taskbar_behaviors();
+                    desktop.reconcile_advanced(window);
                     desktop.layout(window);
                 }
                 Some(0)
             }
             SETTINGS_FINISHED => {
                 if let Some(action) = desktop.taskbar.finish() {
+                    desktop.advanced.finish(action, &desktop.taskbar);
                     if matches!(action, Action::Apply) {
                         desktop.apply_fast(window);
                     } else {
                         desktop.sync_taskbar_behaviors();
                     }
+                    desktop.reconcile_advanced(window);
                     desktop.layout(window);
                 }
                 if desktop.exit_after_operation && !desktop.busy() {
@@ -1662,7 +1756,33 @@ unsafe extern "system" fn window_proc(
             }
             WM_ENDSESSION if wparam != 0 => {
                 desktop.live.stop(window, "Windows đang kết thúc phiên.");
+                desktop.advanced.stop();
+                desktop.reconcile_advanced(window);
                 None
+            }
+            WM_HOTKEY if wparam == advanced_events::HOTKEY_ID && !desktop.exit_after_operation => {
+                if let Some(action) = desktop.advanced.hotkey_action(window, &desktop.taskbar) {
+                    desktop.start_settings(window, action);
+                }
+                if desktop.page == Page::AdvancedTaskbar || desktop.page == Page::Taskbar {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            ADVANCED_RECHECK => {
+                if desktop.advanced.watching() && !advanced_events::debounce(window) {
+                    desktop.reconcile_advanced(window);
+                }
+                Some(0)
+            }
+            WM_TIMER if wparam == advanced_events::RECHECK_TIMER => {
+                // SAFETY: Stop only the timer reserved for foreground changes.
+                unsafe { KillTimer(window, advanced_events::RECHECK_TIMER) };
+                desktop.reconcile_advanced(window);
+                if desktop.page == Page::AdvancedTaskbar || desktop.page == Page::Taskbar {
+                    desktop.layout(window);
+                }
+                Some(0)
             }
             WM_INPUT => {
                 match desktop.fast.mouse() {
@@ -1724,6 +1844,7 @@ unsafe extern "system" fn window_proc(
                 if desktop.page == Page::LiveWallpaper {
                     desktop.layout(window);
                 }
+                desktop.reconcile_advanced(window);
                 None
             }
             WM_PAINT => {
@@ -1802,9 +1923,9 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.busy() {
+                } else if desktop.busy() || desktop.advanced.watching() {
                     desktop.exit_after_operation = true;
-                    // SAFETY: Stop the live renderer on the normal exit path.
+                    // SAFETY: Request normal shutdown and recovery outside the state borrow.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                     Some(0)
                 } else {
@@ -1816,6 +1937,7 @@ unsafe extern "system" fn window_proc(
                 desktop.stop_fast();
                 desktop.switch_event = None;
                 desktop.live.teardown();
+                desktop.advanced.stop();
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -1828,6 +1950,7 @@ unsafe extern "system" fn window_proc(
                 desktop.taskbar.refresh();
                 if !desktop.taskbar.busy() {
                     desktop.sync_taskbar_behaviors();
+                    desktop.reconcile_advanced(window);
                 }
                 // SAFETY: The notification belongs to the current desktop.
                 if !desktop.tray && unsafe { IsWindowVisible(window) } == 0 {
@@ -1860,6 +1983,17 @@ unsafe extern "system" fn window_proc(
             }
             if LIVE_RECHECK_DEFERRED.replace(false) {
                 PostMessageW(window, LIVE_RECHECK, 0, 0);
+            }
+        }
+    }
+    if owns_state {
+        // SAFETY: Modal callbacks have returned and the outer state borrow ended.
+        unsafe {
+            if DEFERRED_ADVANCED.replace(false) {
+                PostMessageW(window, ADVANCED_RECHECK, 0, 0);
+            }
+            if DEFERRED_SETTINGS.replace(false) {
+                PostMessageW(window, SETTINGS_FINISHED, 0, 0);
             }
         }
     }
@@ -1959,6 +2093,7 @@ pub(super) fn run() -> io::Result<()> {
                 icons: icons::Panel::new(super::icons::supported(build)),
                 theme: theme::Panel::new(super::theme::supported(build)),
                 live: LiveController::new(build),
+                advanced: advanced::Advanced::new(build),
                 fast: FastReveal::new(build),
                 switch_event: None,
                 exit_after_operation: false,

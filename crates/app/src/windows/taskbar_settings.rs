@@ -8,7 +8,7 @@ use std::ptr::null_mut;
 
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{
-    Record, Records, SETTING_COUNT, Setting, Transaction, Value,
+    self as transaction, Error, Record, Records, SETTING_COUNT, Setting, Transaction, Value,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND,
@@ -33,6 +33,7 @@ const EXPLORER_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Windows\\
 const SEARCH_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search");
 // Keep the journal path stable so a single atomic replacement upgrades CWT1.
 const FILE: &str = "taskbar-restore-v1.bin";
+const TEMPORARY_FILE: &str = "taskbar-adaptive-v1.bin";
 
 fn registry_location(setting: Setting) -> Option<(*const u16, *const u16)> {
     Some(match setting {
@@ -390,6 +391,24 @@ pub(super) fn saved_records() -> io::Result<Records> {
     read_records(&directory()?.join(FILE))
 }
 
+fn temporary_path() -> io::Result<PathBuf> {
+    // Like the regular Taskbar journal, keep the marker in the user profile
+    // so a new desktop session can discover an interrupted operation.
+    Ok(directory()?.join(TEMPORARY_FILE))
+}
+
+fn temporary_records(path: &Path) -> io::Result<Records> {
+    let records = read_records(path)?;
+    if records.iter().skip(1).any(Option::is_some) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Mốc tự ẩn tạm thời không hợp lệ."));
+    }
+    Ok(records)
+}
+
+pub(super) fn temporary_auto_hide_saved() -> io::Result<bool> {
+    Ok(temporary_records(&temporary_path()?)?[Setting::AutoHide as usize].is_some())
+}
+
 pub(super) struct LockedSettings {
     settings: Settings,
     path: PathBuf,
@@ -419,10 +438,24 @@ impl LockedSettings {
             records,
         ))
     }
+
+    pub(super) fn adaptive_auto_hide(&self, hidden: bool) -> Result<(), Error> {
+        let path = temporary_path()?;
+        let mut records = temporary_records(&path)?;
+        let scope = TemporaryAutoHide { locked: self, path };
+        if !hidden {
+            return transaction::restore(&scope, &mut records, Setting::AutoHide);
+        }
+        let current = scope.read(Setting::AutoHide)?;
+        transaction::apply(&scope, &mut records, Setting::AutoHide, current, Value::On)
+    }
 }
 
 impl Transaction for LockedSettings {
     fn read(&self, setting: Setting) -> io::Result<Value> {
+        if setting == Setting::AutoHide && temporary_auto_hide_saved()? {
+            return Err(io::Error::other("Hãy khôi phục tự ẩn tạm thời trên trang Taskbar nâng cao trước."));
+        }
         self.settings.read(setting)
     }
 
@@ -433,6 +466,27 @@ impl Transaction for LockedSettings {
     fn save(&self, records: &Records) -> io::Result<()> {
         let bytes = encode_records(records);
         super::journal::write_verified(&self.path, &bytes)
+    }
+}
+
+struct TemporaryAutoHide<'a> {
+    locked: &'a LockedSettings,
+    path: PathBuf,
+}
+
+impl Transaction for TemporaryAutoHide<'_> {
+    fn read(&self, setting: Setting) -> io::Result<Value> {
+        debug_assert_eq!(setting, Setting::AutoHide);
+        self.locked.settings.read(Setting::AutoHide)
+    }
+
+    fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+        debug_assert_eq!(setting, Setting::AutoHide);
+        self.locked.settings.write(Setting::AutoHide, value)
+    }
+
+    fn save(&self, records: &Records) -> io::Result<()> {
+        super::journal::write_verified(&self.path, &encode_records(records))
     }
 }
 
