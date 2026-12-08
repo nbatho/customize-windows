@@ -90,6 +90,30 @@ Chạy unit test Rust cho cách chọn preset, điều kiện bật theo bản d
 | SM-05 | Thử hai tài khoản Windows có tùy chọn Taskbar khác nhau. | Mỗi tài khoản đọc và khôi phục cấu hình của chính mình. |
 | SM-06 | Thử giao diện trên một máy dùng ngôn ngữ khác máy phát triển. | Chuỗi và nút hiển thị đúng. Các phép kiểm tra dựa vào trạng thái, không nhầm vì nhãn Windows đã dịch. |
 
+### Kết quả nhánh `qa/feature-integration` ngày 08/12/2026
+
+**SM-01 đạt trên máy chạy kiểm tra.** Ứng viên gồm commit nền `9296ac6` và các bản sửa định dạng Rust, lint renderer trong commit ghi kết quả này. Môi trường là Windows 11 Pro 26H2 x64, bản dựng **26300.9974**, Rust **1.100.1**. Các lệnh build và test dùng target MSVC với trình liên kết LLVM đi kèm Rust và thư viện Windows SDK 10.0.26100/MSVC đặt trong `target/qa-tools`.
+
+| Lệnh đã chạy sau khi sửa | Kết quả |
+|---|---|
+| `cargo fmt --all -- --check` | Đạt. |
+| `cargo clippy --offline --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` | Đạt. |
+| `cargo build --workspace --locked --target x86_64-pc-windows-msvc` | Đạt. Tạo EXE ứng dụng và EXE renderer ở chế độ debug. |
+| `cargo test --workspace --locked --target x86_64-pc-windows-msvc` | 42 đạt, 0 lỗi, 1 bỏ qua mặc định. Gồm 17 test ứng dụng và 25 test core đạt. |
+| `cargo build --release --workspace --locked --target x86_64-pc-windows-msvc` | Đạt. Tạo EXE ứng dụng và EXE renderer ở chế độ release. |
+
+**Test đọc hình nền thực tế bị chặn.** Lượt chạy riêng bằng `cargo test -p customize-windows --locked --target x86_64-pc-windows-msvc reads_the_real_desktop_without_changing_settings -- --ignored --nocapture` dừng vì Windows đang dùng Spotlight hoặc chế độ nền chưa nhận diện. Chạy lại trên desktop tương tác dùng chế độ **Ảnh (Picture)** để xác nhận đường đọc hình nền của WP-01.
+
+#### Ca thủ công còn chờ trên ứng viên
+
+| Phạm vi | Mã ca và điều kiện |
+|---|---|
+| Môi trường, UI và khay | **SM-02 đến SM-06, UI-01 đến UI-13, BA-10, BA-12**. Dùng tài khoản thường trên Windows 11 25H2 và 26H2 x64. Kiểm tra trực tiếp khay, Explorer khởi động lại, bàn phím, Narrator, DPI và tương phản cao. UI-11 cần ứng viên preset Explorer. |
+| Taskbar, preset và khôi phục | **BA-01 đến BA-07, BA-11, TB-01 đến TB-25, TS-01 đến TS-10, PS-01 đến PS-12, RV-01 đến RV-16, TA-05 đến TA-08**. Chạy phần còn cần đối chiếu trên Windows thật, gồm Settings, Hiện nhanh, Alt+Tab, phím tắt, nhiều màn hình và luồng áp dụng/khôi phục. Dùng máy ảo có snapshot cho lỗi giữa chừng và các ca lỗi có kiểm soát. Các thao tác cần bật preset Explorer chờ ứng viên preset. |
+| Start, thông báo và Explorer | **SN-01 đến SN-04, EX-13, EX-14, EX-16, BA-09**. Kiểm tra đường mở Settings và Explorer, trạng thái preset bị khóa cùng hồi quy Taskbar. **BA-08, EX-01 đến EX-12, EX-15** chờ ứng viên preset trên bản dựng đã xác nhận. **TA-01 đến TA-04** chờ ứng viên hiệu ứng nền Taskbar và bản dựng phù hợp. |
+| Hình nền, biểu tượng, chủ đề và widget | **BA-13 đến BA-16, WP-01 đến WP-14, IC-01 đến IC-13, TH-01 đến TH-09, WD-01 đến WD-06** theo phạm vi tính năng. Xác nhận thay đổi thị giác, khôi phục, đăng nhập lại và các cấu hình màn hình, pin hoặc Remote Desktop tương ứng. Với renderer, kiểm tra MP4, GIF và chuỗi ảnh hiển thị thực tế trên desktop. |
+| Tài nguyên và bộ cài | **PF-01 đến PF-08** theo phạm vi bản release. Ca xác minh chữ ký, Smart App Control, cài đặt và gỡ cài đặt chờ bộ cài đã ký. |
+
 ## Taskbar và hiệu ứng hệ thống
 
 Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã xác nhận trạng thái AppBar tự ẩn tắt → bật → tắt và giá trị Registry trong suốt bật → tắt → bật. Đã kiểm tra mốc gốc cho cả hai mục, thoát rồi mở lại ứng dụng trước khi khôi phục, và đọc lại hai giá trị gốc. Kết quả xác nhận phần trạng thái hệ thống của TB-01, TB-02, TB-09 và đường lưu/mở lại/khôi phục tương ứng của RV-01. Ca TB-04 và RV-06 đã có kiểm thử giả lập. Vẫn cần đối chiếu thủ công hành vi khi rê mép Taskbar, trạng thái trong Settings và thay đổi thị giác, cùng kết quả trên Windows 11 25H2.

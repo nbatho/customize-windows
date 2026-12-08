@@ -38,10 +38,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 use super::live_wallpaper::{Controller as LiveController, LIVE_TIMER};
-use super::{advanced_events, reveal};
 use super::reveal::Attempt;
 use super::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 use super::taskbar_settings::Settings;
+use super::{advanced_events, reveal};
 use fast::FastReveal;
 use frame::Viewport;
 use paint::{Canvas, Rect, SidebarPalette, Style};
@@ -125,7 +125,11 @@ const OPEN_EXPLORER: usize = 225;
 
 const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (NAV, "Taskbar", Page::Taskbar),
-    (advanced::OPEN_ADVANCED, "Taskbar nâng cao", Page::AdvancedTaskbar),
+    (
+        advanced::OPEN_ADVANCED,
+        "Taskbar nâng cao",
+        Page::AdvancedTaskbar,
+    ),
     (
         START_NOTIFICATIONS,
         "Start và thông báo",
@@ -638,15 +642,33 @@ impl Desktop {
                     self.advanced.supported,
                 );
                 for (id, rule, label, x) in [
-                    (advanced::MAXIMIZED, advanced::Rule::Maximized, "Ẩn khi cửa sổ phóng to", left),
-                    (advanced::FULLSCREEN, advanced::Rule::Fullscreen, "Giữ tự ẩn khi toàn màn hình", left + 238),
+                    (
+                        advanced::MAXIMIZED,
+                        advanced::Rule::Maximized,
+                        "Ẩn khi cửa sổ phóng to",
+                        left,
+                    ),
+                    (
+                        advanced::FULLSCREEN,
+                        advanced::Rule::Fullscreen,
+                        "Giữ tự ẩn khi toàn màn hình",
+                        left + 238,
+                    ),
                 ] {
-                    add(id, label, Rect(x, 240, 225, 38),
-                        Style::Choice(self.advanced.rule(rule)), editable);
+                    add(
+                        id,
+                        label,
+                        Rect(x, 240, 225, 38),
+                        Style::Choice(self.advanced.rule(rule)),
+                        editable,
+                    );
                 }
                 add(
-                    advanced::OPEN_BASIC, "Về Taskbar", Rect(left, footer, 105, 34),
-                    Style::Secondary, true,
+                    advanced::OPEN_BASIC,
+                    "Về Taskbar",
+                    Rect(left, footer, 105, 34),
+                    Style::Secondary,
+                    true,
                 );
                 add(
                     advanced::TEMPORARY_RESTORE,
@@ -1059,8 +1081,11 @@ impl Desktop {
                 );
             }
         }
-        if matches!(self.page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar)
-            && !self.taskbar.details.is_empty() {
+        if matches!(
+            self.page,
+            Page::Taskbar | Page::Restore | Page::AdvancedTaskbar
+        ) && !self.taskbar.details.is_empty()
+        {
             add(
                 DETAILS,
                 "Chi tiết",
@@ -1329,7 +1354,10 @@ impl Desktop {
                 self.layout(window);
             }
             advanced::OPEN_BASIC => self.navigate(window, Page::Taskbar),
-            advanced::HOTKEY | advanced::MAXIMIZED | advanced::FULLSCREEN | advanced::TEMPORARY_RESTORE
+            advanced::HOTKEY
+            | advanced::MAXIMIZED
+            | advanced::FULLSCREEN
+            | advanced::TEMPORARY_RESTORE
                 if self.page == Page::AdvancedTaskbar =>
             {
                 match id {
@@ -1446,7 +1474,12 @@ impl Desktop {
                 }
                 self.layout(window);
             }
-            DETAILS if matches!(self.page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar) => {
+            DETAILS
+                if matches!(
+                    self.page,
+                    Page::Taskbar | Page::Restore | Page::AdvancedTaskbar
+                ) =>
+            {
                 let details = wide(&self.taskbar.details.join("\n"));
                 // SAFETY: The owned UTF-16 buffer and static caption remain live
                 // until the modal dialog returns on this GUI thread.

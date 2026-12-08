@@ -400,7 +400,10 @@ fn temporary_path() -> io::Result<PathBuf> {
 fn temporary_records(path: &Path) -> io::Result<Records> {
     let records = read_records(path)?;
     if records.iter().skip(1).any(Option::is_some) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Mốc tự ẩn tạm thời không hợp lệ."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Mốc tự ẩn tạm thời không hợp lệ.",
+        ));
     }
     Ok(records)
 }
@@ -454,7 +457,9 @@ impl LockedSettings {
 impl Transaction for LockedSettings {
     fn read(&self, setting: Setting) -> io::Result<Value> {
         if setting == Setting::AutoHide && temporary_auto_hide_saved()? {
-            return Err(io::Error::other("Hãy khôi phục tự ẩn tạm thời trên trang Taskbar nâng cao trước."));
+            return Err(io::Error::other(
+                "Hãy khôi phục tự ẩn tạm thời trên trang Taskbar nâng cao trước.",
+            ));
         }
         self.settings.read(setting)
     }

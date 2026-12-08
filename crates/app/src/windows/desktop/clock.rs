@@ -91,7 +91,8 @@ impl Drop for Clock {
 fn work_area() -> io::Result<RECT> {
     let mut rect = RECT::default();
     // SAFETY: SPI_GETWORKAREA writes a RECT for the primary monitor in physical pixels.
-    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rect as *mut RECT).cast(), 0) } == 0 {
+    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rect as *mut RECT).cast(), 0) } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     if rect.right <= rect.left || rect.bottom <= rect.top {
@@ -197,7 +198,8 @@ unsafe extern "system" fn window_proc(
             unsafe { PostMessageW(window, REFLOW, 0, 0) };
             0
         }
-        WM_TIMECHANGE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_SYSCOLORCHANGE | REFLOW | WM_TIMER
+        WM_TIMECHANGE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_SYSCOLORCHANGE | REFLOW
+        | WM_TIMER
             if msg != WM_TIMER || wparam == CLOCK_TIMER =>
         {
             if matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE | REFLOW) {

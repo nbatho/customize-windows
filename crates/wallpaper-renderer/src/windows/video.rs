@@ -246,10 +246,8 @@ impl Video {
         }
         if unsafe { (media.table().get_u64)(media.raw(), &FRAME_RATE, &mut fps) } >= 0 {
             let numerator = fps >> 32;
-            if numerator != 0 {
-                self.default_delay = Duration::from_millis(
-                    ((fps as u32 as u64 * 1000) / numerator).clamp(16, 10000),
-                );
+            if let Some(delay_ms) = (fps as u32 as u64 * 1000).checked_div(numerator) {
+                self.default_delay = Duration::from_millis(delay_ms.clamp(16, 10000));
             }
         }
         self.size = (width as i32, height as i32);

@@ -132,7 +132,9 @@ impl Panel {
     }
 
     pub(super) fn available(&self, setting: Setting) -> bool {
-        !self.busy() && self.journal_readable && self.current[setting as usize].is_some()
+        !self.busy()
+            && self.journal_readable
+            && self.current[setting as usize].is_some()
             && (setting != Setting::AutoHide || self.adaptive == Ok(false))
     }
 
@@ -159,7 +161,11 @@ impl Panel {
             return reason.clone();
         }
         if setting == Setting::AutoHide && self.adaptive != Ok(false) {
-            return self.adaptive.as_ref().err().cloned()
+            return self
+                .adaptive
+                .as_ref()
+                .err()
+                .cloned()
                 .unwrap_or_else(|| "Đang có mốc tự ẩn tạm thời".into());
         }
         let value = self.value(setting);
@@ -254,12 +260,13 @@ impl Panel {
         }) {
             Ok(_) => {
                 self.operation = Some((action, receiver));
-                self.feedback = if matches!(action, Action::Restore | Action::AdaptiveAutoHide(false)) {
-                    "Đang khôi phục…"
-                } else {
-                    "Đang áp dụng…"
-                }
-                .into();
+                self.feedback =
+                    if matches!(action, Action::Restore | Action::AdaptiveAutoHide(false)) {
+                        "Đang khôi phục…"
+                    } else {
+                        "Đang áp dụng…"
+                    }
+                    .into();
                 self.details.clear();
             }
             Err(error) => {
@@ -306,18 +313,22 @@ fn operate(settings: Settings, drafts: [Option<Draft>; SETTING_COUNT], action: A
         }
     };
     if let Action::AdaptiveAutoHide(hidden) = action {
-        let result = if hidden && records[Setting::AutoHide as usize].is_some_and(|record| record.pending) {
-            Err(Error::Io(std::io::Error::other("Cần hoàn tất hoặc khôi phục lượt tự ẩn trước đó.")))
-        } else {
-            backend.adaptive_auto_hide(hidden)
-        };
+        let result =
+            if hidden && records[Setting::AutoHide as usize].is_some_and(|record| record.pending) {
+                Err(Error::Io(std::io::Error::other(
+                    "Cần hoàn tất hoặc khôi phục lượt tự ẩn trước đó.",
+                )))
+            } else {
+                backend.adaptive_auto_hide(hidden)
+            };
         return Outcome {
             clear_drafts: [false; SETTING_COUNT],
             feedback: match &result {
                 Ok(()) if hidden => "Đã đối chiếu tự ẩn theo quy tắc.",
                 Ok(()) => "Đã trả tự ẩn về trạng thái trước quy tắc.",
                 Err(_) => "Tự ẩn tạm thời chưa hoàn tất.",
-            }.into(),
+            }
+            .into(),
             details: result.err().map(error_reason).into_iter().collect(),
         };
     }
@@ -354,7 +365,9 @@ fn operate_items(
                 .and_then(|current| match current {
                     Value::On => transaction::apply(backend, records, setting, current, Value::Off),
                     Value::Off => transaction::apply(backend, records, setting, current, Value::On),
-                    _ => Err(Error::Io(std::io::Error::other("Trạng thái tự ẩn chưa được nhận diện."))),
+                    _ => Err(Error::Io(std::io::Error::other(
+                        "Trạng thái tự ẩn chưa được nhận diện.",
+                    ))),
                 }),
             Action::ToggleAutoHide | Action::AdaptiveAutoHide(_) => continue,
             Action::Preset(preset) => {
@@ -423,8 +436,12 @@ fn operate_items(
 
 fn error_reason(error: Error) -> String {
     match error {
-        Error::Conflict => "Cài đặt đã đổi bên ngoài ứng dụng. Đã giữ giá trị Windows hiện tại.".into(),
-        Error::Verification => "Windows trả về giá trị khác yêu cầu. Hãy kiểm tra lại hoặc dùng Khôi phục.".into(),
+        Error::Conflict => {
+            "Cài đặt đã đổi bên ngoài ứng dụng. Đã giữ giá trị Windows hiện tại.".into()
+        }
+        Error::Verification => {
+            "Windows trả về giá trị khác yêu cầu. Hãy kiểm tra lại hoặc dùng Khôi phục.".into()
+        }
         Error::Io(error) => error.to_string(),
     }
 }

@@ -133,7 +133,9 @@ impl Advanced {
             || self.release
             || (self.watching() && self.preferred(window) == Some(true))
         {
-            self.message = "Tự ẩn đang do quy tắc hoặc mốc tạm thời giữ. Tắt quy tắc hoặc khôi phục trước.".into();
+            self.message =
+                "Tự ẩn đang do quy tắc hoặc mốc tạm thời giữ. Tắt quy tắc hoặc khôi phục trước."
+                    .into();
             return None;
         }
         self.message.clear();
@@ -144,8 +146,11 @@ impl Advanced {
         if panel.busy() || !self.supported {
             return None;
         }
-        if self.watching() && self.requested == Some(true) && panel.adaptive_saved()
-            && panel.auto_hide_available() && !panel.auto_hide()
+        if self.watching()
+            && self.requested == Some(true)
+            && panel.adaptive_saved()
+            && panel.auto_hide_available()
+            && !panel.auto_hide()
         {
             self.stop_rules();
             self.message = "Windows đã thay đổi tự ẩn. Các quy tắc đã dừng.".into();

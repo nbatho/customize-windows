@@ -1,8 +1,8 @@
 use std::ptr::{copy_nonoverlapping, null_mut};
 
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
-use customize_windows_core::wallpaper::{Source, SourceChoice};
 use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
+use customize_windows_core::wallpaper::{Source, SourceChoice};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -1156,7 +1156,13 @@ impl Canvas {
             600,
             INK,
         );
-        self.label(Rect(x, 207, width, 24), "Tự ẩn theo cửa sổ đang dùng", 16, 600, INK);
+        self.label(
+            Rect(x, 207, width, 24),
+            "Tự ẩn theo cửa sổ đang dùng",
+            16,
+            600,
+            INK,
+        );
         self.label(
             Rect(x, 294, width, 24),
             "Hiện nhanh dùng Taskbar của màn hình có con trỏ. Bật tùy chọn này ở trang Taskbar.",
@@ -1192,9 +1198,15 @@ impl Canvas {
         let (message, ink) = if let Some(error) = desktop.clock_error.as_deref() {
             (error, AMBER)
         } else if !desktop.clock_available() {
-            ("Tùy chọn dành cho bản dựng Windows 11 25H2 và 26H2 mục tiêu.", AMBER)
+            (
+                "Tùy chọn dành cho bản dựng Windows 11 25H2 và 26H2 mục tiêu.",
+                AMBER,
+            )
         } else {
-            ("Có thể bật hoặc tắt đồng hồ từ menu khay trong phiên hiện tại.", MUTED)
+            (
+                "Có thể bật hoặc tắt đồng hồ từ menu khay trong phiên hiện tại.",
+                MUTED,
+            )
         };
         self.label(Rect(x, 279, width, 26), message, 14, 400, ink);
     }

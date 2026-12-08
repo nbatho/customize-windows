@@ -217,7 +217,7 @@ impl Surface {
         // SAFETY: The DC holds a full frame-sized bitmap; all other inputs
         // stay alive through the synchronous layered update.
         unsafe {
-            FillRect(self.dc, &bounds, GetStockObject(BLACK_BRUSH as i32).cast());
+            FillRect(self.dc, &bounds, GetStockObject(BLACK_BRUSH).cast());
         }
         media.paint(self.dc, fill_rect(media.size(), self.size));
         if unsafe {

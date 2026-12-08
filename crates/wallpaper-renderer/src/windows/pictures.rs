@@ -75,7 +75,7 @@ impl Image {
         let mut count = 0;
         // SAFETY: This GIF image is owned by self and count is writable.
         check(unsafe { GdipImageGetFrameCount(self.raw, &FrameDimensionTime, &mut count) })?;
-        if count < 2 || count > 10000 {
+        if !(2..=10000).contains(&count) {
             return Err(io::Error::other("GIF động cần từ 2 đến 10.000 khung."));
         }
         let mut delays = vec![Duration::from_millis(100); count as usize];
