@@ -651,7 +651,7 @@ impl Desktop {
                     (
                         advanced::FULLSCREEN,
                         advanced::Rule::Fullscreen,
-                        "Giữ tự ẩn khi toàn màn hình",
+                        "Tự ẩn khi toàn màn hình",
                         left + 238,
                     ),
                 ] {

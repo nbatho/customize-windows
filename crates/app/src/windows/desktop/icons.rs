@@ -124,6 +124,12 @@ impl Panel {
         self.failed = true;
     }
 
+    fn select_icon(&mut self, path: PathBuf) {
+        self.icon = Some(path);
+        self.detail.clear();
+        self.failed = false;
+    }
+
     pub(super) fn command(&mut self, owner: HWND, button: HWND, id: usize) {
         let result = match id {
             SHORTCUT => {
@@ -157,7 +163,7 @@ impl Panel {
             }),
             CHOOSE => pick_file(owner, w!("Tệp biểu tượng ICO\0*.ico\0")).map(|path| {
                 if let Some(path) = path {
-                    self.icon = Some(path);
+                    self.select_icon(path);
                 }
             }),
             SAVED => {
@@ -176,12 +182,15 @@ impl Panel {
                 Ok(())
             }
             LIBRARY => {
-                if let Some(index) = popup(
+                if let Some(path) = popup(
                     owner,
                     button,
                     self.imported.iter().map(|path| file_name(path)),
-                ) {
-                    self.icon = self.imported.get(index).cloned();
+                )
+                .and_then(|index| self.imported.get(index))
+                .cloned()
+                {
+                    self.select_icon(path);
                 }
                 Ok(())
             }
@@ -351,4 +360,23 @@ fn as_path(path: &[u16]) -> PathBuf {
         .position(|unit| *unit == 0)
         .unwrap_or(path.len());
     OsString::from_wide(&path[..end]).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_another_icon_clears_previous_error() {
+        let mut panel = Panel::new(true);
+        panel.select_icon(PathBuf::from("invalid.ico"));
+        panel.error(io::Error::other("Tệp ICO không hợp lệ."));
+
+        let valid = PathBuf::from("valid.ico");
+        panel.select_icon(valid.clone());
+
+        assert_eq!(panel.icon, Some(valid));
+        assert!(panel.detail.is_empty());
+        assert!(!panel.failed);
+    }
 }
