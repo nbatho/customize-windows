@@ -9,7 +9,7 @@ Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người
 | Giai đoạn | Nội dung | Cơ chế chính | Trạng thái |
 |---|---|---|---|
 | 1 | Taskbar cơ bản và preset File Explorer | AppBar, Registry theo tài khoản, mod Explorer theo bản dựng | Đang triển khai, chi tiết ở [các bước triển khai và nghiệm thu](#các-bước-triển-khai-và-nghiệm-thu) |
-| 2 | [Hình nền tĩnh](#hình-nền-tĩnh) | `IDesktopWallpaper`, dự phòng bằng `SPI_SETDESKWALLPAPER` cho ảnh dùng chung | Ưu tiên đầu tiên sau giai đoạn 1 |
+| 2 | [Hình nền tĩnh](#hình-nền-tĩnh) | `IDesktopWallpaper`, dự phòng bằng `SPI_SETDESKWALLPAPER` cho ảnh dùng chung | Đã triển khai trang Hình nền. Chờ nghiệm thu trên máy mục tiêu |
 | 3 | [Biểu tượng shortcut và thư mục](#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục) | `IShellLink`, `desktop.ini` | Ưu tiên thứ hai. Biểu tượng hệ thống qua `Shell Icons` cần kiểm chứng riêng |
 | 4 | [Chủ đề Windows cơ bản](#mô-đun-c--chủ-đề-windows) | Sáng/tối và màu nhấn thủ công, xác minh với Settings và giao diện Windows | Ưu tiên thứ ba. Con trỏ, âm thanh và áp gói `.theme` là phần mở rộng |
 | Sau giai đoạn 4 | [Hình nền động](#hình-nền-động) | Tiến trình kết xuất riêng gắn vào `WorkerW` | Thử nghiệm theo bản dựng, dùng hình nền tĩnh khi không khả dụng |
@@ -253,6 +253,12 @@ Các mô-đun dưới đây là phạm vi sản phẩm sau giai đoạn 1. Mỗi
 Dùng `IDesktopWallpaper` để đặt ảnh theo từng màn hình, chọn kiểu khớp ảnh, màu nền desktop và chế độ trình chiếu theo thư mục. Giao diện liệt kê màn hình theo thứ tự Windows báo và cho đặt ảnh khác nhau cho từng màn hình. Sau khi ghi qua COM, đọc lại ảnh, kiểu khớp và các cài đặt đã sửa. Khi COM không khả dụng, chỉ dùng `SystemParametersInfo(SPI_SETDESKWALLPAPER)` cho một ảnh dùng chung nếu có thể lưu đủ trạng thái để khôi phục và đọc lại ảnh đã đặt. [IDesktopWallpaper](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-idesktopwallpaper) · [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)
 
 Ứng dụng không sao chép ảnh của người dùng vào kho dữ liệu riêng. Mốc khôi phục ghi đường dẫn ảnh gốc theo ID màn hình, `WallpaperStyle` và `TileWallpaper`, màu nền desktop và trạng thái trình chiếu, gồm cả trường hợp giá trị chưa thiết lập. Khi ảnh gốc đã bị xóa khỏi đĩa lúc khôi phục, ứng dụng nêu rõ và để người dùng chọn tiếp thay vì đặt ảnh mặc định.
+
+Trang **Hình nền** trên thanh bên hỗ trợ đặt ảnh chung hoặc theo từng màn hình, sáu kiểu khớp, màu nền và trình chiếu theo thư mục với chu kỳ và thứ tự ảnh. Kiểu Trải rộng dùng ảnh chung. Khi chuyển từ Trình chiếu sang Ảnh, chọn tất cả màn hình trước rồi áp ảnh riêng theo nhu cầu. Với Windows Spotlight, nền chưa nhận diện hoặc khi chuyển từ Nền màu sang nguồn ảnh, chọn chế độ Ảnh trong Windows Settings trước. Vẫn đổi được màu khi Windows đang dùng Nền màu. Tính năng xuất hiện trên Windows 11 x64 nhóm bản dựng 26200 và 26300.
+
+Mốc `wallpaper.bin` trong LocalAppData có khóa riêng và được xác minh trước khi ghi cài đặt. Khôi phục ảnh riêng dùng ID màn hình và giữ các lần đổi ảnh bên ngoài trên màn hình khác. Khi Windows báo cấu hình màn hình khác trong thao tác, ứng dụng dừng và giữ mốc. Nếu mục cần khôi phục đã đổi ngoài ứng dụng hoặc lần ghi trước dở dang, ứng dụng hỏi xác nhận trước khi ghi đè. Đường SPI được chọn khi COM không khả dụng và xác nhận được đúng một màn hình, chế độ Ảnh và đường dẫn BMP gốc ngoài bộ nhớ đệm. Ứng dụng khôi phục theo cơ chế đã lưu trong mốc. Nhánh SPI giữ nguyên kiểu khớp và màu nền.
+
+Trang Hình nền chỉ mở COM trên luồng công việc khi cần đọc, áp dụng hoặc khôi phục. Thay đổi dùng thêm binding COM và hộp thoại Win32 từ crate hiện có. Luồng chính tiếp tục chờ sự kiện khi ứng dụng ở khay. Bản release x64 tăng từ 699.904 byte trên nhánh tích hợp UI lên 954.368 byte khi có trang Hình nền. Đo RAM, CPU và dung lượng gói ứng viên theo PF-01, PF-02 và PF-06.
 
 **Nghiệm thu giai đoạn 2.** Đặt và khôi phục ảnh trên một và hai màn hình với hai mức DPI, qua cả sáu kiểu khớp ảnh, trên Windows 11 25H2 và 26H2 x64. Kiểm tra trạng thái trình chiếu, màn hình thay đổi khi đang áp dụng và đường dự phòng cho ảnh dùng chung. [BA-13, WP-01 đến WP-05 và WP-13](./kiem-thu-qa-ba.md#hình-nền-tĩnh-và-động)
 

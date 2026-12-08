@@ -4,8 +4,9 @@ mod fast;
 mod frame;
 mod paint;
 mod taskbar;
+mod wallpaper;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -42,6 +43,7 @@ const EXIT_DESKTOP: u32 = WM_APP + 3;
 const REFRESH_SETTINGS: u32 = WM_APP + 4;
 const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
+const WALLPAPER_FINISHED: u32 = WM_APP + 8;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -79,6 +81,7 @@ const APPEARANCE: usize = 124;
 const LIGHT: usize = 125;
 const DARK: usize = 126;
 const DETAILS: usize = 127;
+const WALLPAPER_NAV: usize = 129;
 const TASKBAR_OPTION: usize = 130;
 const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::Alignment,
@@ -90,9 +93,10 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
 
-const NAV_ITEMS: [(usize, &str, Page); 4] = [
+const NAV_ITEMS: [(usize, &str, Page); 5] = [
     (NAV, "Taskbar", Page::Taskbar),
     (NAV + 1, "File Explorer", Page::Explorer),
+    (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
@@ -101,6 +105,7 @@ const NAV_ITEMS: [(usize, &str, Page); 4] = [
 enum Page {
     Taskbar,
     Explorer,
+    Wallpaper,
     Restore,
     Background,
     Appearance,
@@ -136,6 +141,7 @@ struct Desktop {
     appearance_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
+    wallpaper: wallpaper::Panel,
     fast: FastReveal,
     exit_after_operation: bool,
     tray: bool,
@@ -147,6 +153,7 @@ struct Desktop {
 
 thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+    static WALLPAPER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -154,6 +161,10 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 impl Desktop {
+    fn busy(&self) -> bool {
+        self.taskbar.busy() || self.wallpaper.busy()
+    }
+
     fn minimize_attention(&mut self, window: HWND) {
         if !self.minimize_attention && reveal::hidden_after_minimize(window) {
             self.minimize_attention = true;
@@ -449,6 +460,85 @@ impl Desktop {
                     self.can_restore(),
                 );
             }
+            Page::Wallpaper => {
+                let panel = &self.wallpaper;
+                let com = panel.com_available();
+                let slide = com && panel.slide().is_some();
+                for (id, label, rect, enabled) in [
+                    (
+                        wallpaper::MONITOR,
+                        "Chọn màn hình",
+                        Rect(left, 136, 158, 34),
+                        com && panel
+                            .view
+                            .as_ref()
+                            .is_some_and(|view| view.monitors.len() > 1),
+                    ),
+                    (
+                        wallpaper::PICTURE,
+                        "Chọn ảnh…",
+                        Rect(left, 192, 158, 34),
+                        panel.enabled(),
+                    ),
+                    (
+                        wallpaper::FOLDER,
+                        "Chọn thư mục…",
+                        Rect(left + 170, 192, 160, 34),
+                        com,
+                    ),
+                    (
+                        wallpaper::POSITION,
+                        "Kiểu khớp ảnh",
+                        Rect(left, 298, 158, 34),
+                        com,
+                    ),
+                    (wallpaper::COLOR, "Màu nền…", Rect(left, 354, 158, 34), com),
+                    (
+                        wallpaper::INTERVAL,
+                        "Chu kỳ trình chiếu",
+                        Rect(left, 410, 158, 34),
+                        slide,
+                    ),
+                    (
+                        wallpaper::SHUFFLE,
+                        "Đổi thứ tự ảnh",
+                        Rect(left, 466, 158, 34),
+                        slide,
+                    ),
+                ] {
+                    add(id, label, rect, Style::Secondary, enabled);
+                }
+                add(
+                    wallpaper::REFRESH,
+                    "Làm mới",
+                    Rect(left, footer, 92, 34),
+                    Style::Quiet,
+                    panel.supported && !panel.busy(),
+                );
+                if !panel.status.is_empty() {
+                    add(
+                        wallpaper::DETAILS,
+                        "Chi tiết",
+                        Rect(left + 104, footer, 78, 34),
+                        Style::Secondary,
+                        true,
+                    );
+                }
+                add(
+                    wallpaper::RESTORE,
+                    "Khôi phục",
+                    Rect(921 + right, footer, 112, 34),
+                    Style::Secondary,
+                    panel.restore_available(),
+                );
+                add(
+                    wallpaper::APPLY,
+                    "Áp dụng",
+                    Rect(1044 + right, footer, 100, 34),
+                    Style::Primary,
+                    panel.enabled() && !panel.changes.is_empty(),
+                );
+            }
             Page::Background => {
                 add(
                     EXIT,
@@ -601,6 +691,10 @@ impl Desktop {
             }
         }
         if self.layout(window) {
+            if page == Page::Wallpaper {
+                self.wallpaper.refresh(window);
+                self.layout(window);
+            }
             let focused_id = if self.collapsed {
                 SIDEBAR
             } else {
@@ -655,6 +749,10 @@ impl Desktop {
             SetForegroundWindow(window);
             PostMessageW(window, REFRESH_SETTINGS, 0, 0);
         }
+        if self.page == Page::Wallpaper {
+            self.wallpaper.refresh(window);
+            self.layout(window);
+        }
     }
 
     fn start_settings(&mut self, window: HWND, action: Action) {
@@ -667,9 +765,15 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE => {
+            NAV..=102 | APPEARANCE | WALLPAPER_NAV => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
+                }
+            }
+            id if self.page == Page::Wallpaper && wallpaper::COMMANDS.contains(&id) => {
+                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
+                    self.wallpaper.command(window, button.window, id);
+                    self.layout(window);
                 }
             }
             RESTORE => self.navigate(window, Page::Restore),
@@ -887,7 +991,7 @@ unsafe extern "system" fn window_proc(
                 return true;
             };
             slot.as_mut().is_some_and(|desktop| {
-                if desktop.taskbar.busy() {
+                if desktop.busy() {
                     desktop.exit_after_operation = true;
                     true
                 } else {
@@ -902,9 +1006,14 @@ unsafe extern "system" fn window_proc(
         unsafe { DestroyWindow(window) };
         return 0;
     }
+    let mut owns_state = false;
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
+            if msg == WALLPAPER_FINISHED {
+                WALLPAPER_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
             if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
                 // SAFETY: Repost scalar parameters. A deferred button command
                 // is checked against its current child HWND before dispatch.
@@ -913,6 +1022,7 @@ unsafe extern "system" fn window_proc(
             }
             return None;
         };
+        owns_state = true;
         let desktop = slot.as_mut()?;
         match msg {
             WM_CREATE => {
@@ -1035,7 +1145,20 @@ unsafe extern "system" fn window_proc(
                     }
                     desktop.layout(window);
                 }
-                if desktop.exit_after_operation && !desktop.taskbar.busy() {
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
+                Some(0)
+            }
+            WALLPAPER_FINISHED => {
+                desktop
+                    .wallpaper
+                    .finish(window, desktop.exit_after_operation);
+                if desktop.page == Page::Wallpaper {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: Defer destruction until the state borrow ends.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
@@ -1063,6 +1186,10 @@ unsafe extern "system" fn window_proc(
             }
             WM_DISPLAYCHANGE => {
                 desktop.fast.reset_contact();
+                if desktop.page == Page::Wallpaper {
+                    desktop.wallpaper.refresh(window);
+                    desktop.layout(window);
+                }
                 None
             }
             WM_PAINT => {
@@ -1141,7 +1268,7 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.taskbar.busy() {
+                } else if desktop.busy() {
                     desktop.exit_after_operation = true;
                     Some(0)
                 } else {
@@ -1174,6 +1301,10 @@ unsafe extern "system" fn window_proc(
             _ => None,
         }
     });
+    if owns_state && WALLPAPER_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the state borrow and still owns the window.
+        unsafe { PostMessageW(window, WALLPAPER_FINISHED, 0, 0) };
+    }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
     response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })
 }
@@ -1264,6 +1395,7 @@ pub(super) fn run() -> io::Result<()> {
                 appearance_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
+                wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
                 fast: FastReveal::new(build),
                 exit_after_operation: false,
                 tray: false,
