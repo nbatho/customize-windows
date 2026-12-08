@@ -248,7 +248,7 @@ Chạy TH-01, TH-02 và TH-06 đến TH-08 cho chủ đề cơ bản. TH-03 đ�
 
 | Mã | Thao tác | Kết quả mong đợi |
 |---|---|---|
-| TH-01 | Đổi chế độ sáng và tối riêng cho ứng dụng và cho hệ thống theo cả hai chiều. Khôi phục sau mỗi lượt. | Hai giá trị đổi độc lập. Giá trị đọc lại khớp Settings và diện mạo thực tế. Khôi phục trả về đúng hai giá trị ban đầu. |
+| TH-01 | Đổi chế độ sáng và tối riêng cho ứng dụng và cho hệ thống theo cả hai chiều. Khôi phục sau mỗi lượt, gồm một lượt có giá trị Registry ban đầu chưa thiết lập. Kiểm tra **Theo Windows** trong Cài đặt của CustomizeWindows. | Hai giá trị đổi độc lập. Giá trị đọc lại khớp Settings và diện mạo thực tế. Khôi phục trả về đúng giá trị hoặc trạng thái chưa thiết lập. **Theo Windows** đi theo chế độ ứng dụng và giữ độ mờ đã lưu. |
 | TH-02 | Đặt màu nhấn thủ công rồi Khôi phục. Lặp lại khi ban đầu Windows đang chọn màu nhấn tự động. | Màu đọc lại khớp Settings và bề mặt Windows có dùng màu nhấn. Khôi phục trả đúng màu và chế độ chọn màu ban đầu. |
 | TH-03 | Bật màu nhấn theo hình nền của Windows rồi đổi hình nền. | Ứng dụng đọc lại màu do Windows chọn chứ không tự tính. Giao diện hiển thị màu đang dùng. |
 | TH-04 | Đổi bộ con trỏ và bộ âm thanh, rồi Khôi phục. | Con trỏ và âm thanh đổi ngay sau khi áp dụng. Khôi phục trả về bộ gốc. |
@@ -257,6 +257,8 @@ Chạy TH-01, TH-02 và TH-06 đến TH-08 cho chủ đề cơ bản. TH-03 đ�
 | TH-07 | Bật chủ đề tương phản cao rồi thử từng nhóm của mô-đun. | Các mục không áp dụng được bị khóa kèm lý do. Windows giữ chủ đề tương phản cao. |
 | TH-08 | Bắt đầu từ chủ đề do người dùng tự tạo và lưu. Đổi sáng/tối hoặc màu nhấn, rồi Khôi phục. Lặp với cả gói khi có phần mở rộng. | Chủ đề đã lưu vẫn còn trong Windows và giữ cấu hình gốc. Khôi phục từng cài đặt trả đúng diện mạo ban đầu. Khôi phục cả gói chọn lại đúng chủ đề đã dùng. |
 | TH-09 | Với phần mở rộng, đổi tùy chọn hiện màu nhấn trên taskbar, Start và thanh tiêu đề. Thử các chế độ sáng/tối có liên quan rồi Khôi phục. | Ghi kết quả từng bề mặt Windows cho phép. Giao diện báo đúng khi một lựa chọn không khả dụng. Khôi phục trả đúng trạng thái ban đầu. |
+
+Ngày 08/12/2026, trên Windows 11 26H2 x64 **26300.9974**, bản Release mở được trang Chủ đề Windows và đọc ba mục từ tài khoản đang chạy, gồm màu nhấn tự động. Chọn **Theo Windows** trong hồ sơ LocalAppData riêng giữ lại độ mờ đã lưu. Kiểm thử x64 đọc, ghi và xóa DWORD và bảng màu nhị phân trong khóa Registry thử. Bộ ca giả lập xác nhận hai chế độ khôi phục độc lập, mốc không ghi được chặn lần ghi đầu tiên và có thể phục hồi sau khi chỉ một phần màu nhấn được lưu. BA-16 và TH-01, TH-02, TH-06 đến TH-08 còn cần đối chiếu áp dụng và khôi phục trên Settings và các bề mặt Windows thật của 25H2/26H2.
 
 ## Hiệu ứng nền Taskbar nâng cao
 

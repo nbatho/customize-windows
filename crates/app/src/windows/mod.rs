@@ -5,6 +5,7 @@ mod reveal;
 mod switch_event;
 mod taskbar_settings;
 mod wallpaper;
+mod theme;
 
 use std::cell::RefCell;
 use std::io;

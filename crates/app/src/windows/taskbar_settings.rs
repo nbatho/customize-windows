@@ -199,7 +199,7 @@ fn write_auto_hide(value: Value) -> io::Result<()> {
     Ok(())
 }
 
-fn registry_result(status: u32) -> io::Result<()> {
+pub(super) fn registry_result(status: u32) -> io::Result<()> {
     if status == ERROR_SUCCESS {
         Ok(())
     } else {
@@ -207,7 +207,11 @@ fn registry_result(status: u32) -> io::Result<()> {
     }
 }
 
-fn read_dword(root: HKEY, path: *const u16, name: *const u16) -> io::Result<Option<u32>> {
+pub(super) fn read_dword(
+    root: HKEY,
+    path: *const u16,
+    name: *const u16,
+) -> io::Result<Option<u32>> {
     let mut data = 0u32;
     let mut bytes = size_of::<u32>() as u32;
     // SAFETY: All names are static and the initialized DWORD buffer has its
@@ -270,7 +274,7 @@ fn write_dword(path: *const u16, name: *const u16, value: Value) -> io::Result<(
     registry_result(status)
 }
 
-fn notify_shell(section: *const u16) {
+pub(super) fn notify_shell(section: *const u16) {
     // SAFETY: All callers pass a static, NUL-terminated UTF-16 section name.
     // The transaction already runs on a worker so listeners can be waited on.
     unsafe {

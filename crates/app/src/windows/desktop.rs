@@ -6,6 +6,7 @@ mod icons;
 mod paint;
 mod taskbar;
 mod wallpaper;
+mod theme;
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
+use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -47,6 +49,7 @@ const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
 const WALLPAPER_FINISHED: u32 = WM_APP + 8;
 const ICONS_FINISHED: u32 = WM_APP + 9;
+const THEME_FINISHED: u32 = WM_APP + 10;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -89,6 +92,8 @@ const ALT_TAB_LABEL: &str = "Hiện Taskbar sau Alt+Tab";
 const WALLPAPER_NAV: usize = 129;
 const TASKBAR_OPTION: usize = 130;
 const ICONS_NAV: usize = 137;
+const THEME_NAV: usize = 138;
+const FOLLOW_WINDOWS: usize = 139;
 const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::Alignment,
     Setting::Search,
@@ -104,6 +109,7 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (NAV + 1, "File Explorer", Page::Explorer),
     (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
     (ICONS_NAV, "Biểu tượng", Page::Icons),
+    (THEME_NAV, "Chủ đề Windows", Page::Theme),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
@@ -114,6 +120,7 @@ enum Page {
     Explorer,
     Wallpaper,
     Icons,
+    Theme,
     Restore,
     Background,
     Appearance,
@@ -144,6 +151,7 @@ struct Desktop {
     page: Page,
     collapsed: bool,
     opacity: u8,
+    appearance_theme: appearance::Theme,
     dark: bool,
     sidebar_palette: SidebarPalette,
     appearance_error: Option<String>,
@@ -151,6 +159,7 @@ struct Desktop {
     taskbar: Panel,
     wallpaper: wallpaper::Panel,
     icons: icons::Panel,
+    theme: theme::Panel,
     fast: FastReveal,
     switch_event: Option<SwitchEvent>,
     exit_after_operation: bool,
@@ -165,6 +174,7 @@ thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
     static WALLPAPER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static ICONS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -173,7 +183,7 @@ fn wide(value: &str) -> Vec<u16> {
 
 impl Desktop {
     fn busy(&self) -> bool {
-        self.taskbar.busy() || self.wallpaper.busy() || self.icons.busy()
+        self.taskbar.busy() || self.wallpaper.busy() || self.icons.busy() || self.theme.busy()
     }
 
     fn minimize_attention(&mut self, window: HWND) {
@@ -194,7 +204,7 @@ impl Desktop {
     }
 
     fn save_appearance(&mut self) {
-        self.appearance_error = appearance::save(self.opacity, self.dark)
+        self.appearance_error = appearance::save(self.opacity, self.appearance_theme)
             .err()
             .map(|error| format!("Không lưu được giao diện. {error}"));
     }
@@ -221,6 +231,16 @@ impl Desktop {
                     InvalidateRect(button.window, null(), 0);
                 }
             }
+        }
+    }
+
+    fn refresh_appearance(&mut self, window: HWND) {
+        let dark = self.appearance_theme.dark();
+        let changed = self.dark != dark;
+        self.dark = dark;
+        self.refresh_sidebar_palette(window);
+        if changed {
+            self.layout(window);
         }
     }
 
@@ -694,6 +714,96 @@ impl Desktop {
                     enabled && apply && selected && panel.icon.is_some(),
                 );
             }
+            Page::Theme => {
+                let panel = &self.theme;
+                for (setting, y, light, dark, restore) in [
+                    (
+                        ThemeSetting::Apps,
+                        178,
+                        theme::APPS_LIGHT,
+                        theme::APPS_DARK,
+                        theme::APPS_RESTORE,
+                    ),
+                    (
+                        ThemeSetting::System,
+                        296,
+                        theme::SYSTEM_LIGHT,
+                        theme::SYSTEM_DARK,
+                        theme::SYSTEM_RESTORE,
+                    ),
+                ] {
+                    let current = panel.current(setting);
+                    let editable = panel.editable(setting);
+                    for (id, label, x, value) in
+                        [(light, "Sáng", left + 14, 1), (dark, "Tối", left + 122, 0)]
+                    {
+                        let selected = current == Some(ThemeValue::Mode(Some(value)));
+                        add(
+                            id,
+                            label,
+                            Rect(x, y, 98, 34),
+                            Style::Choice(selected),
+                            editable
+                                && (!selected || panel.row(setting).is_some_and(|row| row.pending)),
+                        );
+                    }
+                    add(
+                        restore,
+                        "Khôi phục",
+                        Rect(left + 252, y, 112, 34),
+                        Style::Secondary,
+                        editable && panel.row(setting).is_some_and(|row| row.restore),
+                    );
+                }
+                let color = panel.editable(ThemeSetting::Accent);
+                add(
+                    theme::COLOR,
+                    "Chọn màu…",
+                    Rect(left + 14, 432, 104, 34),
+                    Style::Secondary,
+                    color,
+                );
+                add(
+                    theme::COLOR_APPLY,
+                    "Áp dụng",
+                    Rect(left + 128, 432, 104, 34),
+                    Style::Primary,
+                    panel.applies_color(),
+                );
+                add(
+                    theme::COLOR_RESTORE,
+                    "Khôi phục",
+                    Rect(left + 252, 432, 112, 34),
+                    Style::Secondary,
+                    color
+                        && panel
+                            .row(ThemeSetting::Accent)
+                            .is_some_and(|row| row.restore),
+                );
+                add(
+                    theme::REFRESH,
+                    "Làm mới",
+                    Rect(left, footer, 98, 34),
+                    Style::Quiet,
+                    panel.supported && !panel.busy(),
+                );
+                add(
+                    theme::SETTINGS,
+                    "Mở cài đặt Windows",
+                    Rect(left + 116, footer, 160, 34),
+                    Style::Secondary,
+                    !panel.busy(),
+                );
+                if !panel.message.is_empty() {
+                    add(
+                        theme::DETAILS,
+                        "Chi tiết",
+                        Rect(left + 288, footer, 82, 34),
+                        Style::Secondary,
+                        !panel.busy(),
+                    );
+                }
+            }
             Page::Background => {
                 add(
                     EXIT,
@@ -730,14 +840,21 @@ impl Desktop {
                     LIGHT,
                     "Sáng",
                     Rect(left + 15, 246, 108, 36),
-                    Style::Choice(!self.dark),
+                    Style::Choice(self.appearance_theme == appearance::Theme::Light),
                     true,
                 );
                 add(
                     DARK,
                     "Tối",
                     Rect(left + 133, 246, 108, 36),
-                    Style::Choice(self.dark),
+                    Style::Choice(self.appearance_theme == appearance::Theme::Dark),
+                    true,
+                );
+                add(
+                    FOLLOW_WINDOWS,
+                    "Theo Windows",
+                    Rect(left + 251, 246, 140, 36),
+                    Style::Choice(self.appearance_theme == appearance::Theme::Windows),
                     true,
                 );
             }
@@ -854,6 +971,9 @@ impl Desktop {
                 self.icons.refresh(window);
                 self.layout(window);
             }
+            if page == Page::Theme && self.theme.refresh(window) {
+                self.layout(window);
+            }
             let focused_id = if self.collapsed {
                 SIDEBAR
             } else {
@@ -924,7 +1044,7 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE | WALLPAPER_NAV | ICONS_NAV => {
+            NAV..=102 | APPEARANCE | WALLPAPER_NAV | ICONS_NAV | THEME_NAV => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
                 }
@@ -940,6 +1060,10 @@ impl Desktop {
                     self.icons.command(window, button.window, id);
                     self.layout(window);
                 }
+            }
+            id if self.page == Page::Theme && theme::COMMANDS.contains(&id) => {
+                self.theme.command(window, id);
+                self.layout(window);
             }
             RESTORE => self.navigate(window, Page::Restore),
             BACK => self.navigate(window, Page::Taskbar),
@@ -1044,9 +1168,13 @@ impl Desktop {
                     unsafe { InvalidateRect(window, null(), 0) };
                 }
             }
-            LIGHT | DARK if self.page == Page::Appearance => {
-                self.dark = id == DARK;
-                self.refresh_sidebar_palette(window);
+            LIGHT | DARK | FOLLOW_WINDOWS if self.page == Page::Appearance => {
+                self.appearance_theme = match id {
+                    LIGHT => appearance::Theme::Light,
+                    DARK => appearance::Theme::Dark,
+                    _ => appearance::Theme::Windows,
+                };
+                self.refresh_appearance(window);
                 self.save_appearance();
                 self.layout(window);
             }
@@ -1188,6 +1316,10 @@ unsafe extern "system" fn window_proc(
                 ICONS_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
+            if msg == THEME_FINISHED {
+                THEME_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
             if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
                 // SAFETY: Repost scalar parameters. A deferred button command
                 // is checked against its current child HWND before dispatch.
@@ -1290,22 +1422,26 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_SETTINGCHANGE => {
-                desktop.refresh_sidebar_palette(window);
+                desktop.refresh_appearance(window);
                 // SAFETY: Defer shell reads until the system broadcast returns.
                 unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
                 Some(0)
             }
             WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
-                desktop.refresh_sidebar_palette(window);
+                desktop.refresh_appearance(window);
+                if desktop.page == Page::Theme {
+                    // SAFETY: Keep Theme-page registry reads out of the broadcast handler.
+                    unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
+                }
                 None
             }
             REFRESH_SETTINGS => {
                 // SAFETY: Visibility is queried for the current window.
-                if !desktop.taskbar.busy()
-                    && (desktop.fast.running()
-                        || desktop.switch_event.is_some()
-                        || unsafe { IsWindowVisible(window) } != 0)
-                {
+                let visible = unsafe { IsWindowVisible(window) } != 0;
+                if desktop.page == Page::Theme && visible && desktop.theme.refresh(window) {
+                    desktop.layout(window);
+                }
+                if !desktop.taskbar.busy() && (desktop.fast.running() || desktop.switch_event.is_some() || visible) {
                     desktop.taskbar.refresh();
                     desktop.sync_taskbar_behaviors();
                     desktop.layout(window);
@@ -1347,6 +1483,18 @@ unsafe extern "system" fn window_proc(
                 }
                 if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: This message defers destruction until after the state borrow.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
+                Some(0)
+            }
+            THEME_FINISHED => {
+                desktop.theme.finish();
+                desktop.refresh_appearance(window);
+                if desktop.page == Page::Theme {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the GUI state borrow ends.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
                 Some(0)
@@ -1527,6 +1675,10 @@ unsafe extern "system" fn window_proc(
         // SAFETY: The outer dispatcher released the borrow and owns this window.
         unsafe { PostMessageW(window, ICONS_FINISHED, 0, 0) };
     }
+    if owns_state && THEME_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the borrow and owns the window.
+        unsafe { PostMessageW(window, THEME_FINISHED, 0, 0) };
+    }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
     response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })
 }
@@ -1606,12 +1758,14 @@ pub(super) fn run() -> io::Result<()> {
         }
         DESKTOP.with(|slot| {
             let build = reveal::windows_build().ok();
-            let (opacity, dark) = appearance::load();
+            let (opacity, appearance_theme) = appearance::load();
+            let dark = appearance_theme.dark();
             *slot.borrow_mut() = Some(Desktop {
                 build,
                 page: Page::Taskbar,
                 collapsed: false,
                 opacity,
+                appearance_theme,
                 dark,
                 sidebar_palette: SidebarPalette::read(dark),
                 appearance_error: None,
@@ -1619,6 +1773,7 @@ pub(super) fn run() -> io::Result<()> {
                 taskbar: Panel::new(Settings::new(build)),
                 wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
                 icons: icons::Panel::new(super::icons::supported(build)),
+                theme: theme::Panel::new(super::theme::supported(build)),
                 fast: FastReveal::new(build),
                 switch_event: None,
                 exit_after_operation: false,

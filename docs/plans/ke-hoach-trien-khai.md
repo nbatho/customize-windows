@@ -11,7 +11,7 @@ Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người
 | 1 | Taskbar cơ bản và preset File Explorer | AppBar, Registry theo tài khoản, mod Explorer theo bản dựng | Đang triển khai, chi tiết ở [các bước triển khai và nghiệm thu](#các-bước-triển-khai-và-nghiệm-thu) |
 | 2 | [Hình nền tĩnh](#hình-nền-tĩnh) | `IDesktopWallpaper`, dự phòng bằng `SPI_SETDESKWALLPAPER` cho ảnh dùng chung | Đã triển khai trang Hình nền. Chờ nghiệm thu trên máy mục tiêu |
 | 3 | [Biểu tượng shortcut và thư mục](#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục) | `IShellLink`, `desktop.ini` | Đã triển khai trang Biểu tượng. Chờ nghiệm thu trên máy mục tiêu |
-| 4 | [Chủ đề Windows cơ bản](#mô-đun-c--chủ-đề-windows) | Sáng/tối và màu nhấn thủ công, xác minh với Settings và giao diện Windows | Ưu tiên thứ ba. Con trỏ, âm thanh và áp gói `.theme` là phần mở rộng |
+| 4 | [Chủ đề Windows cơ bản](#mô-đun-c--chủ-đề-windows) | Sáng/tối và màu nhấn thủ công, xác minh với Settings và giao diện Windows | Đã triển khai trang Chủ đề Windows. Chờ nghiệm thu trên máy mục tiêu |
 | Sau giai đoạn 4 | [Hình nền động](#hình-nền-động) | Tiến trình kết xuất riêng gắn vào `WorkerW` | Thử nghiệm theo bản dựng, dùng hình nền tĩnh khi không khả dụng |
 | Sau giai đoạn 4 | [Taskbar nâng cao](#mô-đun-d--taskbar-nâng-cao) | Theo dõi sự kiện cửa sổ và kiểm chứng riêng cơ chế đổi nền taskbar XAML | Thử nghiệm hiệu ứng riêng theo bản dựng |
 | — | [Start, Trung tâm thông báo](#mô-đun-e--start-trung-tâm-thông-báo-và-file-explorer) và [widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Chính sách Start, API thông báo của ứng dụng và cửa sổ widget riêng có phạm vi riêng | Nghiên cứu diện mạo hệ thống và widget desktop, chưa cam kết |
@@ -338,7 +338,13 @@ Rủi ro đã biết là cache biểu tượng của Explorer: biểu tượng c
 Giai đoạn 4 bắt đầu với hai cài đặt có thể áp dụng và khôi phục riêng. Giá trị Registry là cơ chế cần kiểm chứng, cùng với kết quả trong Settings và trên bề mặt Windows chịu tác động.
 
 - **Chế độ sáng và tối** riêng cho ứng dụng và cho hệ thống: `AppsUseLightTheme` và `SystemUsesLightTheme` trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`.
-- **Màu nhấn thủ công** dùng các giá trị DWM đã kiểm chứng trên cả hai phiên bản mục tiêu. Mốc khôi phục lưu cả chế độ màu nhấn tự động nếu đó là trạng thái ban đầu.
+- **Màu nhấn thủ công** dùng các giá trị DWM và Shell. Cần đối chiếu với Settings và giao diện thật trên cả hai phiên bản mục tiêu trước khi công bố hỗ trợ. Mốc khôi phục lưu cả chế độ màu nhấn tự động nếu đó là trạng thái ban đầu.
+
+Trang **Chủ đề Windows** cho áp dụng và khôi phục riêng sáng/tối của ứng dụng Windows, sáng/tối của hệ thống và màu nhấn. Hộp chọn màu tạo màu cơ sở và các sắc độ của bảng màu Shell. Adapter ghi màu và chế độ tự động ở các khóa Desktop, DWM và Explorer Accent, đọc lại Registry rồi gửi thông báo đổi cài đặt tới Windows. Giá trị do DWM đang báo được hiển thị riêng nếu khác màu đã lưu. Tính năng chỉ khả dụng trên Windows 11 x64 nhóm bản dựng 26200 và 26300, với tùy chọn bị khóa khi định dạng Registry không nhận diện được, chủ đề tương phản cao đang bật hoặc có chính sách liên quan. [Cài đặt màu trong Windows](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors) · [Đọc màu DWM hiện hành](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcolorizationcolor)
+
+Mốc trong `theme.bin` được khóa, ghi và đọc lại trước khi đổi cài đặt. Mốc giữ giá trị thiếu và nguyên bảng màu gốc. Khôi phục màu tự động trả lại các giá trị gốc trước khi giao lại quyền chọn màu cho Windows. Nếu Settings đã đổi cùng một mục, ứng dụng báo xung đột và giữ mốc của mục đó. Hai chế độ sáng/tối và màu nhấn có nút khôi phục riêng.
+
+Trang Chủ đề Windows chỉ đọc và ghi trên luồng công việc theo yêu cầu hoặc khi nhận thông báo liên quan. Tính năng dùng thêm binding hộp thoại chọn màu trong crate Win32 hiện có. EXE Release x64 tăng từ 699.904 byte ở nhánh tích hợp UI lên 764.416 byte. Đo tiếp RAM, CPU và dung lượng gói ứng viên theo PF-01, PF-02 và PF-06.
 
 Phần mở rộng gồm các cài đặt sau. Mỗi nhóm có điều kiện nghiệm thu riêng.
 
