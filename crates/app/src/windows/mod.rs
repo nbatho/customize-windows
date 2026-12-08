@@ -1,6 +1,7 @@
 mod desktop;
 mod icons;
 mod journal;
+mod live_wallpaper;
 mod reveal;
 mod switch_event;
 mod taskbar_settings;

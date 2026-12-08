@@ -989,6 +989,8 @@ impl Canvas {
         }
         let note = if panel.busy() {
             "Đang xử lý hình nền…"
+        } else if desktop.live.active() {
+            "Tắt hình nền động trước khi áp dụng hoặc khôi phục hình nền tĩnh."
         } else if !panel.status.is_empty() {
             &panel.status
         } else if view.is_some_and(|view| view.pending) {
@@ -1089,6 +1091,28 @@ impl Canvas {
             ""
         });
         self.label(rect, status, 13, 400, AMBER);
+    }
+
+    fn live_wallpaper(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let live = &desktop.live;
+        let source = live.source.as_ref().map_or_else(
+            || "Chọn video cục bộ, GIF động hoặc thư mục có từ hai ảnh.".into(),
+            |path| path.display().to_string(),
+        );
+        self.label(Rect(x, 172, width, 29), &source, 14, 400, INK);
+        self.label(Rect(x, 214, width, 27), "Tạm dừng khi", 16, 600, INK);
+        let status = if desktop.wallpaper.busy() {
+            "Đang xử lý hình nền tĩnh. Chờ thao tác hoàn tất."
+        } else if !live.message.is_empty() {
+            &live.message
+        } else if live.stale {
+            "Phiên trước chưa tắt sạch. Dọn mốc trước khi bật lại."
+        } else if !live.supported {
+            "Hình nền động thử nghiệm trên Windows 11 26H2 x64 bản dựng 26300.9974."
+        } else {
+            "Video phát không tiếng. Chuỗi ảnh đổi ảnh mỗi 2 giây."
+        };
+        self.label(Rect(x, footer - 49, width, 34), status, 14, 400, MUTED);
     }
 
     fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
@@ -1439,6 +1463,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Wallpaper => "Hình nền tĩnh",
         Page::Icons => "Biểu tượng shortcut và thư mục",
         Page::Theme => "Chủ đề Windows",
+        Page::LiveWallpaper => "Hình nền động",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
         Page::Appearance => "Cài đặt",
@@ -1464,6 +1489,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Wallpaper => canvas.wallpaper(desktop, x, width, footer),
         Page::Icons => canvas.icons(desktop, x, width, footer),
         Page::Theme => canvas.theme(desktop, x, width, footer),
+        Page::LiveWallpaper => canvas.live_wallpaper(desktop, x, width, footer),
         Page::Restore => canvas.restore(desktop, x, width, footer),
         Page::Background => {
             canvas.text(

@@ -270,7 +270,13 @@ Nguồn nội dung của bản đầu mô-đun là **video cục bộ** giải m
 
 Các quy tắc tạm dừng là bắt buộc, mỗi quy tắc là một tùy chọn riêng và một ca kiểm thử riêng: có cửa sổ toàn màn hình hoặc ứng dụng độc quyền đang chạy, phiên bị khóa hay đang dùng qua Remote Desktop, máy chạy pin hoặc đang bật tiết kiệm pin, và desktop không còn nhìn thấy được. Khi tạm dừng, tiến trình kết xuất giải phóng decoder và tài nguyên GPU chứ không chỉ ngừng vẽ. [Trạng thái nguồn điện](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus) · [Thông báo phiên làm việc](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)
 
-Mốc khôi phục ghi bản dựng Windows, phiên bản mô-đun, hình nền tĩnh trước đó và đường tắt tắt hình nền động. Mô-đun không tự nạp lại ở lần mở sau nếu mốc cho thấy lần trước chưa tắt sạch. Tiến trình kết xuất bị kết thúc bất thường thì tiến trình khay phát hiện và trả desktop về hình nền tĩnh.
+Mốc khôi phục ghi bản dựng Windows, phiên bản mô-đun, hình nền tĩnh trước đó và đường tắt hình nền động. Mô-đun không tự nạp lại ở lần mở sau nếu mốc cho thấy lần trước chưa tắt sạch. Tiến trình kết xuất bị kết thúc bất thường thì tiến trình khay phát hiện và trả desktop về hình nền tĩnh.
+
+Trang **Hình nền động** trên nhánh thử nghiệm giới hạn ở Windows 11 26H2 x64 bản dựng **26300.9974**. Tiến trình khay ghi và đọc lại mốc trước khi yêu cầu Explorer tạo WorkerW. Renderer chỉ hiện cửa sổ sau khi xác minh nó nằm giữa lớp biểu tượng và WorkerW. Cài đặt hình nền của Windows được giữ để desktop tự hiện nền gốc khi cửa sổ kết xuất bị gỡ. Bản dựng ngoài phạm vi có đường mở trang Hình nền của Windows.
+
+`customize-wallpaper-renderer.exe` giải mã video cục bộ không tiếng bằng Media Foundation, GIF theo thời gian từng khung và chuỗi ảnh PNG, JPEG hoặc BMP theo tên tệp, mỗi ảnh hai giây. Tiến trình khay giữ renderer trong Job Object để đóng cả renderer khi ứng dụng thoát bất thường. Bảy quy tắc tạm dừng có công tắc riêng. Khi tạm dừng, ứng dụng kết thúc renderer để giải phóng bộ nhớ và tài nguyên kết xuất rồi phát lại từ đầu khi điều kiện hết. Sau khi Explorer khởi động lại, ứng dụng thử gắn lại lớp còn tương thích. Sau một phiên chưa tắt sạch, người dùng dọn mốc trước khi bật lại. Bản thử không đăng ký tự mở sau đăng nhập.
+
+Renderer dùng các thư viện Windows có sẵn và một bộ đệm GDI theo kích thước desktop khi phát. Tiến trình khay dùng thông báo từ Windows và renderer. Đo CPU, GPU, RAM, pin và dung lượng đầu ra ở PF-06 đến PF-08 trước khi công bố hỗ trợ.
 
 **Nghiệm thu.** Trên ít nhất một bản dựng của mỗi phiên bản mục tiêu: bật, tắt, bật lại, khởi động lại Explorer, đăng xuất rồi đăng nhập, kết thúc cưỡng chế tiến trình kết xuất, và xác minh từng quy tắc tạm dừng. Ghi CPU, GPU, RAM và mức tiêu thụ pin khi phát và khi tạm dừng. [Bộ ca WP-06 đến WP-12](./kiem-thu-qa-ba.md#hình-nền-tĩnh-và-động)
 

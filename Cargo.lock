@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "customize-wallpaper-renderer"
+version = "0.1.0"
+dependencies = [
+ "customize-windows-core",
+ "windows-sys",
+]
+
+[[package]]
 name = "customize-windows"
 version = "0.1.0"
 dependencies = [
