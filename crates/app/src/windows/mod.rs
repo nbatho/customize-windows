@@ -1,5 +1,6 @@
 mod desktop;
 mod reveal;
+mod switch_event;
 mod taskbar_settings;
 
 use std::cell::RefCell;
@@ -15,7 +16,6 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
-use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
@@ -23,22 +23,21 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT,
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_SWITCHEND,
-    GetMessageW, IDC_ARROW, LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SendMessageW,
-    SetWindowTextW, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_INPUT, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IDC_ARROW,
+    LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SendMessageW, SetWindowTextW, ShowWindow,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_INPUT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows_sys::w;
 
 use self::reveal::Reveal;
+use self::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 
 const WINDOW_CLASS: *const u16 = w!("CustomizeWindows.FastReveal.Prototype");
 const ENABLE_BUTTON: usize = 100;
 const SWITCH_CHECKBOX: usize = 101;
 const SAMPLE_POINTER: u32 = WM_APP + 1;
-const SWITCH_COMPLETE: u32 = WM_APP + 2;
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
@@ -108,53 +107,6 @@ struct Session {
     switch_event: Option<SwitchEvent>,
 }
 
-struct SwitchEvent(HWINEVENTHOOK);
-
-impl Drop for SwitchEvent {
-    fn drop(&mut self) {
-        // SAFETY: The non-null subscription belongs to the owning UI thread.
-        unsafe { UnhookWinEvent(self.0) };
-    }
-}
-
-unsafe extern "system" fn on_switch_end(
-    hook: HWINEVENTHOOK,
-    event: u32,
-    target: HWND,
-    _object: i32,
-    _child: i32,
-    _thread: u32,
-    _time: u32,
-) {
-    if event != EVENT_SYSTEM_SWITCHEND || target.is_null() {
-        return;
-    }
-    SESSION.with(|local| {
-        let Ok(slot) = local.try_borrow() else {
-            return;
-        };
-        let Some(session) = slot.as_ref() else {
-            return;
-        };
-        if session
-            .switch_event
-            .as_ref()
-            .is_some_and(|active| active.0 == hook)
-        {
-            // SAFETY: The destination HWND belongs to this UI thread. We queue
-            // opaque handles and leave all shell operations to window_proc.
-            unsafe {
-                PostMessageW(
-                    session.window,
-                    SWITCH_COMPLETE,
-                    hook as usize,
-                    target as isize,
-                )
-            };
-        }
-    });
-}
-
 impl Session {
     fn status(&self, message: &str) {
         let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
@@ -211,36 +163,24 @@ impl Session {
             self.status("Cần bật tự ẩn Taskbar trên bản dựng thử nghiệm trước.");
             return;
         }
-        // SAFETY: The callback has the WinEvent ABI and uses the same thread's
-        // message loop. OUTOFCONTEXT keeps it in this process.
-        let handle = unsafe {
-            SetWinEventHook(
-                EVENT_SYSTEM_SWITCHEND,
-                EVENT_SYSTEM_SWITCHEND,
-                null_mut(),
-                Some(on_switch_end),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            )
-        };
-        if handle.is_null() {
-            let error = io::Error::last_os_error();
-            self.stop_switch();
-            self.status(&format!("Không thể theo dõi Alt+Tab: {error}"));
-            return;
+        match SwitchEvent::start(self.window) {
+            Ok(event) => self.switch_event = Some(event),
+            Err(error) => {
+                self.stop_switch();
+                self.status(&format!("Không thể theo dõi Alt+Tab: {error}"));
+                return;
+            }
         }
-        self.switch_event = Some(SwitchEvent(handle));
         // SAFETY: This sets the owned Win32 checkbox to the checked state.
         unsafe { SendMessageW(self.switch_checkbox, BM_SETCHECK, 1, 0) };
         self.status("Taskbar sẽ thử hiện sau khi bạn thả Alt để chuyển ứng dụng.");
     }
 
-    fn process_switch(&mut self, hook: usize, target: HWND) {
+    fn process_switch(&mut self, generation: usize, target: HWND) {
         if !self
             .switch_event
             .as_ref()
-            .is_some_and(|active| active.0 as usize == hook)
+            .is_some_and(|active| active.accepts(generation))
         {
             return;
         }
