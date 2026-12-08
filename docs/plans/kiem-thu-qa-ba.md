@@ -240,6 +240,8 @@ Chạy ca shortcut và thư mục bằng tài khoản thường, với dữ li�
 | IC-12 | Trên tài khoản thường, chọn một ứng dụng Win32 chỉ có shortcut trong `%ProgramData%\Microsoft\Windows\Start Menu\Programs`, ví dụ bản cài cho mọi người dùng của một trình duyệt. | Mục bị khóa kèm lý do cần quyền quản trị. Không có thay đổi nào được ghi và mô-đun không tạo bản sao trong thư mục người dùng. |
 | IC-13 | Đổi biểu tượng một ứng dụng Win32 tự cập nhật. Buộc ứng dụng đó cập nhật hoặc cài lại cùng phiên bản để bộ cài ghi lại shortcut. Mở lại CustomizeWindows, dùng nút áp dụng lại, rồi Khôi phục. | Mô-đun không tự áp dụng lại. Giao diện báo đúng số mục đã trở về biểu tượng gốc. Sau khi áp dụng lại, mốc khôi phục mang giá trị mà bộ cài vừa ghi, và Khôi phục trả về đúng giá trị đó chứ không phải giá trị cũ. |
 
+Ngày 08/12/2026, trên Windows 11 26H2 x64 **26300.9974**, bản Release mở được trang Biểu tượng từ thanh bên với LocalAppData riêng. Các nút chọn mục và ICO sẵn sàng, Áp dụng và Khôi phục tắt khi chưa chọn mục. Kiểm thử bằng tệp mẫu xác nhận phần đọc ghi của IC-01, IC-02 và IC-03, gồm shortcut có đích đã mất và việc trả lại nguyên nội dung `desktop.ini`. Ca giả lập bộ cài ghi lại shortcut xác nhận phần mốc mới của IC-13 và khôi phục sau khi tệp ICO đã bị xóa. Kết quả Explorer hiển thị biểu tượng, bộ đệm Start, ghim MSIX, cập nhật ứng dụng thật và ma trận 25H2/26H2 còn chờ nghiệm thu.
+
 ## Chủ đề Windows
 
 Chạy TH-01, TH-02 và TH-06 đến TH-08 cho chủ đề cơ bản. TH-03 đến TH-05 và TH-09 dành cho phần mở rộng tương ứng. Ghi tên chủ đề và trạng thái màu nhấn trước mỗi ca. [Mô-đun C trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-c--chủ-đề-windows)

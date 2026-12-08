@@ -1,4 +1,5 @@
 mod desktop;
+mod icons;
 mod journal;
 mod reveal;
 mod switch_event;

@@ -10,7 +10,7 @@ Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người
 |---|---|---|---|
 | 1 | Taskbar cơ bản và preset File Explorer | AppBar, Registry theo tài khoản, mod Explorer theo bản dựng | Đang triển khai, chi tiết ở [các bước triển khai và nghiệm thu](#các-bước-triển-khai-và-nghiệm-thu) |
 | 2 | [Hình nền tĩnh](#hình-nền-tĩnh) | `IDesktopWallpaper`, dự phòng bằng `SPI_SETDESKWALLPAPER` cho ảnh dùng chung | Đã triển khai trang Hình nền. Chờ nghiệm thu trên máy mục tiêu |
-| 3 | [Biểu tượng shortcut và thư mục](#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục) | `IShellLink`, `desktop.ini` | Ưu tiên thứ hai. Biểu tượng hệ thống qua `Shell Icons` cần kiểm chứng riêng |
+| 3 | [Biểu tượng shortcut và thư mục](#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục) | `IShellLink`, `desktop.ini` | Đã triển khai trang Biểu tượng. Chờ nghiệm thu trên máy mục tiêu |
 | 4 | [Chủ đề Windows cơ bản](#mô-đun-c--chủ-đề-windows) | Sáng/tối và màu nhấn thủ công, xác minh với Settings và giao diện Windows | Ưu tiên thứ ba. Con trỏ, âm thanh và áp gói `.theme` là phần mở rộng |
 | Sau giai đoạn 4 | [Hình nền động](#hình-nền-động) | Tiến trình kết xuất riêng gắn vào `WorkerW` | Thử nghiệm theo bản dựng, dùng hình nền tĩnh khi không khả dụng |
 | Sau giai đoạn 4 | [Taskbar nâng cao](#mô-đun-d--taskbar-nâng-cao) | Theo dõi sự kiện cửa sổ và kiểm chứng riêng cơ chế đổi nền taskbar XAML | Thử nghiệm hiệu ứng riêng theo bản dựng |
@@ -283,6 +283,12 @@ Giai đoạn 3 ưu tiên hai nhóm người dùng có quyền ghi. Biểu tượ
 - **Biểu tượng hệ thống** như This PC, Thùng rác và Mạng cần thử riêng `Shell Icons` hoặc `DefaultIcon` theo CLSID cho từng mục và vị trí hiển thị. Dùng `SHChangeNotify` để thông báo thay đổi và xác minh bằng giao diện Explorer. [SHChangeNotify](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify)
 
 Người dùng nhập bộ biểu tượng từ tệp `.ico` hoặc một thư mục chứa `.ico`. Ứng dụng lưu bảng ánh xạ tên mục sang đường dẫn tệp trong LocalAppData và không sao chép tệp của người dùng. Áp dụng theo từng mục, không có thao tác đổi hàng loạt toàn hệ thống trong bản đầu của mô-đun.
+
+Trang **Biểu tượng** hỗ trợ shortcut `.lnk` có sẵn trong Desktop hoặc Start của tài khoản và thư mục cục bộ người dùng chọn. Tệp ICO được kiểm tra cấu trúc và khả năng mở qua Win32 trước khi ghi, với giới hạn 8 MiB. Danh sách ICO nhập từ thư mục dùng trong phiên hiện tại. Ánh xạ của các mục đã áp dụng và mốc gốc nằm trong `icons.bin` theo tài khoản. Mục dùng chung và vị trí hệ thống bị khóa. Tính năng khả dụng trên Windows 11 x64 nhóm bản dựng 26200 và 26300.
+
+Ứng dụng đọc lại mốc đã lưu trước lần ghi đầu tiên, kiểm tra kết quả rồi mới đánh dấu hoàn tất. Mốc gồm đường dẫn và chỉ số biểu tượng gốc của shortcut hoặc nội dung, thuộc tính của `desktop.ini` và trạng thái chỉ đọc của thư mục. Nếu lần ghi dở dang, ứng dụng giữ mốc để thử lại. Khi mở trang, danh sách kiểm tra thực tế và đếm shortcut cần áp dụng lại. **Áp dụng lại** lưu biểu tượng mà mục đang dùng làm mốc mới. Nút **Làm mới biểu tượng** yêu cầu Explorer cập nhật bộ đệm.
+
+Ứng dụng chỉ chạy COM và đọc các mục đã lưu khi mở trang hoặc có thao tác. Thay đổi dùng thêm binding Win32 trong crate hiện có. EXE Release x64 tăng từ 699.904 byte ở nhánh tích hợp UI lên 854.528 byte. Đo RAM, CPU và dung lượng gói ứng viên theo PF-01, PF-02 và PF-06.
 
 #### Ứng dụng mặc định của Windows
 
