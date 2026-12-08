@@ -204,7 +204,7 @@ Chạy WP-01 đến WP-05 và WP-13 cho hình nền tĩnh. Chạy WP-06 đến W
 
 | Mã | Thao tác | Kết quả mong đợi |
 |---|---|---|
-| WP-01 | Thử một màn hình, rồi hai màn hình khác DPI. Đặt ảnh cho từng màn hình, đọc lại và Khôi phục. | Mỗi màn hình nhận đúng ảnh. Giá trị đọc lại khớp Settings. Khôi phục trả ảnh gốc về đúng màn hình. |
+| WP-01 | Thử một màn hình, rồi hai màn hình khác DPI. Đặt ảnh cho từng màn hình, đọc lại và Khôi phục. Lặp lại khi ứng dụng chỉ đổi một màn hình và màn hình kia được đổi từ Settings. | Mỗi màn hình nhận đúng ảnh. Giá trị đọc lại khớp Settings. Khôi phục trả ảnh gốc về đúng màn hình và giữ ảnh đã đổi riêng ngoài ứng dụng. |
 | WP-02 | Lần lượt đặt cả sáu kiểu khớp ảnh với một ảnh nhỏ hơn và một ảnh lớn hơn màn hình. | Diện mạo khớp kiểu đã chọn. Màu nền desktop áp dụng ở các kiểu có viền. Có ảnh trước và sau. |
 | WP-03 | Bật trình chiếu theo một thư mục, đổi chu kỳ, rồi Khôi phục. | Ảnh đổi theo chu kỳ. Khôi phục trả về đúng trạng thái trước đó, gồm trường hợp trước đó cũng là trình chiếu. |
 | WP-04 | Đặt hình nền rồi xóa tệp ảnh gốc trước khi Khôi phục. | Ứng dụng báo không tìm thấy ảnh gốc và không tự đặt ảnh mặc định. Người dùng chọn được ảnh khác. |
@@ -216,7 +216,9 @@ Chạy WP-01 đến WP-05 và WP-13 cho hình nền tĩnh. Chạy WP-06 đến W
 | WP-10 | Kết thúc cưỡng chế tiến trình kết xuất. | Tiến trình khay phát hiện và trả desktop về hình nền tĩnh. Giao diện cho bật lại. |
 | WP-11 | Buộc đóng ứng dụng khi hình nền động đang bật rồi mở lại. | Mốc cho biết mô-đun đang bật. Ứng dụng không tự nạp lại và cho tắt sạch trước khi dùng tiếp, theo RV-16. |
 | WP-12 | Mở mô-đun trên một bản dựng chưa được xác nhận cho hình nền động. | Chỉ hình nền tĩnh khả dụng. Giao diện nêu lý do. Các mô-đun khác không bị ảnh hưởng. |
-| WP-13 | Giả lập `IDesktopWallpaper` không khả dụng. Thử đặt ảnh dùng chung rồi Khôi phục. Thử lại từ cấu hình có ảnh riêng từng màn hình hoặc trình chiếu khi không đọc được mốc đầy đủ. | Đường dự phòng chỉ đặt ảnh dùng chung khi lưu được mốc khôi phục có thể dùng. Đọc lại ảnh qua cơ chế khả dụng và xác nhận ảnh thực tế sau khi áp dụng và sau khi khôi phục. Khi thiếu mốc đầy đủ, ứng dụng giải thích và giữ trạng thái hiện tại. |
+| WP-13 | Giả lập `IDesktopWallpaper` không khả dụng. Với một màn hình và ảnh BMP gốc còn tồn tại, thử đặt BMP dùng chung rồi Khôi phục. Lặp lại với hai màn hình, một ảnh chỉ còn trong bộ nhớ đệm, hoặc với trình chiếu. | Đường dự phòng chỉ đặt ảnh dùng chung khi lưu được mốc khôi phục có thể dùng. Đọc lại ảnh qua SPI và xác nhận ảnh thực tế sau khi áp dụng và sau khi khôi phục. Khi thiếu mốc đầy đủ, ứng dụng giải thích và giữ trạng thái hiện tại. |
+
+Ngày 08/12/2026, phép thử chỉ đọc trên Explorer thật của Windows 11 26H2 x64 **26300.9974** xác nhận COM đọc được hai màn hình, chế độ Ảnh và kiểu Lấp đầy. Bản release x64 mở được trang Hình nền từ thanh bên trong hồ sơ LocalAppData riêng. Các nút chọn màn hình, ảnh, thư mục, kiểu khớp và màu nền sẵn sàng sau khi đọc. Khi chưa chọn thay đổi hoặc chưa có mốc, Áp dụng và Khôi phục tắt. Kiểm thử tự động xác nhận chọn ảnh theo ID màn hình, giữ lần đổi bên ngoài trên màn hình khác và đọc lại mốc có giá trị Registry chưa thiết lập. BA-13 và các ca WP còn cần kiểm tra áp dụng và khôi phục ảnh, trình chiếu, rút màn hình, SPI và đối chiếu giao diện Settings trên 25H2 và 26H2 x64.
 
 ## Biểu tượng ứng dụng và thư mục
 

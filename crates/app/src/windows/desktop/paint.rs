@@ -1,6 +1,7 @@
 use std::ptr::{copy_nonoverlapping, null_mut};
 
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
+use customize_windows_core::wallpaper::{Source, SourceChoice};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -932,6 +933,94 @@ impl Canvas {
         );
     }
 
+    fn wallpaper(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let panel = &desktop.wallpaper;
+        let view = panel.view.as_ref();
+        self.label(
+            Rect(x + 174, 136, width - 174, 34),
+            &panel.monitor_text(),
+            14,
+            400,
+            INK,
+        );
+        let source = match (&panel.changes.source, view.map(|view| &view.state.source)) {
+            (Some(SourceChoice::Picture { path, .. }), _) => {
+                format!("Ảnh chờ áp dụng · {}", path.display())
+            }
+            (Some(SourceChoice::Slideshow(slide)), _) => {
+                format!("Trình chiếu chờ áp dụng · {}", slide.items[0].display())
+            }
+            (None, Some(Source::Slideshow(slide))) => {
+                format!("Trình chiếu · {}", slide.items[0].display())
+            }
+            (None, Some(Source::Pictures(pictures))) => {
+                let path = panel
+                    .monitor
+                    .as_ref()
+                    .and_then(|id| pictures.get(id))
+                    .or_else(|| {
+                        let first = pictures.values().next()?;
+                        pictures.values().all(|path| path == first).then_some(first)
+                    });
+                path.map_or_else(
+                    || "Ảnh riêng theo màn hình".into(),
+                    |path| format!("Ảnh đang dùng · {}", path.display()),
+                )
+            }
+            (None, Some(Source::Solid)) => "Windows đang dùng nền màu".into(),
+            _ => String::new(),
+        };
+        self.label(Rect(x, 232, width, 36), &source, 14, 400, INK);
+        if let Some(position) = panel.selected_position() {
+            self.label(
+                Rect(x + 174, 298, width - 174, 34),
+                super::wallpaper::position_label(position),
+                14,
+                400,
+                INK,
+            );
+        }
+        if let Some(color) = panel.selected_color() {
+            let rgb = ((color & 0xff) << 16) | (color & 0xff00) | (color >> 16);
+            self.card(Rect(x + 174, 359, 24, 24), rgb, LINE, 4);
+            self.label(
+                Rect(x + 209, 354, width - 209, 34),
+                &format!("#{rgb:06X}"),
+                14,
+                400,
+                INK,
+            );
+        }
+        if let Some(interval) = panel.interval_text() {
+            self.label(Rect(x + 174, 410, width - 174, 34), &interval, 14, 400, INK);
+        }
+        if let Some(slide) = panel.slide() {
+            self.label(
+                Rect(x + 174, 466, width - 174, 34),
+                if slide.shuffle {
+                    "Ngẫu nhiên"
+                } else {
+                    "Theo thứ tự"
+                },
+                14,
+                400,
+                INK,
+            );
+        }
+        let note = if panel.busy() {
+            "Đang xử lý hình nền…"
+        } else if !panel.status.is_empty() {
+            &panel.status
+        } else if view.is_some_and(|view| view.pending) {
+            "Lần ghi trước bị gián đoạn. Mốc khôi phục vẫn còn."
+        } else if view.is_some_and(|view| view.fallback) {
+            "COM không khả dụng. Bạn có thể đặt một ảnh BMP dùng chung."
+        } else {
+            ""
+        };
+        self.label(Rect(x, footer - 46, width, 30), note, 14, 400, MUTED);
+    }
+
     fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
         let mut rows: Vec<_> = Setting::ALL
             .into_iter()
@@ -1216,6 +1305,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let title = match desktop.page {
         Page::Taskbar => "Taskbar",
         Page::Explorer => "File Explorer",
+        Page::Wallpaper => "Hình nền tĩnh",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
         Page::Appearance => "Cài đặt",
@@ -1238,6 +1328,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             canvas.taskbar(desktop, x, width, footer);
         }
         Page::Explorer => canvas.explorer(desktop, x, width, footer),
+        Page::Wallpaper => canvas.wallpaper(desktop, x, width, footer),
         Page::Restore => canvas.restore(desktop, x, width, footer),
         Page::Background => {
             canvas.text(

@@ -1,7 +1,9 @@
 mod desktop;
+mod journal;
 mod reveal;
 mod switch_event;
 mod taskbar_settings;
+mod wallpaper;
 
 use std::cell::RefCell;
 use std::io;
