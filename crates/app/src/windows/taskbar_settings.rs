@@ -1,8 +1,7 @@
 //! Win32 Taskbar settings and the per-user restore journal.
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -14,9 +13,6 @@ use customize_windows_core::taskbar_settings::{
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-};
 use windows_sys::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Shell::{ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
@@ -25,6 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::w;
 
+pub(super) use super::journal::directory;
 use super::reveal;
 
 const PERSONALIZE: *const u16 =
@@ -202,7 +199,7 @@ fn write_auto_hide(value: Value) -> io::Result<()> {
     Ok(())
 }
 
-fn registry_result(status: u32) -> io::Result<()> {
+pub(super) fn registry_result(status: u32) -> io::Result<()> {
     if status == ERROR_SUCCESS {
         Ok(())
     } else {
@@ -210,7 +207,11 @@ fn registry_result(status: u32) -> io::Result<()> {
     }
 }
 
-fn read_dword(root: HKEY, path: *const u16, name: *const u16) -> io::Result<Option<u32>> {
+pub(super) fn read_dword(
+    root: HKEY,
+    path: *const u16,
+    name: *const u16,
+) -> io::Result<Option<u32>> {
     let mut data = 0u32;
     let mut bytes = size_of::<u32>() as u32;
     // SAFETY: All names are static and the initialized DWORD buffer has its
@@ -273,7 +274,7 @@ fn write_dword(path: *const u16, name: *const u16, value: Value) -> io::Result<(
     registry_result(status)
 }
 
-fn notify_shell(section: *const u16) {
+pub(super) fn notify_shell(section: *const u16) {
     // SAFETY: All callers pass a static, NUL-terminated UTF-16 section name.
     // The transaction already runs on a worker so listeners can be waited on.
     unsafe {
@@ -287,13 +288,6 @@ fn notify_shell(section: *const u16) {
             null_mut(),
         );
     }
-}
-
-pub(super) fn directory() -> io::Result<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|path| !path.is_empty())
-        .map(|path| PathBuf::from(path).join("CustomizeWindows"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Không tìm thấy LocalAppData"))
 }
 
 fn invalid() -> io::Error {
@@ -438,38 +432,7 @@ impl Transaction for LockedSettings {
 
     fn save(&self, records: &Records) -> io::Result<()> {
         let bytes = encode_records(records);
-        let temp = self.path.with_extension("tmp");
-        {
-            let mut file = File::create(&temp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-        }
-        let wide = |path: &Path| {
-            path.as_os_str()
-                .encode_wide()
-                .chain([0])
-                .collect::<Vec<_>>()
-        };
-        // SAFETY: Both paths are NUL-terminated and remain valid through this
-        // synchronous same-directory replacement. The exclusive lock is held.
-        if unsafe {
-            MoveFileExW(
-                wide(&temp).as_ptr(),
-                wide(&self.path).as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        // Mốc phải đọc lại được trước khi ghi thay đổi đầu tiên (ca RV-15).
-        if fs::read(&self.path)? != bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Mốc khôi phục đọc lại không khớp",
-            ));
-        }
-        Ok(())
+        super::journal::write_verified(&self.path, &bytes)
     }
 }
 

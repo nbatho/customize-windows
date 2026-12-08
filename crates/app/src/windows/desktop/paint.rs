@@ -1,13 +1,10 @@
 use std::ptr::{copy_nonoverlapping, null_mut};
 
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
+use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
-use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::w;
 
 use super::frame::Viewport;
@@ -158,23 +155,9 @@ pub(super) struct SidebarPalette {
 
 impl SidebarPalette {
     pub(super) fn read(dark: bool) -> Self {
-        let size = std::mem::size_of::<HIGHCONTRASTW>() as u32;
-        let mut contrast = HIGHCONTRASTW {
-            cbSize: size,
-            ..HIGHCONTRASTW::default()
-        };
-        // SAFETY: The output has the size supplied in cbSize. Only dwFlags is
-        // read. User32 retains the scheme pointer, as noted by .NET's
-        // PInvokeCore.SystemParametersInfo wrapper.
+        // SAFETY: GetSysColor reads the palette of the active contrast theme.
         unsafe {
-            if SystemParametersInfoW(
-                SPI_GETHIGHCONTRAST,
-                size,
-                (&mut contrast as *mut HIGHCONTRASTW).cast(),
-                0,
-            ) != 0
-                && contrast.dwFlags & HCF_HIGHCONTRASTON != 0
-            {
+            if super::super::theme::high_contrast().unwrap_or(false) {
                 let rail = GetSysColor(COLOR_WINDOW);
                 let text = GetSysColor(COLOR_WINDOWTEXT);
                 let selected_text = GetSysColor(COLOR_HIGHLIGHTTEXT);
@@ -198,11 +181,8 @@ impl SidebarPalette {
         // the neutral background, then over the rail for interactive items.
         let rail = blend(base, text, 35);
         let selection = blend(rail, text, 85);
-        let mut accent = 0;
-        let mut opaque = 0;
-        // SAFETY: Both out parameters are writable until the call returns.
-        let result = unsafe { DwmGetColorizationColor(&mut accent, &mut opaque) };
-        let accent = accent & 0xff_ffff;
+        let effective = super::super::theme::effective_color();
+        let accent = effective.unwrap_or(0);
         let (accent_luminance, selection_luminance) = (luminance(accent), luminance(selection));
         let contrast = (accent_luminance.max(selection_luminance) + 0.05)
             / (accent_luminance.min(selection_luminance) + 0.05);
@@ -213,7 +193,7 @@ impl SidebarPalette {
             selection: color(selection),
             text: color(text),
             selected_text: color(text),
-            indicator: color(if result >= 0 && contrast >= 3.0 {
+            indicator: color(if effective.is_some() && contrast >= 3.0 {
                 accent
             } else {
                 fallback
@@ -928,6 +908,96 @@ impl Canvas {
         );
     }
 
+    fn theme(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let panel = &desktop.theme;
+        for (setting, title, y) in [
+            (ThemeSetting::Apps, "Chế độ cho ứng dụng Windows", 118),
+            (ThemeSetting::System, "Chế độ cho hệ thống Windows", 236),
+        ] {
+            self.card(Rect(x, y, width, 106), WHITE, LINE, 6);
+            self.label(Rect(x + 14, y + 7, width - 28, 30), title, 16, 600, INK);
+            let status = match panel.current(setting) {
+                Some(ThemeValue::Mode(Some(1))) => "Hiện tại · Sáng",
+                Some(ThemeValue::Mode(Some(0))) => "Hiện tại · Tối",
+                Some(ThemeValue::Mode(None)) => "Hiện tại · Mặc định Windows",
+                _ => "",
+            };
+            self.label(Rect(x + 14, y + 35, width - 28, 19), status, 13, 400, MUTED);
+            self.theme_row_status(panel, setting, Rect(x + 378, y + 60, width - 392, 34));
+        }
+        self.card(Rect(x, 354, width, 125), WHITE, LINE, 6);
+        self.label(
+            Rect(x + 14, 361, width - 28, 30),
+            "Màu nhấn Windows",
+            16,
+            600,
+            INK,
+        );
+        let effective = panel.view.as_ref().and_then(|view| view.effective_color);
+        if let Some(accent) = panel.accent() {
+            let configured = accent.selected_rgb();
+            let current = if accent.is_automatic() {
+                effective.or(configured)
+            } else {
+                configured
+            };
+            let shown = panel.draft.or(current);
+            if let Some(rgb) = shown {
+                self.card(Rect(x + 14, 398, 22, 22), rgb, LINE, 4);
+            }
+            let code =
+                |color: Option<u32>| color.map(|rgb| format!(" #{rgb:06X}")).unwrap_or_default();
+            let current = match accent.automatic {
+                Some(1) => format!("Tự động theo hình nền{}", code(current)),
+                Some(0) => format!(
+                    "Thủ công{}{}",
+                    code(current),
+                    if effective.is_some() && current != effective {
+                        format!(" · DWM đang báo{}", code(effective))
+                    } else {
+                        String::new()
+                    }
+                ),
+                _ => format!("Mặc định Windows{}", code(effective.or(current))),
+            };
+            let draft = panel.draft.map_or(current.clone(), |rgb| {
+                format!("Chờ áp dụng #{rgb:06X} · Hiện tại {current}")
+            });
+            self.label(Rect(x + 44, 394, width - 58, 27), &draft, 14, 400, MUTED);
+        }
+        self.theme_row_status(
+            panel,
+            ThemeSetting::Accent,
+            Rect(x + 378, 432, width - 392, 34),
+        );
+        let message = if panel.busy() {
+            "Đang đọc hoặc ghi chủ đề Windows…"
+        } else {
+            &panel.message
+        };
+        self.label(
+            Rect(x, footer - 53, width, 30),
+            message,
+            14,
+            400,
+            if panel.failed { AMBER } else { MUTED },
+        );
+    }
+
+    fn theme_row_status(&self, panel: &super::theme::Panel, setting: ThemeSetting, rect: Rect) {
+        let Some(row) = panel.row(setting) else {
+            return;
+        };
+        let status = row.unavailable.as_deref().unwrap_or(if row.conflict {
+            "Đã thay đổi bên ngoài. Mốc vẫn được giữ."
+        } else if row.pending {
+            "Lần ghi trước chưa hoàn tất. Có thể thử khôi phục."
+        } else {
+            ""
+        });
+        self.label(rect, status, 13, 400, AMBER);
+    }
+
     fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
         let mut rows: Vec<_> = Setting::ALL
             .into_iter()
@@ -1209,6 +1279,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let title = match desktop.page {
         Page::Taskbar => "Taskbar",
         Page::Explorer => "File Explorer",
+        Page::Theme => "Chủ đề Windows",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
         Page::Appearance => "Cài đặt",
@@ -1231,6 +1302,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             canvas.taskbar(desktop, x, width, footer);
         }
         Page::Explorer => canvas.explorer(desktop, x, width, footer),
+        Page::Theme => canvas.theme(desktop, x, width, footer),
         Page::Restore => canvas.restore(desktop, x, width, footer),
         Page::Background => {
             canvas.text(
