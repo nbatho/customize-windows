@@ -38,7 +38,8 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Tự ẩn, hiện nhanh, Alt+Tab và hiệu ứng Windows | BA-02 đến BA-03, TB-01 đến TB-25 |
 | Năm tùy chọn Taskbar của bản đầu | BA-04 đến BA-06, TS-01 đến TS-10, RV-02, RV-05 |
 | Preset Gọn và Làm việc | BA-04 đến BA-07, PS-01 đến PS-12, TS-01 đến TS-10, RV-01 đến RV-05 |
-| Giao diện Explorer theo bản dựng | BA-08 đến BA-09, EX-01 đến EX-15, UI-13 |
+| Giao diện Explorer theo bản dựng | BA-08 đến BA-09, EX-01 đến EX-16, UI-13 |
+| Start và Trung tâm thông báo | SN-01 đến SN-04 |
 | Khôi phục và thông báo lỗi | BA-06 đến BA-07, BA-11, RV-01 đến RV-16 |
 | Giao diện native, chạy nền và khả năng tiếp cận | BA-10, BA-12, UI-01 đến UI-13 |
 | RAM, CPU khi chạy nền và dung lượng tệp | PF-01 đến PF-06 và bước đo bộ cài sau khi ký |
@@ -198,6 +199,18 @@ Lịch sử Windows Update xác nhận build 26300.9974 đi cùng **KB5132061**.
 | EX-13 | Mở ứng dụng trên bản dựng không có trong danh sách đã xác nhận. | Mod không tải và không sửa giao diện Explorer. Taskbar vẫn có thể dùng và khôi phục. |
 | EX-14 | Dùng cấu hình cũ có preset bật trên bản chưa xác nhận sau cập nhật. | Preset cũ không tự áp dụng. Ứng dụng nêu lý do và vẫn mở được. |
 | EX-15 | Tạo xung đột có thể nhận biết với một công cụ chỉnh giao diện khác. | Ứng dụng dùng giao diện Windows hoặc báo giới hạn. Explorer vẫn hoạt động và có thể khôi phục. |
+| EX-16 | Trên bản chưa xác nhận, xem preset Xanh chàm, bấm **Mở File Explorer** rồi quay lại Taskbar. | Ba vùng minh họa được ghi rõ và **Áp dụng preset** bị khóa. Cửa sổ mở ở **This PC** với giao diện Windows. Trang khôi phục Taskbar vẫn mở được từ Taskbar. |
+
+## Start và Trung tâm thông báo
+
+Chạy SN-01 đến SN-04 và EX-16 trên Windows 11 25H2 và 26H2 x64 bằng tài khoản thường. Ghi số bản dựng và trạng thái quản lý thiết bị. Các ca này chờ kiểm thử. EX-01 đến EX-12 và các ca cần bật preset chỉ chạy khi có ứng viên preset riêng. [Mô-đun E trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-e--start-trung-tâm-thông-báo-và-file-explorer)
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| SN-01 | Từ trang **Start và Trung tâm thông báo**, bấm **Mở cài đặt Start** rồi đối chiếu trang cài đặt với ghi chú trong ứng dụng. | Windows mở **Cá nhân hóa > Start**. Ứng dụng giải thích chính sách ghim và chỉ dẫn tới tùy chọn hệ thống nếu có. Việc mở trang giữ nguyên cài đặt và mục ghim. |
+| SN-02 | Bấm **Mở cài đặt thông báo** khi hệ thống đang bật hoặc tắt Không làm phiền. | Windows mở **Hệ thống > Thông báo**. Việc mở trang giữ nguyên cài đặt hiện tại. |
+| SN-03 | Dùng Tab và Enter để mở cả hai trang cài đặt. Thu gọn rồi mở lại thanh bên, đổi giao diện sang tối và kiểm tra ở DPI 150%. | Điều hướng đúng trang, tiêu điểm nhìn thấy được và đọc được toàn bộ hướng dẫn. Các điều khiển Taskbar và File Explorer vẫn dùng được. |
+| SN-04 | Giả lập Windows từ chối lệnh mở một trong hai trang, đóng hộp báo lỗi rồi dùng nút còn lại. | Hộp thoại nêu đúng trang lỗi và chỉ đường mở thủ công. Nút còn lại vẫn hoạt động. |
 
 ## Hình nền tĩnh và động
 
@@ -315,7 +328,7 @@ Ba lượt hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, xác nh
 
 Trên bản dựng 26300.9974, kiểm tra tự động đọc alpha của cửa sổ Win32 từ 209 xuống 204 khi giảm Opacity từ 82% xuống 80%.
 
-Kiểm tra bốn mục thanh bên cùng trang Khôi phục mở từ nút ở chân trang Taskbar, thu/mở thanh bên, trạng thái khóa của hai nút preset khi chưa có tùy chọn nào qua bộ ca TS, mở trang Taskbar của Windows và kiểm tra trạng thái Explorer chưa hỗ trợ. Trong **Cài đặt**, kéo thanh độ mờ hoặc dùng nút tăng/giảm và kiểm tra thanh tiêu đề, thanh bên, các nút và nền cùng đổi độ mờ. Chọn **Sáng** hoặc **Tối**, thoát rồi mở lại để kiểm tra lưu lựa chọn. Kiểm tra phạm vi 20–100%, điều hướng bàn phím và thao tác ở mức mờ nhất. Trang Khôi phục khóa nút khi chưa có mục cần khôi phục. Trên trang Taskbar, kiểm tra dòng tóm tắt số mục có thể khôi phục, và dải xem trước đổi theo từng lựa chọn đang chờ: căn trái hoặc căn giữa, bốn kiểu Search, ba mức gộp nút, ẩn hiện Widgets và Task View. Khi có lưu ý hoặc thông báo lỗi chiếm chỗ, dải xem trước ẩn đi và phần chữ vẫn đọc đủ. Nếu hệ thống không đăng ký được biểu tượng khay, ứng dụng khóa nút **Thu về khay** và cho phép đóng để thoát.
+Kiểm tra các mục thanh bên cùng trang Khôi phục mở từ nút ở chân trang Taskbar, thu/mở thanh bên, trạng thái khóa của hai nút preset khi chưa có tùy chọn nào qua bộ ca TS, mở trang Taskbar của Windows và kiểm tra trạng thái Explorer chưa hỗ trợ. Trong **Cài đặt**, kéo thanh độ mờ hoặc dùng nút tăng/giảm và kiểm tra thanh tiêu đề, thanh bên, các nút và nền cùng đổi độ mờ. Chọn **Sáng** hoặc **Tối**, thoát rồi mở lại để kiểm tra lưu lựa chọn. Kiểm tra phạm vi 20–100%, điều hướng bàn phím và thao tác ở mức mờ nhất. Trang Khôi phục khóa nút khi chưa có mục cần khôi phục. Trên trang Taskbar, kiểm tra dòng tóm tắt số mục có thể khôi phục, và dải xem trước đổi theo từng lựa chọn đang chờ: căn trái hoặc căn giữa, bốn kiểu Search, ba mức gộp nút, ẩn hiện Widgets và Task View. Khi có lưu ý hoặc thông báo lỗi chiếm chỗ, dải xem trước ẩn đi và phần chữ vẫn đọc đủ. Nếu hệ thống không đăng ký được biểu tượng khay, ứng dụng khóa nút **Thu về khay** và cho phép đóng để thoát.
 
 Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã chuyển qua bốn trang, kiểm tra nút áp dụng Explorer bị khóa, thu cửa sổ về khay, mở lại cửa sổ đang chạy bằng lần khởi chạy thứ hai và thoát từ trang Chạy nền. Kết quả xác nhận một phần UI-01, UI-02, UI-03 và UI-05. Kiểm thử trực tiếp biểu tượng và menu khay, khởi động lại Explorer, Narrator, độ tương phản và các mức DPI vẫn cần thực hiện theo bảng bên dưới.
 
@@ -328,7 +341,7 @@ Ngày 07/12/2026, kiểm tra thanh bên trên Windows 11 26H2 x64, bản dựng 
 | UI-03 | Chọn Thoát từ menu khay rồi theo dõi tiến trình. | Tiến trình và biểu tượng khay kết thúc. Các thao tác khôi phục đã phát sinh được xử lý theo luồng đã định. |
 | UI-04 | Khởi động lại Explorer khi ứng dụng ở khay. | Biểu tượng xuất hiện lại một lần. Menu mở và hoạt động. |
 | UI-05 | Mở ứng dụng lần hai từ Start khi một phiên đang chạy. | Cửa sổ của phiên hiện tại được đưa ra. Có một phiên quản lý cài đặt. |
-| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. Thu gọn rồi mở lại thanh bên, sau đó mở trang Khôi phục từ Taskbar. | Thứ tự Tab dễ theo dõi, tiêu điểm nhìn thấy được. Tab bỏ qua các mục điều hướng ẩn khi thu gọn, rồi đi lại qua bốn mục đúng thứ tự khi mở. Trang Khôi phục đánh dấu Taskbar và giữ tiêu điểm ở một điều khiển hiện có. |
+| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. Thu gọn rồi mở lại thanh bên, sau đó mở trang Khôi phục từ Taskbar. | Thứ tự Tab dễ theo dõi, tiêu điểm nhìn thấy được. Tab bỏ qua các mục điều hướng ẩn khi thu gọn, rồi đi qua các mục theo thứ tự hiển thị khi mở. Trang Khôi phục đánh dấu Taskbar và giữ tiêu điểm ở một điều khiển hiện có. |
 | UI-07 | Dùng Narrator đọc nhóm chức năng, công tắc và thông báo lỗi. | Tên, trạng thái điều khiển và lý do mục không khả dụng được đọc rõ. |
 | UI-08 | Đặt DPI 100%, 150% và 200%, dùng thêm màn hình có DPI khác và thử kích thước cửa sổ nhỏ nhất. | Các nhãn, nút áp dụng và nút khôi phục vẫn đọc và bấm được. Mép thanh bên bám đúng biên nội dung ở cả hai chế độ. |
 | UI-09 | Thử chế độ sáng, tối và tương phản cao cho cửa sổ chính. Đổi màu nhấn trong Windows khi ứng dụng đang mở. | Thanh bên phân biệt được mục đang chọn và tiêu điểm. Vạch nhấn cập nhật theo Windows khi đủ tương phản, dùng màu thay thế dễ thấy khi cần, và theo bảng màu hệ thống trong chế độ tương phản cao. Các nhãn và lỗi vẫn đọc được. |
