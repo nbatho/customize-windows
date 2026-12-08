@@ -48,6 +48,7 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Phần mở rộng biểu tượng hệ thống và chủ đề | IC-04, TH-03 đến TH-05, TH-09. Chạy ca xung đột, tương phản cao và chủ đề người dùng tương ứng với phần được phát hành. |
 | Hình nền động theo bản dựng | BA-14, WP-06 đến WP-12, PF-07, PF-08, RV-15, RV-16 |
 | Hiệu ứng nền taskbar theo bản dựng | TA-01 đến TA-04 |
+| Đồng hồ trên desktop | WD-01 đến WD-06 |
 | Windows mục tiêu và tài khoản người dùng | SM-01 đến SM-06, ma trận môi trường |
 | Bộ cài tải trực tiếp và Smart App Control | Kiểm tra sau khi có bộ cài đã ký |
 
@@ -298,7 +299,7 @@ Ba lượt hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, xác nh
 
 Trên bản dựng 26300.9974, kiểm tra tự động đọc alpha của cửa sổ Win32 từ 209 xuống 204 khi giảm Opacity từ 82% xuống 80%.
 
-Kiểm tra bốn mục thanh bên cùng trang Khôi phục mở từ nút ở chân trang Taskbar, thu/mở thanh bên, trạng thái khóa của hai nút preset khi chưa có tùy chọn nào qua bộ ca TS, mở trang Taskbar của Windows và kiểm tra trạng thái Explorer chưa hỗ trợ. Trong **Cài đặt**, kéo thanh độ mờ hoặc dùng nút tăng/giảm và kiểm tra thanh tiêu đề, thanh bên, các nút và nền cùng đổi độ mờ. Chọn **Sáng** hoặc **Tối**, thoát rồi mở lại để kiểm tra lưu lựa chọn. Kiểm tra phạm vi 20–100%, điều hướng bàn phím và thao tác ở mức mờ nhất. Trang Khôi phục khóa nút khi chưa có mục cần khôi phục. Trên trang Taskbar, kiểm tra dòng tóm tắt số mục có thể khôi phục, và dải xem trước đổi theo từng lựa chọn đang chờ: căn trái hoặc căn giữa, bốn kiểu Search, ba mức gộp nút, ẩn hiện Widgets và Task View. Khi có lưu ý hoặc thông báo lỗi chiếm chỗ, dải xem trước ẩn đi và phần chữ vẫn đọc đủ. Nếu hệ thống không đăng ký được biểu tượng khay, ứng dụng khóa nút **Thu về khay** và cho phép đóng để thoát.
+Kiểm tra các mục thanh bên cùng trang Khôi phục mở từ nút ở chân trang Taskbar, thu/mở thanh bên, trạng thái khóa của hai nút preset khi chưa có tùy chọn nào qua bộ ca TS, mở trang Taskbar của Windows và kiểm tra trạng thái Explorer chưa hỗ trợ. Trong **Cài đặt**, kéo thanh độ mờ hoặc dùng nút tăng/giảm và kiểm tra thanh tiêu đề, thanh bên, các nút và nền cùng đổi độ mờ. Chọn **Sáng** hoặc **Tối**, thoát rồi mở lại để kiểm tra lưu lựa chọn. Kiểm tra phạm vi 20–100%, điều hướng bàn phím và thao tác ở mức mờ nhất. Trang Khôi phục khóa nút khi chưa có mục cần khôi phục. Trên trang Taskbar, kiểm tra dòng tóm tắt số mục có thể khôi phục, và dải xem trước đổi theo từng lựa chọn đang chờ: căn trái hoặc căn giữa, bốn kiểu Search, ba mức gộp nút, ẩn hiện Widgets và Task View. Khi có lưu ý hoặc thông báo lỗi chiếm chỗ, dải xem trước ẩn đi và phần chữ vẫn đọc đủ. Nếu hệ thống không đăng ký được biểu tượng khay, ứng dụng khóa nút **Thu về khay** và cho phép đóng để thoát.
 
 Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã chuyển qua bốn trang, kiểm tra nút áp dụng Explorer bị khóa, thu cửa sổ về khay, mở lại cửa sổ đang chạy bằng lần khởi chạy thứ hai và thoát từ trang Chạy nền. Kết quả xác nhận một phần UI-01, UI-02, UI-03 và UI-05. Kiểm thử trực tiếp biểu tượng và menu khay, khởi động lại Explorer, Narrator, độ tương phản và các mức DPI vẫn cần thực hiện theo bảng bên dưới.
 
@@ -311,7 +312,7 @@ Ngày 07/12/2026, kiểm tra thanh bên trên Windows 11 26H2 x64, bản dựng 
 | UI-03 | Chọn Thoát từ menu khay rồi theo dõi tiến trình. | Tiến trình và biểu tượng khay kết thúc. Các thao tác khôi phục đã phát sinh được xử lý theo luồng đã định. |
 | UI-04 | Khởi động lại Explorer khi ứng dụng ở khay. | Biểu tượng xuất hiện lại một lần. Menu mở và hoạt động. |
 | UI-05 | Mở ứng dụng lần hai từ Start khi một phiên đang chạy. | Cửa sổ của phiên hiện tại được đưa ra. Có một phiên quản lý cài đặt. |
-| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. Thu gọn rồi mở lại thanh bên, sau đó mở trang Khôi phục từ Taskbar. | Thứ tự Tab dễ theo dõi, tiêu điểm nhìn thấy được. Tab bỏ qua các mục điều hướng ẩn khi thu gọn, rồi đi lại qua bốn mục đúng thứ tự khi mở. Trang Khôi phục đánh dấu Taskbar và giữ tiêu điểm ở một điều khiển hiện có. |
+| UI-06 | Đi qua nút, nhóm chức năng và menu khay chỉ bằng bàn phím. Thu gọn rồi mở lại thanh bên, sau đó mở trang Khôi phục từ Taskbar. | Thứ tự Tab dễ theo dõi, tiêu điểm nhìn thấy được. Tab bỏ qua các mục điều hướng ẩn khi thu gọn, rồi đi qua các mục theo thứ tự hiển thị khi mở. Trang Khôi phục đánh dấu Taskbar và giữ tiêu điểm ở một điều khiển hiện có. |
 | UI-07 | Dùng Narrator đọc nhóm chức năng, công tắc và thông báo lỗi. | Tên, trạng thái điều khiển và lý do mục không khả dụng được đọc rõ. |
 | UI-08 | Đặt DPI 100%, 150% và 200%, dùng thêm màn hình có DPI khác và thử kích thước cửa sổ nhỏ nhất. | Các nhãn, nút áp dụng và nút khôi phục vẫn đọc và bấm được. Mép thanh bên bám đúng biên nội dung ở cả hai chế độ. |
 | UI-09 | Thử chế độ sáng, tối và tương phản cao cho cửa sổ chính. Đổi màu nhấn trong Windows khi ứng dụng đang mở. | Thanh bên phân biệt được mục đang chọn và tiêu điểm. Vạch nhấn cập nhật theo Windows khi đủ tương phản, dùng màu thay thế dễ thấy khi cần, và theo bảng màu hệ thống trong chế độ tương phản cao. Các nhãn và lỗi vẫn đọc được. |
@@ -319,6 +320,19 @@ Ngày 07/12/2026, kiểm tra thanh bên trên Windows 11 26H2 x64, bản dựng 
 | UI-11 | Khi preset Explorer bật, mở rồi đóng lặp lại cửa sổ chính và menu khay. | Cửa sổ và menu vẫn dùng được, chỉ có một biểu tượng khay và trạng thái preset nhất quán. |
 | UI-12 | Thử khi máy khóa rồi mở khóa, hoặc ngủ rồi thức dậy. | Khay và cửa sổ mở lại được. Trạng thái được đọc lại mà không nhân đôi biểu tượng. |
 | UI-13 | Xem thông báo trên bản chưa hỗ trợ Explorer, rồi dùng áp dụng và khôi phục Taskbar. | Người dùng hiểu phần nào đang khả dụng và hoàn tất Taskbar bình thường. |
+
+## Widget desktop
+
+Chạy WD-01 đến WD-06 trên Windows 11 25H2 và 26H2 x64. Ghi phiên bản, số bản dựng, DPI, định dạng vùng và cấu hình màn hình. Các ca dưới đây chờ kiểm thử.
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| WD-01 | Bật đồng hồ từ trang **Widget desktop**, thu ứng dụng về khay, tắt và bật lại qua menu khay, rồi thoát và mở lại. | Mỗi lần bật có đúng một đồng hồ. Thu về khay giữ widget hoạt động. Tắt hoặc thoát dọn cửa sổ và bộ hẹn giờ. Phiên mới mặc định tắt. |
+| WD-02 | Quan sát qua một lần đổi phút và qua nửa đêm. Đổi định dạng 12/24 giờ, vùng và múi giờ, rồi đưa Windows vào chế độ ngủ và đánh thức. | Ngày giờ khớp giờ địa phương và định dạng Windows, cập nhật ở đầu phút hoặc sau khi hệ thống báo thay đổi. |
+| WD-03 | Đặt một shortcut dưới widget, sau đó thử bấm, kéo chọn và mở menu ngữ cảnh tại vị trí đó. Mở thêm cửa sổ thường và thử Windows+D. | Cửa sổ ứng dụng khác có thể che widget. Chuột đến được biểu tượng và desktop. Widget không lấy tiêu điểm hay xuất hiện trong Alt+Tab hoặc Taskbar. Ghi lại trạng thái hiển thị của widget khi chuyển qua Windows+D. |
+| WD-04 | Đổi màn hình chính, thử DPI 100%, 150%, 200%, đổi vùng làm việc và bật chủ đề tương phản cao. | Đồng hồ nằm gọn ở góc trên bên phải vùng làm việc của màn hình chính. Ngày giờ vẫn đọc được và màu bám cài đặt tương phản Windows. |
+| WD-05 | Đo RAM và CPU trong 10 phút khi tắt rồi bật widget với ứng dụng ở khay. Sau đó tắt lại, đối chiếu chu kỳ thức dậy và kích thước bản release với bản nền. | Khi bật, chỉ làm mới theo phút và sự kiện. Khi tắt lại, không còn lượt thức dậy do widget. Ghi chênh lệch RAM, CPU và dung lượng theo PF-01, PF-02 và PF-06. |
+| WD-06 | Mở trên bản dựng ngoài phạm vi. Trên bản dựng mục tiêu, giả lập lỗi tạo cửa sổ hoặc bộ hẹn giờ rồi thử bật lại. | Bản ngoài phạm vi khóa nút và nêu điều kiện. Khi khởi tạo lỗi, không để lại cửa sổ hay trạng thái bật và lần thử lại vẫn khả dụng. |
 
 ## RAM, CPU và dung lượng trước đóng gói
 

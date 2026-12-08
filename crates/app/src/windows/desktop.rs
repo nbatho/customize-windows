@@ -1,5 +1,6 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
 mod appearance;
+mod clock;
 mod fast;
 mod frame;
 mod paint;
@@ -89,10 +90,13 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::TaskView,
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
+const WIDGETS: usize = 220;
+const TOGGLE_CLOCK: usize = 221;
 
-const NAV_ITEMS: [(usize, &str, Page); 4] = [
+const NAV_ITEMS: [(usize, &str, Page); 5] = [
     (NAV, "Taskbar", Page::Taskbar),
     (NAV + 1, "File Explorer", Page::Explorer),
+    (WIDGETS, "Widget desktop", Page::Widgets),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
 ];
@@ -101,6 +105,7 @@ const NAV_ITEMS: [(usize, &str, Page); 4] = [
 enum Page {
     Taskbar,
     Explorer,
+    Widgets,
     Restore,
     Background,
     Appearance,
@@ -134,6 +139,8 @@ struct Desktop {
     dark: bool,
     sidebar_palette: SidebarPalette,
     appearance_error: Option<String>,
+    clock: Option<clock::Clock>,
+    clock_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
     fast: FastReveal,
@@ -154,6 +161,10 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 impl Desktop {
+    fn clock_available(&self) -> bool {
+        self.build.is_some_and(WindowsBuild::is_lab_target)
+    }
+
     fn minimize_attention(&mut self, window: HWND) {
         if !self.minimize_attention && reveal::hidden_after_minimize(window) {
             self.minimize_attention = true;
@@ -433,6 +444,19 @@ impl Desktop {
                     false,
                 );
             }
+            Page::Widgets => {
+                add(
+                    TOGGLE_CLOCK,
+                    if self.clock.is_some() {
+                        "Tắt đồng hồ"
+                    } else {
+                        "Bật đồng hồ"
+                    },
+                    Rect(left + 16, 211, 132, 36),
+                    Style::Secondary,
+                    self.clock_available(),
+                );
+            }
             Page::Restore => {
                 add(
                     BACK,
@@ -667,12 +691,29 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE => {
+            NAV..=102 | APPEARANCE | WIDGETS => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
                 }
             }
             RESTORE => self.navigate(window, Page::Restore),
+            TOGGLE_CLOCK if self.clock_available() => {
+                self.clock_error = None;
+                if self.clock.is_some() {
+                    self.clock = None;
+                } else {
+                    match clock::Clock::show() {
+                        Ok(clock) => self.clock = Some(clock),
+                        Err(error) => {
+                            self.clock_error =
+                                Some(format!("Không thể mở đồng hồ desktop. {error}"));
+                            self.navigate(window, Page::Widgets);
+                            self.show(window);
+                        }
+                    }
+                }
+                self.layout(window);
+            }
             BACK => self.navigate(window, Page::Taskbar),
             SIDEBAR => {
                 self.collapsed = !self.collapsed;
@@ -840,6 +881,14 @@ impl Desktop {
             }
             AppendMenuW(menu, MF_STRING, OPEN, w!("Mở CustomizeWindows"));
             AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Tắt preset Explorer"));
+            let mut clock_flags = MF_STRING;
+            if !self.clock_available() {
+                clock_flags |= MF_GRAYED;
+            }
+            if self.clock.is_some() {
+                clock_flags |= MF_CHECKED;
+            }
+            AppendMenuW(menu, clock_flags, TOGGLE_CLOCK, w!("Đồng hồ desktop"));
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, EXIT, w!("Thoát"));
             let mut point = POINT::default();
@@ -1151,6 +1200,7 @@ unsafe extern "system" fn window_proc(
             WM_DESTROY => {
                 desktop.clear_minimize_attention(window);
                 desktop.stop_fast();
+                desktop.clock = None;
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -1262,6 +1312,8 @@ pub(super) fn run() -> io::Result<()> {
                 dark,
                 sidebar_palette: SidebarPalette::read(dark),
                 appearance_error: None,
+                clock: None,
+                clock_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
                 fast: FastReveal::new(build),
