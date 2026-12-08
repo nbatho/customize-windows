@@ -883,7 +883,29 @@ impl Canvas {
         }
     }
 
-    fn explorer(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+    fn start_notifications(&self, x: i32, width: i32) {
+        for (y, title, settings, limit) in [
+            (
+                126,
+                "Start",
+                "Dùng Cài đặt Windows để chỉnh mục đề xuất và nội dung gần đây, nếu có.",
+                "Bố trí ghim bằng chính sách dành cho thiết bị được quản lý.",
+            ),
+            (
+                290,
+                "Trung tâm thông báo",
+                "Dùng Cài đặt Windows để chọn ứng dụng được thông báo và chế độ Không làm phiền.",
+                "Diện mạo Trung tâm thông báo do Windows quản lý.",
+            ),
+        ] {
+            self.card(Rect(x, y, width, 144), WHITE, LINE, 6);
+            self.label(Rect(x + 16, y + 12, width - 32, 24), title, 18, 600, INK);
+            self.label(Rect(x + 16, y + 39, width - 32, 22), settings, 14, 400, INK);
+            self.label(Rect(x + 16, y + 64, width - 32, 22), limit, 14, 400, MUTED);
+        }
+    }
+
+    fn explorer(&self, desktop: &Desktop, x: i32, width: i32) {
         self.card(Rect(x, 118, width, 39), WARNING, 0xefcf88, 6);
         self.icon(x + 16, 128, 19, asset!("warning"));
         let build = desktop
@@ -892,7 +914,7 @@ impl Canvas {
             .unwrap_or_default();
         self.label(
             Rect(x + 47, 118, width - 53, 39),
-            &format!("Bản dựng chưa hỗ trợ mod Explorer{build}"),
+            &format!("Preset chưa được xác nhận cho bản dựng Windows này{build}"),
             14,
             600,
             AMBER,
@@ -904,8 +926,8 @@ impl Canvas {
         self.label(Rect(side + 19, 189, 190, 32), "Xanh chàm", 24, 700, INK);
         self.fill(Rect(side + 19, 231, x + width - side - 38, 1), LINE);
         self.label(
-            Rect(side + 19, 241, 160, 17),
-            "VÙNG TÙY CHỈNH",
+            Rect(side + 19, 241, x + width - side - 38, 17),
+            "CÁC VÙNG TRONG BẢN XEM TRƯỚC",
             12,
             600,
             MUTED,
@@ -918,13 +940,12 @@ impl Canvas {
             self.icon(side + 19, y + 1, 14, asset!("check"));
             self.label(Rect(side + 40, y, 155, 17), label, 13, 400, INK);
         }
-        self.icon(x + 1, footer + 8, 17, asset!("shield_amber"));
         self.label(
-            Rect(x + 26, footer, 190, 34),
-            "Mod đang tắt",
-            13,
+            Rect(x, 432, width, 24),
+            "Bản xem trước chỉ minh họa preset. Cửa sổ File Explorer dùng diện mạo Windows.",
+            14,
             400,
-            AMBER,
+            MUTED,
         );
     }
 
@@ -1208,6 +1229,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let width = viewport.width - 36 - x;
     let title = match desktop.page {
         Page::Taskbar => "Taskbar",
+        Page::StartNotifications => "Start và Trung tâm thông báo",
         Page::Explorer => "File Explorer",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
@@ -1230,7 +1252,8 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             );
             canvas.taskbar(desktop, x, width, footer);
         }
-        Page::Explorer => canvas.explorer(desktop, x, width, footer),
+        Page::StartNotifications => canvas.start_notifications(x, width),
+        Page::Explorer => canvas.explorer(desktop, x, width),
         Page::Restore => canvas.restore(desktop, x, width, footer),
         Page::Background => {
             canvas.text(

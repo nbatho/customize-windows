@@ -15,6 +15,9 @@ use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
@@ -55,6 +58,7 @@ const SLIDER_Y: i32 = 148;
 const MIN_OPACITY: u8 = 20;
 
 const NAV: usize = 100;
+const START_NOTIFICATIONS: usize = 103;
 const SIDEBAR: usize = 104;
 const OPACITY_DOWN: usize = 105;
 const OPACITY_UP: usize = 106;
@@ -79,6 +83,8 @@ const APPEARANCE: usize = 124;
 const LIGHT: usize = 125;
 const DARK: usize = 126;
 const DETAILS: usize = 127;
+const OPEN_START_SETTINGS: usize = 128;
+const OPEN_NOTIFICATION_SETTINGS: usize = 129;
 const TASKBAR_OPTION: usize = 130;
 const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::Alignment,
@@ -89,9 +95,15 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::TaskView,
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
+const OPEN_EXPLORER: usize = LAST_TASKBAR_OPTION + 1;
 
-const NAV_ITEMS: [(usize, &str, Page); 4] = [
+const NAV_ITEMS: [(usize, &str, Page); 5] = [
     (NAV, "Taskbar", Page::Taskbar),
+    (
+        START_NOTIFICATIONS,
+        "Start và thông báo",
+        Page::StartNotifications,
+    ),
     (NAV + 1, "File Explorer", Page::Explorer),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
@@ -100,6 +112,7 @@ const NAV_ITEMS: [(usize, &str, Page); 4] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Taskbar,
+    StartNotifications,
     Explorer,
     Restore,
     Background,
@@ -151,6 +164,41 @@ thread_local! {
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
+}
+
+fn open_shell_page(window: HWND, target: &str, error: &str) {
+    let target = wide(target);
+    // SAFETY: COM is opened and balanced on this GUI thread. The target is
+    // NUL terminated and ShellExecuteW borrows it and the parent HWND.
+    let opened = unsafe {
+        let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
+        if CoInitializeEx(null(), flags) < 0 {
+            false
+        } else {
+            let result = ShellExecuteW(
+                window,
+                w!("open"),
+                target.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+            CoUninitialize();
+            result as isize > 32
+        }
+    };
+    if !opened {
+        let message = wide(error);
+        // SAFETY: Both UTF-16 strings are NUL terminated and live until the dialog closes.
+        unsafe {
+            MessageBoxW(
+                window,
+                message.as_ptr(),
+                w!("CustomizeWindows"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+    }
 }
 
 impl Desktop {
@@ -417,18 +465,34 @@ impl Desktop {
                     self.can_apply(),
                 );
             }
+            Page::StartNotifications => {
+                add(
+                    OPEN_START_SETTINGS,
+                    "Mở cài đặt Start",
+                    Rect(left + 16, 219, 152, 34),
+                    Style::Secondary,
+                    true,
+                );
+                add(
+                    OPEN_NOTIFICATION_SETTINGS,
+                    "Mở cài đặt thông báo",
+                    Rect(left + 16, 383, 177, 34),
+                    Style::Secondary,
+                    true,
+                );
+            }
             Page::Explorer => {
                 add(
-                    RESTORE,
-                    "Khôi phục...",
-                    Rect(921 + right, footer, 102, 34),
+                    OPEN_EXPLORER,
+                    "Mở File Explorer",
+                    Rect(854 + right, footer, 143, 34),
                     Style::Secondary,
                     true,
                 );
                 add(
                     APPLY_EXPLORER,
-                    "Áp dụng mod",
-                    Rect(1032 + right, footer, 112, 34),
+                    "Áp dụng preset",
+                    Rect(1014 + right, footer, 130, 34),
                     Style::Primary,
                     false,
                 );
@@ -667,7 +731,7 @@ impl Desktop {
 
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE => {
+            NAV..=START_NOTIFICATIONS | APPEARANCE => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
                 }
@@ -776,31 +840,28 @@ impl Desktop {
                 self.save_appearance();
                 self.layout(window);
             }
-            SETTINGS => {
-                // SAFETY: ShellExecuteW consumes the static UTF-16 Settings URI
-                // synchronously and does not take ownership of the parent window.
-                let result = unsafe {
-                    ShellExecuteW(
-                        window,
-                        w!("open"),
-                        w!("ms-settings:taskbar"),
-                        null(),
-                        null(),
-                        SW_SHOWNORMAL,
-                    )
-                };
-                if result as isize <= 32 {
-                    // SAFETY: Both dialog strings are static and NUL terminated.
-                    unsafe {
-                        MessageBoxW(
-                            window,
-                            w!("Không thể mở trang Taskbar trong Windows Settings."),
-                            w!("CustomizeWindows"),
-                            MB_OK | MB_ICONWARNING,
-                        )
-                    };
-                }
+            SETTINGS => open_shell_page(
+                window,
+                "ms-settings:taskbar",
+                "Không thể mở trang Taskbar trong Windows Settings.",
+            ),
+            OPEN_START_SETTINGS if self.page == Page::StartNotifications => open_shell_page(
+                window,
+                "ms-settings:personalization-start",
+                "Không thể mở trang Start. Hãy mở Cài đặt > Cá nhân hóa > Start.",
+            ),
+            OPEN_NOTIFICATION_SETTINGS if self.page == Page::StartNotifications => {
+                open_shell_page(
+                    window,
+                    "ms-settings:notifications",
+                    "Không thể mở trang Thông báo. Hãy mở Cài đặt > Hệ thống > Thông báo.",
+                );
             }
+            OPEN_EXPLORER if self.page == Page::Explorer => open_shell_page(
+                window,
+                "shell:MyComputerFolder",
+                "Không thể mở File Explorer. Hãy thử mở bằng Windows+E.",
+            ),
             MINIMIZE | MAXIMIZE => {
                 // SAFETY: Post the system command so WM_SIZE can reflow the
                 // controls after this handler releases its mutable state.
