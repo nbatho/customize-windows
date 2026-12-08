@@ -928,6 +928,48 @@ impl Canvas {
         );
     }
 
+    fn advanced_taskbar(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        let advanced = &desktop.advanced;
+        let hint = if !advanced.supported {
+            "Cần Windows 11 25H2 hoặc 26H2 x64."
+        } else if !desktop.taskbar.adaptive_readable() {
+            "Không đọc được mốc tự ẩn tạm thời."
+        } else if desktop.taskbar.adaptive_saved() && !advanced.watching() {
+            "Có mốc tự ẩn tạm thời. Khôi phục trước khi bật quy tắc mới."
+        } else {
+            "Các quy tắc tác động đến chế độ tự ẩn chung của Windows."
+        };
+        self.label(Rect(x, 110, width, 24), hint, 14, 400, MUTED);
+        self.label(
+            Rect(x + 228, 142, width - 228, 38),
+            super::super::advanced_events::CHORD,
+            14,
+            600,
+            INK,
+        );
+        self.label(Rect(x, 207, width, 24), "Tự ẩn theo cửa sổ đang dùng", 16, 600, INK);
+        self.label(
+            Rect(x, 294, width, 24),
+            "Hiện nhanh dùng Taskbar của màn hình có con trỏ. Bật tùy chọn này ở trang Taskbar.",
+            13,
+            400,
+            MUTED,
+        );
+        self.label(
+            Rect(x, 331, width, 24),
+            "Nền riêng, nền thích ứng, cỡ thanh và ẩn tức thì đang chờ xác nhận tương thích.",
+            13,
+            400,
+            MUTED,
+        );
+        let message = if advanced.message.is_empty() {
+            &desktop.taskbar.feedback
+        } else {
+            &advanced.message
+        };
+        self.label(Rect(x, footer - 48, width, 30), message, 14, 400, MUTED);
+    }
+
     fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
         let mut rows: Vec<_> = Setting::ALL
             .into_iter()
@@ -1208,6 +1250,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let width = viewport.width - 36 - x;
     let title = match desktop.page {
         Page::Taskbar => "Taskbar",
+        Page::AdvancedTaskbar => "Taskbar nâng cao",
         Page::Explorer => "File Explorer",
         Page::Restore => "Khôi phục cài đặt",
         Page::Background => "Chạy nền",
@@ -1231,6 +1274,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             canvas.taskbar(desktop, x, width, footer);
         }
         Page::Explorer => canvas.explorer(desktop, x, width, footer),
+        Page::AdvancedTaskbar => canvas.advanced_taskbar(desktop, x, width, footer),
         Page::Restore => canvas.restore(desktop, x, width, footer),
         Page::Background => {
             canvas.text(

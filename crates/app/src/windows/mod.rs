@@ -1,4 +1,6 @@
+mod advanced_events;
 mod desktop;
+mod journal;
 mod reveal;
 mod taskbar_settings;
 

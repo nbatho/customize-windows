@@ -1,11 +1,12 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
+mod advanced;
 mod appearance;
 mod fast;
 mod frame;
 mod paint;
 mod taskbar;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -26,7 +27,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-use super::reveal;
+use super::{advanced_events, reveal};
 use super::reveal::Attempt;
 use super::taskbar_settings::Settings;
 use fast::FastReveal;
@@ -42,6 +43,7 @@ const EXIT_DESKTOP: u32 = WM_APP + 3;
 const REFRESH_SETTINGS: u32 = WM_APP + 4;
 const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
+pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -90,8 +92,9 @@ const TASKBAR_OPTIONS: [Setting; 6] = [
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
 
-const NAV_ITEMS: [(usize, &str, Page); 4] = [
+const NAV_ITEMS: [(usize, &str, Page); 5] = [
     (NAV, "Taskbar", Page::Taskbar),
+    (advanced::OPEN_ADVANCED, "Taskbar nâng cao", Page::AdvancedTaskbar),
     (NAV + 1, "File Explorer", Page::Explorer),
     (NAV + 2, "Chạy nền", Page::Background),
     (APPEARANCE, "Cài đặt", Page::Appearance),
@@ -100,6 +103,7 @@ const NAV_ITEMS: [(usize, &str, Page); 4] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Taskbar,
+    AdvancedTaskbar,
     Explorer,
     Restore,
     Background,
@@ -136,6 +140,7 @@ struct Desktop {
     appearance_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
+    advanced: advanced::Advanced,
     fast: FastReveal,
     exit_after_operation: bool,
     tray: bool,
@@ -147,6 +152,8 @@ struct Desktop {
 
 thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+    static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_SETTINGS: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -433,6 +440,34 @@ impl Desktop {
                     false,
                 );
             }
+            Page::AdvancedTaskbar => {
+                let editable = self.advanced.can_change_rules(&self.taskbar);
+                add(
+                    advanced::HOTKEY,
+                    "Phím tắt bật/tắt tự ẩn",
+                    Rect(left, 142, 214, 38),
+                    Style::Choice(self.advanced.hotkey()),
+                    self.advanced.supported,
+                );
+                for (id, rule, label, x) in [
+                    (advanced::MAXIMIZED, advanced::Rule::Maximized, "Ẩn khi cửa sổ phóng to", left),
+                    (advanced::FULLSCREEN, advanced::Rule::Fullscreen, "Giữ tự ẩn khi toàn màn hình", left + 238),
+                ] {
+                    add(id, label, Rect(x, 240, 225, 38),
+                        Style::Choice(self.advanced.rule(rule)), editable);
+                }
+                add(
+                    advanced::OPEN_BASIC, "Về Taskbar", Rect(left, footer, 105, 34),
+                    Style::Secondary, true,
+                );
+                add(
+                    advanced::TEMPORARY_RESTORE,
+                    "Khôi phục tự ẩn tạm thời",
+                    Rect(953 + right, footer, 191, 34),
+                    Style::Secondary,
+                    self.can_restore_temporary_auto_hide(),
+                );
+            }
             Page::Restore => {
                 add(
                     BACK,
@@ -497,7 +532,8 @@ impl Desktop {
                 );
             }
         }
-        if matches!(self.page, Page::Taskbar | Page::Restore) && !self.taskbar.details.is_empty() {
+        if matches!(self.page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar)
+            && !self.taskbar.details.is_empty() {
             add(
                 DETAILS,
                 "Chi tiết",
@@ -594,7 +630,7 @@ impl Desktop {
     fn navigate(&mut self, window: HWND, page: Page) {
         let previous = self.page;
         self.page = page;
-        if matches!(page, Page::Taskbar | Page::Restore) {
+        if matches!(page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar) {
             self.taskbar.refresh();
             if !self.taskbar.busy() {
                 self.sync_fast();
@@ -665,12 +701,52 @@ impl Desktop {
         });
     }
 
+    fn reconcile_advanced(&mut self, window: HWND) {
+        if let Some(action) = self.advanced.next_action(window, &self.taskbar) {
+            self.start_settings(window, action);
+            if !self.taskbar.busy() {
+                self.advanced.finish(action, &self.taskbar);
+            }
+        }
+    }
+
+    fn can_restore_temporary_auto_hide(&self) -> bool {
+        self.advanced.supported
+            && !self.advanced.watching()
+            && !self.taskbar.busy()
+            && self.taskbar.adaptive_saved()
+            && self.taskbar.auto_hide_available()
+    }
+
     fn command(&mut self, window: HWND, id: usize) {
         match id {
-            NAV..=102 | APPEARANCE => {
+            NAV..=102 | APPEARANCE | advanced::OPEN_ADVANCED => {
                 if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
                     self.navigate(window, *page);
                 }
+            }
+            advanced::OPEN_BASIC => self.navigate(window, Page::Taskbar),
+            advanced::HOTKEY | advanced::MAXIMIZED | advanced::FULLSCREEN | advanced::TEMPORARY_RESTORE
+                if self.page == Page::AdvancedTaskbar =>
+            {
+                match id {
+                    advanced::HOTKEY => self.advanced.toggle_hotkey(window),
+                    advanced::MAXIMIZED | advanced::FULLSCREEN => {
+                        let rule = if id == advanced::MAXIMIZED {
+                            advanced::Rule::Maximized
+                        } else {
+                            advanced::Rule::Fullscreen
+                        };
+                        self.advanced.toggle_rule(window, &self.taskbar, rule);
+                        self.reconcile_advanced(window);
+                    }
+                    _ if self.can_restore_temporary_auto_hide() => {
+                        self.advanced.message.clear();
+                        self.start_settings(window, Action::AdaptiveAutoHide(false));
+                    }
+                    _ => {}
+                }
+                self.layout(window);
             }
             RESTORE => self.navigate(window, Page::Restore),
             BACK => self.navigate(window, Page::Taskbar),
@@ -745,7 +821,7 @@ impl Desktop {
                 }
                 self.layout(window);
             }
-            DETAILS if matches!(self.page, Page::Taskbar | Page::Restore) => {
+            DETAILS if matches!(self.page, Page::Taskbar | Page::Restore | Page::AdvancedTaskbar) => {
                 let details = wide(&self.taskbar.details.join("\n"));
                 // SAFETY: The owned UTF-16 buffer and static caption remain live
                 // until the modal dialog returns on this GUI thread.
@@ -887,6 +963,8 @@ unsafe extern "system" fn window_proc(
                 return true;
             };
             slot.as_mut().is_some_and(|desktop| {
+                desktop.advanced.stop();
+                desktop.reconcile_advanced(window);
                 if desktop.taskbar.busy() {
                     desktop.exit_after_operation = true;
                     true
@@ -902,9 +980,18 @@ unsafe extern "system" fn window_proc(
         unsafe { DestroyWindow(window) };
         return 0;
     }
+    let mut owns_state = false;
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
+            if msg == ADVANCED_RECHECK || msg == SETTINGS_FINISHED {
+                if msg == ADVANCED_RECHECK {
+                    DEFERRED_ADVANCED.set(true);
+                } else {
+                    DEFERRED_SETTINGS.set(true);
+                }
+                return Some(0);
+            }
             if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
                 // SAFETY: Repost scalar parameters. A deferred button command
                 // is checked against its current child HWND before dispatch.
@@ -913,6 +1000,7 @@ unsafe extern "system" fn window_proc(
             }
             return None;
         };
+        owns_state = true;
         let desktop = slot.as_mut()?;
         match msg {
             WM_CREATE => {
@@ -1018,21 +1106,26 @@ unsafe extern "system" fn window_proc(
             REFRESH_SETTINGS => {
                 // SAFETY: Visibility is queried for the current window.
                 if !desktop.taskbar.busy()
-                    && (desktop.fast.running() || unsafe { IsWindowVisible(window) } != 0)
+                    && (desktop.fast.running()
+                        || desktop.advanced.watching()
+                        || unsafe { IsWindowVisible(window) } != 0)
                 {
                     desktop.taskbar.refresh();
                     desktop.sync_fast();
+                    desktop.reconcile_advanced(window);
                     desktop.layout(window);
                 }
                 Some(0)
             }
             SETTINGS_FINISHED => {
                 if let Some(action) = desktop.taskbar.finish() {
+                    desktop.advanced.finish(action, &desktop.taskbar);
                     if matches!(action, Action::Apply) {
                         desktop.apply_fast(window);
                     } else {
                         desktop.sync_fast();
                     }
+                    desktop.reconcile_advanced(window);
                     desktop.layout(window);
                 }
                 if desktop.exit_after_operation && !desktop.taskbar.busy() {
@@ -1040,6 +1133,35 @@ unsafe extern "system" fn window_proc(
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
                 Some(0)
+            }
+            WM_HOTKEY if wparam == advanced_events::HOTKEY_ID && !desktop.exit_after_operation => {
+                if let Some(action) = desktop.advanced.hotkey_action(window, &desktop.taskbar) {
+                    desktop.start_settings(window, action);
+                }
+                if desktop.page == Page::AdvancedTaskbar || desktop.page == Page::Taskbar {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            ADVANCED_RECHECK => {
+                if desktop.advanced.watching() && !advanced_events::debounce(window) {
+                    desktop.reconcile_advanced(window);
+                }
+                Some(0)
+            }
+            WM_TIMER if wparam == advanced_events::RECHECK_TIMER => {
+                // SAFETY: Stop only the timer reserved for foreground changes.
+                unsafe { KillTimer(window, advanced_events::RECHECK_TIMER) };
+                desktop.reconcile_advanced(window);
+                if desktop.page == Page::AdvancedTaskbar || desktop.page == Page::Taskbar {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            WM_ENDSESSION if wparam != 0 => {
+                desktop.advanced.stop();
+                desktop.reconcile_advanced(window);
+                None
             }
             WM_INPUT => {
                 match desktop.fast.mouse() {
@@ -1063,6 +1185,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_DISPLAYCHANGE => {
                 desktop.fast.reset_contact();
+                desktop.reconcile_advanced(window);
                 None
             }
             WM_PAINT => {
@@ -1141,8 +1264,10 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.taskbar.busy() {
+                } else if desktop.taskbar.busy() || desktop.advanced.watching() {
                     desktop.exit_after_operation = true;
+                    // SAFETY: Request normal shutdown and recovery outside the state borrow.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                     Some(0)
                 } else {
                     None
@@ -1151,6 +1276,7 @@ unsafe extern "system" fn window_proc(
             WM_DESTROY => {
                 desktop.clear_minimize_attention(window);
                 desktop.stop_fast();
+                desktop.advanced.stop();
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -1162,6 +1288,7 @@ unsafe extern "system" fn window_proc(
                 desktop.taskbar.refresh();
                 if !desktop.taskbar.busy() {
                     desktop.sync_fast();
+                    desktop.reconcile_advanced(window);
                 }
                 // SAFETY: The notification belongs to the current desktop.
                 if !desktop.tray && unsafe { IsWindowVisible(window) } == 0 {
@@ -1174,6 +1301,17 @@ unsafe extern "system" fn window_proc(
             _ => None,
         }
     });
+    if owns_state {
+        // SAFETY: Modal callbacks have returned and the outer state borrow ended.
+        unsafe {
+            if DEFERRED_ADVANCED.replace(false) {
+                PostMessageW(window, ADVANCED_RECHECK, 0, 0);
+            }
+            if DEFERRED_SETTINGS.replace(false) {
+                PostMessageW(window, SETTINGS_FINISHED, 0, 0);
+            }
+        }
+    }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
     response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })
 }
@@ -1264,6 +1402,7 @@ pub(super) fn run() -> io::Result<()> {
                 appearance_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
+                advanced: advanced::Advanced::new(build),
                 fast: FastReveal::new(build),
                 exit_after_operation: false,
                 tray: false,

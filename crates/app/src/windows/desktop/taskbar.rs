@@ -2,7 +2,9 @@ use customize_windows_core::taskbar_settings::{
     self as transaction, Error, Preset, Record, Records, SETTING_COUNT, Setting, Transaction, Value,
 };
 
-use crate::windows::taskbar_settings::{LockedSettings, Settings, saved_records};
+use crate::windows::taskbar_settings::{
+    LockedSettings, Settings, saved_records, temporary_auto_hide_saved,
+};
 
 #[derive(Clone, Copy)]
 struct Draft {
@@ -15,6 +17,8 @@ pub(super) enum Action {
     Apply,
     Preset(Preset),
     Restore,
+    ToggleAutoHide,
+    AdaptiveAutoHide(bool),
 }
 
 // Add each setting after TS-01, TS-02 and TS-07 pass on both target versions.
@@ -63,6 +67,7 @@ pub(super) struct Panel {
     drafts: [Option<Draft>; SETTING_COUNT],
     records: Records,
     journal_readable: bool,
+    adaptive: Result<bool, String>,
     pub(super) feedback: String,
     pub(super) details: Vec<String>,
     operation: Option<(Action, Receiver<Outcome>)>,
@@ -83,6 +88,7 @@ impl Panel {
             drafts: [None; SETTING_COUNT],
             records: [None; SETTING_COUNT],
             journal_readable: true,
+            adaptive: Ok(false),
             feedback: String::new(),
             details: Vec::new(),
             operation: None,
@@ -93,6 +99,7 @@ impl Panel {
         if self.busy() {
             return;
         }
+        self.adaptive = temporary_auto_hide_saved().map_err(|error| error.to_string());
         for setting in Setting::ALL {
             let index = setting as usize;
             match self.settings.read(setting) {
@@ -126,6 +133,7 @@ impl Panel {
 
     pub(super) fn available(&self, setting: Setting) -> bool {
         !self.busy() && self.journal_readable && self.current[setting as usize].is_some()
+            && (setting != Setting::AutoHide || self.adaptive == Ok(false))
     }
 
     pub(super) fn changed(&self, setting: Setting) -> bool {
@@ -150,6 +158,10 @@ impl Panel {
         if let Some(reason) = &self.unavailable[index] {
             return reason.clone();
         }
+        if setting == Setting::AutoHide && self.adaptive != Ok(false) {
+            return self.adaptive.as_ref().err().cloned()
+                .unwrap_or_else(|| "Đang có mốc tự ẩn tạm thời".into());
+        }
         let value = self.value(setting);
         if self.drafts[index].is_some() {
             format!(
@@ -164,6 +176,18 @@ impl Panel {
 
     pub(super) fn auto_hide(&self) -> bool {
         self.current[Setting::AutoHide as usize] == Some(Value::On)
+    }
+
+    pub(super) fn adaptive_saved(&self) -> bool {
+        self.adaptive == Ok(true)
+    }
+
+    pub(super) fn adaptive_readable(&self) -> bool {
+        self.adaptive.is_ok()
+    }
+
+    pub(super) fn auto_hide_available(&self) -> bool {
+        self.current[Setting::AutoHide as usize].is_some()
     }
 
     pub(super) fn toggle(&mut self, setting: Setting) {
@@ -216,6 +240,9 @@ impl Panel {
     }
 
     pub(super) fn start(&mut self, action: Action, notify: impl FnOnce() + Send + 'static) {
+        if self.busy() {
+            return;
+        }
         let settings = self.settings;
         let drafts = self.drafts;
         let (sender, receiver) = mpsc::channel();
@@ -227,7 +254,7 @@ impl Panel {
         }) {
             Ok(_) => {
                 self.operation = Some((action, receiver));
-                self.feedback = if matches!(action, Action::Restore) {
+                self.feedback = if matches!(action, Action::Restore | Action::AdaptiveAutoHide(false)) {
                     "Đang khôi phục…"
                 } else {
                     "Đang áp dụng…"
@@ -278,6 +305,22 @@ fn operate(settings: Settings, drafts: [Option<Draft>; SETTING_COUNT], action: A
             };
         }
     };
+    if let Action::AdaptiveAutoHide(hidden) = action {
+        let result = if hidden && records[Setting::AutoHide as usize].is_some_and(|record| record.pending) {
+            Err(Error::Io(std::io::Error::other("Cần hoàn tất hoặc khôi phục lượt tự ẩn trước đó.")))
+        } else {
+            backend.adaptive_auto_hide(hidden)
+        };
+        return Outcome {
+            clear_drafts: [false; SETTING_COUNT],
+            feedback: match &result {
+                Ok(()) if hidden => "Đã đối chiếu tự ẩn theo quy tắc.",
+                Ok(()) => "Đã trả tự ẩn về trạng thái trước quy tắc.",
+                Err(_) => "Tự ẩn tạm thời chưa hoàn tất.",
+            }.into(),
+            details: result.err().map(error_reason).into_iter().collect(),
+        };
+    }
     operate_items(&backend, &mut records, drafts, action, PRESET_VERIFIED)
 }
 
@@ -305,6 +348,15 @@ fn operate_items(
                 };
                 transaction::apply(backend, records, setting, draft.before, draft.desired)
             }
+            Action::ToggleAutoHide if setting == Setting::AutoHide => backend
+                .read(setting)
+                .map_err(Error::from)
+                .and_then(|current| match current {
+                    Value::On => transaction::apply(backend, records, setting, current, Value::Off),
+                    Value::Off => transaction::apply(backend, records, setting, current, Value::On),
+                    _ => Err(Error::Io(std::io::Error::other("Trạng thái tự ẩn chưa được nhận diện."))),
+                }),
+            Action::ToggleAutoHide | Action::AdaptiveAutoHide(_) => continue,
             Action::Preset(preset) => {
                 let Some(&(_, desired)) =
                     preset.changes().iter().find(|&&(item, _)| item == setting)
@@ -344,16 +396,7 @@ fn operate_items(
                 if matches!(action, Action::Apply) && matches!(error, Error::Conflict) {
                     clear_drafts[index] = true;
                 }
-                let reason = match error {
-                    Error::Conflict => {
-                        "Cài đặt đã đổi bên ngoài ứng dụng. Đã giữ giá trị Windows hiện tại.".into()
-                    }
-                    Error::Verification => {
-                        "Windows trả về giá trị khác yêu cầu. Hãy kiểm tra lại hoặc dùng Khôi phục."
-                            .into()
-                    }
-                    Error::Io(error) => error.to_string(),
-                };
+                let reason = error_reason(error);
                 failures.push(format!("{} — {reason}", label(setting)));
             }
         }
@@ -375,6 +418,14 @@ fn operate_items(
         clear_drafts,
         feedback,
         details: failures,
+    }
+}
+
+fn error_reason(error: Error) -> String {
+    match error {
+        Error::Conflict => "Cài đặt đã đổi bên ngoài ứng dụng. Đã giữ giá trị Windows hiện tại.".into(),
+        Error::Verification => "Windows trả về giá trị khác yêu cầu. Hãy kiểm tra lại hoặc dùng Khôi phục.".into(),
+        Error::Io(error) => error.to_string(),
     }
 }
 use std::io;

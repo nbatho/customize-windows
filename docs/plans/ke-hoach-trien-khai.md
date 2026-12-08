@@ -165,7 +165,7 @@ Cửa sổ chính có hai mục **Taskbar** và **File Explorer**, với trạng
 
 ### 5. Nghiệm thu QA và BA trước đóng gói
 
-BA kiểm tra sự phù hợp của luồng sử dụng và hành vi đã chốt. QA chạy bộ ca theo ma trận Windows, ghi bằng chứng trước và sau, kiểm tra lỗi giữa chừng và chạy hồi quy trên cùng bản build ứng viên. Bộ ca chi tiết gồm 16 ca nghiệp vụ và 133 ca kỹ thuật, trong đó có 9 ca hiện nhanh, 4 ca Alt+Tab, 10 ca cho năm tùy chọn Taskbar của bản đầu, 8 ca đo tài nguyên và dung lượng, và 33 ca của ba mô-đun hình nền, biểu tượng và chủ đề. Các ca của mô-đun chưa triển khai được ghi **Không áp dụng** kèm lý do. [Bộ kiểm thử QA và BA trước đóng gói](./kiem-thu-qa-ba.md)
+BA kiểm tra sự phù hợp của luồng sử dụng và hành vi đã chốt. QA chạy bộ ca theo ma trận Windows, ghi bằng chứng trước và sau, kiểm tra lỗi giữa chừng và chạy hồi quy trên cùng bản build ứng viên. Bộ ca chi tiết gồm 16 ca nghiệp vụ và các ca kỹ thuật theo từng tính năng, gồm hiện nhanh, Alt+Tab, Taskbar cơ bản và nâng cao, hình nền, biểu tượng, chủ đề, tài nguyên và dung lượng. Các ca của mô-đun chưa triển khai được ghi **Không áp dụng** kèm lý do. [Bộ kiểm thử QA và BA trước đóng gói](./kiem-thu-qa-ba.md)
 
 **Nghiệm thu.** Tất cả ca bắt buộc áp dụng cho bản phát hành phải đạt. Dừng đóng gói nếu còn lỗi ở chức năng bắt buộc, ứng dụng thay đổi sai phạm vi, Taskbar hoặc Explorer bị gián đoạn, hoặc khôi phục thất bại. Mỗi lỗi đã sửa có bằng chứng kiểm thử lại. Chuyển đúng bản build QA/BA đã xác nhận sang bước đóng gói.
 
@@ -223,7 +223,7 @@ Thêm biến thể số vào `Value` là thay đổi mã đáng kể duy nhất 
 
 ### Nhóm hành vi của ứng dụng
 
-Các mục này không ghi cài đặt Windows nên mốc chỉ cần ghi tùy chọn đang bật, và dùng lại hạ tầng Raw Input cùng AppBar của **Hiện nhanh**.
+Hành vi chỉ theo dõi cửa sổ hoặc con trỏ dùng các đăng ký theo phiên. Hành vi đổi tự ẩn qua AppBar phải lưu và đọc lại mốc trước lần ghi đầu tiên. Mô-đun dùng lại hạ tầng Raw Input, AppBar và khóa giao dịch của Taskbar.
 
 - **Ẩn khi cửa sổ phóng to.** Bước đầu của **Né cửa sổ** đã nêu ở mục ý tưởng KDE. Chỉ cần theo dõi sự kiện cửa sổ cộng `ABM_SETSTATE`, nên đề xuất làm trước các ý tưởng còn lại của nhóm đó.
 - **Phím tắt bật tắt tự ẩn.** Một lần `RegisterHotKey`, hủy đăng ký khi tắt tùy chọn hoặc thoát.
@@ -351,7 +351,11 @@ Mô-đun này tiếp tục phần taskbar của giai đoạn 1 và nhận cả c
 - **Hành vi kiểu KDE và GNOME**: ẩn khi cửa sổ phóng to, phím tắt bật tắt tự ẩn, hiện nhanh theo từng màn hình, ẩn ngay không trượt, giữ ẩn khi có ứng dụng toàn màn hình.
 - **Cảm giác Dock của macOS**: phần căn giữa, gộp theo ứng dụng và ẩn nhãn đã có ở giai đoạn 1. Hiệu ứng phóng to biểu tượng khi trỏ vào và thanh nổi vừa nội dung cần mod Explorer, nên chỉ nghiên cứu.
 
-**Nghiệm thu.** Mỗi tùy chọn Taskbar nâng cao cần xác minh bật, tắt và khôi phục trên ít nhất một bản dựng của mỗi phiên bản Windows mục tiêu trước khi công bố hỗ trợ cả hai phiên bản. Với hiệu ứng nền, kiểm tra thêm khởi động lại Explorer, độ đọc của biểu tượng và CPU, RAM của ứng dụng và Explorer. Chỉ bật hiệu ứng trên các bản dựng có bằng chứng đạt. Trên bản dựng chưa xác nhận hoặc khi hiệu ứng lỗi, dùng diện mạo Windows và giữ khả dụng các điều khiển Taskbar cơ bản. [TA-01 đến TA-04](./kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
+Trang **Taskbar nâng cao** có phím tắt **Ctrl+Alt+Shift+F9**, **Ẩn khi cửa sổ phóng to** và **Giữ tự ẩn khi toàn màn hình**. Bản triển khai kiểm tra Windows 11 x64 ở nhóm bản dựng 26200 và 26300 và chỉ dùng AppBar khi Taskbar đã sẵn sàng. Phím tắt dùng chung mốc của mục tự ẩn cơ bản. Hai quy tắc dùng mốc tạm thời riêng và theo dõi cửa sổ đang giữ tiêu điểm. Vì tự ẩn là thiết lập chung của Windows, quy tắc có thể tác động trên nhiều màn hình. Khi điều kiện hết, tắt quy tắc hoặc thoát ứng dụng, chương trình yêu cầu trả về trạng thái trước quy tắc. Sau sự cố, người dùng có thể khôi phục mốc tạm thời từ trang này. Phím tắt và các quy tắc mặc định tắt ở phiên ứng dụng mới.
+
+**Hiện nhanh** dùng Taskbar của màn hình có con trỏ trên bản dựng đã xác nhận cho giai đoạn 1. Hiệu ứng nền riêng, nền thích ứng, cỡ thanh và ẩn tức thì chờ cơ chế tương thích được xác nhận. Theo dõi cửa sổ dùng WinEvent và bộ hẹn giờ một lần để gộp sự kiện liên tiếp. Khi tắt cả hai quy tắc, ứng dụng gỡ theo dõi. Thay đổi dùng binding Win32 sẵn có và không thêm phụ thuộc. Đo lại CPU và RAM theo PF-01, PF-02 và kiểm tra dung lượng theo PF-06. [Sự kiện cửa sổ Win32](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants) · [Đăng ký phím tắt](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
+
+**Nghiệm thu.** Mỗi tùy chọn Taskbar nâng cao cần xác minh bật, tắt và khôi phục trên ít nhất một bản dựng của mỗi phiên bản Windows mục tiêu trước khi công bố hỗ trợ cả hai phiên bản. Với hiệu ứng nền, kiểm tra thêm khởi động lại Explorer, độ đọc của biểu tượng và CPU, RAM của ứng dụng và Explorer. Chỉ bật hiệu ứng trên các bản dựng có bằng chứng đạt. Trên bản dựng chưa xác nhận hoặc khi hiệu ứng lỗi, dùng diện mạo Windows và giữ khả dụng các điều khiển Taskbar cơ bản. [TA-01 đến TA-08](./kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
 
 ### Mô-đun E — Start, Trung tâm thông báo và File Explorer
 
