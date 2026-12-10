@@ -26,6 +26,29 @@ const WARNING: u32 = 0xfdf2da;
 const AMBER: u32 = 0x764000;
 const GREEN: u32 = 0x105b3f;
 
+// Desktop Suite · M3 Dark. Store RGB here and convert only at the GDI boundary.
+pub(super) mod m3 {
+    pub const LOWEST: u32 = 0x0f0d13;
+    pub const SURFACE: u32 = 0x141218;
+    pub const LOW: u32 = 0x1d1b20;
+    pub const CONTAINER: u32 = 0x211f26;
+    pub const HIGH: u32 = 0x2b2930;
+    pub const HIGHEST: u32 = 0x36343b;
+    pub const OUTLINE: u32 = 0x938f99;
+    pub const OUTLINE_VARIANT: u32 = 0x49454f;
+    pub const INK: u32 = 0xe6e0e9;
+    pub const QUIET: u32 = 0xcac4d0;
+    pub const PRIMARY: u32 = 0xd0bcff;
+    pub const ON_PRIMARY: u32 = 0x381e72;
+    pub const TONAL: u32 = 0x4a4458;
+    pub const ON_TONAL: u32 = 0xe8def8;
+}
+
+enum TaskbarControl {
+    Switch(bool),
+    Choice,
+}
+
 macro_rules! asset {
     ($name:literal) => {
         include_bytes!(concat!("../../../assets/desktop/", $name, ".bgra"))
@@ -176,11 +199,18 @@ impl SidebarPalette {
                 };
             }
         }
-        let (base, text, fallback) = if dark {
-            (INK, WHITE, 0x8bccff)
-        } else {
-            (WHITE, INK, ACCENT)
-        };
+        if dark {
+            return Self {
+                rail: color(m3::LOW),
+                divider: color(m3::LOW),
+                toggle: color(m3::HIGH),
+                selection: color(m3::TONAL),
+                text: color(m3::INK),
+                selected_text: color(m3::ON_TONAL),
+                indicator: color(m3::PRIMARY),
+            };
+        }
+        let (base, text, fallback) = (WHITE, INK, ACCENT);
         // Match the Figma layers by compositing the neutral text color over
         // the neutral background, then over the rail for interactive items.
         let rail = blend(base, text, 35);
@@ -243,17 +273,17 @@ impl Canvas {
     fn surface(&self, value: u32) -> COLORREF {
         color(if self.dark {
             match value {
-                WHITE => 0x242830,
-                LINE => 0x3a424e,
-                CAPTION => 0x1b1f27,
-                SUBTLE => 0x2b313c,
-                SELECTED => 0x323c49,
-                ACCENT => 0x216cbe,
-                BLUE_TEXT => 0x17538f,
+                WHITE => m3::LOW,
+                LINE => m3::OUTLINE_VARIANT,
+                CAPTION => m3::LOWEST,
+                SUBTLE => m3::HIGH,
+                SELECTED => m3::TONAL,
+                ACCENT => m3::PRIMARY,
+                BLUE_TEXT => m3::TONAL,
                 WARNING => 0x362a1a,
-                0xf2f6fc | 0xf2f6fa => 0x171b23,
-                0xf1f6f8 => 0x1d222c,
-                0xeff6ff | 0xe7f1fc => 0x233750,
+                0xf2f6fc | 0xf2f6fa => m3::SURFACE,
+                0xf1f6f8 => m3::LOW,
+                0xeff6ff | 0xe7f1fc => m3::TONAL,
                 0xefcf88 => 0x6a4d28,
                 0xa0b2c5 => 0x58677a,
                 _ => value,
@@ -266,9 +296,9 @@ impl Canvas {
     fn ink(&self, value: u32) -> COLORREF {
         color(if self.dark {
             match value {
-                INK => 0xf0f2f6,
-                MUTED => 0xb8c0cd,
-                BLUE_TEXT => 0x8dc3ff,
+                INK => m3::INK,
+                MUTED => m3::QUIET,
+                BLUE_TEXT => m3::PRIMARY,
                 AMBER => 0xf6ca83,
                 GREEN => 0x86d6b1,
                 _ => value,
@@ -400,7 +430,7 @@ impl Canvas {
         self.bitmap(rect, image, opacity, None);
     }
 
-    fn bitmap(&self, rect: Rect, image: &[u8], opacity: u8, tint: Option<COLORREF>) {
+    pub(super) fn bitmap(&self, rect: Rect, image: &[u8], opacity: u8, tint: Option<COLORREF>) {
         let width = i32::from_le_bytes(image[0..4].try_into().unwrap());
         let height = i32::from_le_bytes(image[4..8].try_into().unwrap());
         let pixels = &image[8..];
@@ -520,9 +550,9 @@ impl Canvas {
                 let active = desktop.page.sidebar_page() == page;
                 self.fill_color(bounds, palette.rail);
                 if active || pressed {
-                    self.card_color(bounds, palette.selection, palette.selection, 4);
+                    self.card_color(bounds, palette.selection, palette.selection, height / 2);
                 }
-                if active {
+                if active && !self.dark {
                     self.card_color(
                         Rect(8, (height - 16) / 2, 4, 16),
                         palette.indicator,
@@ -530,15 +560,28 @@ impl Canvas {
                         2,
                     );
                 }
+                let ink = if active || pressed {
+                    palette.selected_text
+                } else {
+                    palette.text
+                };
+                let icon: &[u8] = match page {
+                    Page::Taskbar | Page::Theme => asset!("panel"),
+                    Page::AdvancedTaskbar | Page::LiveWallpaper => asset!("layers"),
+                    Page::StartNotifications => asset!("small_search"),
+                    Page::Explorer => asset!("folder"),
+                    Page::Wallpaper => asset!("wallpaper"),
+                    Page::Icons => asset!("file"),
+                    Page::Widgets => asset!("plus"),
+                    Page::Background => asset!("shield"),
+                    Page::Appearance | Page::Restore => asset!("history"),
+                };
+                self.bitmap(Rect(14, (height - 16) / 2, 16, 16), icon, 255, Some(ink));
                 self.text_color(
-                    Rect(24, 0, width - 40, height),
+                    Rect(38, 0, width - 46, height),
                     button.label,
                     (14, 400, w!("Segoe UI Variable Text")),
-                    if active || pressed {
-                        palette.selected_text
-                    } else {
-                        palette.text
-                    },
+                    ink,
                     DT_LEFT,
                 );
             }
@@ -563,42 +606,46 @@ impl Canvas {
                 self.label(Rect(37, 0, width - 43, height), button.label, 14, 600, INK);
             }
             Style::Setting(setting) => {
-                let icon: &[u8] = match setting {
-                    Setting::Transparency => asset!("transparency"),
-                    Setting::Search => asset!("small_search"),
-                    _ => asset!("panel"),
+                let control = match setting {
+                    Setting::Alignment | Setting::Combine | Setting::CombineSecondary => {
+                        TaskbarControl::Choice
+                    }
+                    _ => TaskbarControl::Switch(desktop.taskbar.value(setting) == Some(Value::On)),
                 };
                 self.fill(bounds, 0xf2f6fa);
-                self.taskbar_option(
+                self.taskbar_setting(
                     bounds,
-                    icon,
                     button.label,
                     &desktop.taskbar.status(setting),
-                    button.enabled && pressed,
+                    control,
+                    button.enabled,
+                    pressed,
                 );
             }
             Style::FastReveal => {
                 self.fill(bounds, 0xf2f6fa);
-                self.taskbar_option(
+                self.taskbar_setting(
                     bounds,
-                    asset!("fast"),
                     "Hiện nhanh",
                     if desktop.taskbar.busy() {
                         "Đang xử lý…"
                     } else {
                         desktop.fast.status(desktop.auto_hide_selected())
                     },
-                    button.enabled && desktop.fast.selected(),
+                    TaskbarControl::Switch(desktop.fast.selected()),
+                    button.enabled,
+                    pressed,
                 );
             }
             Style::AltTab => {
                 self.fill(bounds, 0xf2f6fa);
-                self.taskbar_option(
+                self.taskbar_setting(
                     bounds,
-                    asset!("switch_apps"),
                     button.label,
                     desktop.alt_tab_status(),
-                    desktop.switch_event.is_some(),
+                    TaskbarControl::Switch(desktop.switch_event.is_some()),
+                    button.enabled,
+                    pressed,
                 );
             }
             Style::Quiet | Style::Secondary | Style::Primary => {
@@ -611,26 +658,51 @@ impl Canvas {
                 match button.style {
                     Style::Quiet => {
                         if pressed {
-                            self.card(bounds, SELECTED, SELECTED, 5);
+                            self.card(bounds, SELECTED, SELECTED, height / 2);
                         }
                         ink = BLUE_TEXT;
                     }
-                    Style::Secondary if button.enabled => {
-                        self.card(bounds, if pressed { SUBTLE } else { WHITE }, LINE, 5)
-                    }
+                    Style::Secondary if button.enabled => self.card(
+                        bounds,
+                        if pressed { SUBTLE } else { WHITE },
+                        LINE,
+                        height / 2,
+                    ),
                     Style::Primary if button.enabled => {
-                        self.card(bounds, if pressed { BLUE_TEXT } else { ACCENT }, ACCENT, 5);
+                        if self.dark {
+                            let background = color(if pressed { m3::QUIET } else { m3::PRIMARY });
+                            self.card_color(bounds, background, background, height / 2);
+                            self.text_color(
+                                bounds,
+                                button.label,
+                                (13, 600, w!("Segoe UI")),
+                                color(m3::ON_PRIMARY),
+                                DT_CENTER,
+                            );
+                            return self.draw_button_focus(bounds, focused);
+                        }
+                        self.card(
+                            bounds,
+                            if pressed { BLUE_TEXT } else { ACCENT },
+                            ACCENT,
+                            height / 2,
+                        );
                         ink = WHITE;
                     }
                     _ => {
-                        self.card(bounds, SUBTLE, LINE, 5);
+                        self.card(bounds, SUBTLE, LINE, height / 2);
                         ink = MUTED;
                     }
                 }
                 self.text(bounds, button.label, 13, 600, ink, DT_CENTER);
             }
         }
+        self.draw_button_focus(bounds, focused);
+    }
+
+    fn draw_button_focus(&self, bounds: Rect, focused: bool) {
         if focused {
+            let Rect(_, _, width, height) = bounds;
             let rect = Rect(3, 3, width - 6, height - 6).scaled(self.scale);
             // SAFETY: The focus rectangle is confined to the owner-draw DC.
             unsafe { DrawFocusRect(self.dc, &rect) };
@@ -681,23 +753,106 @@ impl Canvas {
         }
     }
 
-    fn taskbar_option(&self, rect: Rect, icon: &[u8], name: &str, value: &str, selected: bool) {
+    fn taskbar_setting(
+        &self,
+        rect: Rect,
+        name: &str,
+        value: &str,
+        control: TaskbarControl,
+        enabled: bool,
+        pressed: bool,
+    ) {
         let Rect(x, y, width, height) = rect;
-        self.card(rect, if selected { SELECTED } else { WHITE }, LINE, 6);
-        self.icon(x + 13, y + 13, 20, icon);
-        self.label(Rect(x + 43, y + 3, width - 54, 22), name, 14, 600, INK);
-        self.label(
-            Rect(x + 43, y + 23, width - 54, height - 25),
-            value,
-            12,
-            400,
-            MUTED,
-        );
+        let surface = if enabled && pressed { SUBTLE } else { WHITE };
+        self.card(rect, surface, if self.dark { surface } else { LINE }, 12);
+        let label_color = if enabled { INK } else { MUTED };
+        match control {
+            TaskbarControl::Switch(on) => {
+                self.label(
+                    Rect(x + 16, y + 3, width - 91, 21),
+                    name,
+                    14,
+                    500,
+                    label_color,
+                );
+                self.label(Rect(x + 16, y + 23, width - 91, 20), value, 12, 400, MUTED);
+                let knob_size = if on { 24 } else { 16 };
+                let (track, outline, knob) = if self.dark {
+                    let track = if on && enabled {
+                        m3::PRIMARY
+                    } else {
+                        m3::HIGHEST
+                    };
+                    let outline = if on && enabled { track } else { m3::OUTLINE };
+                    let knob = if on && enabled {
+                        m3::ON_PRIMARY
+                    } else {
+                        m3::OUTLINE
+                    };
+                    (color(track), color(outline), color(knob))
+                } else {
+                    let track = if on && enabled {
+                        color(ACCENT)
+                    } else {
+                        color(SUBTLE)
+                    };
+                    let knob = if on && enabled {
+                        color(WHITE)
+                    } else {
+                        color(MUTED)
+                    };
+                    (track, if on && enabled { track } else { knob }, knob)
+                };
+                let track_x = x + width - 64;
+                let track_y = y + (height - 32) / 2;
+                self.card_color(Rect(track_x, track_y, 52, 32), track, outline, 16);
+                let knob_x = track_x + if on { 24 } else { 8 };
+                self.card_color(
+                    Rect(knob_x, track_y + (32 - knob_size) / 2, knob_size, knob_size),
+                    knob,
+                    knob,
+                    knob_size / 2,
+                );
+            }
+            TaskbarControl::Choice => {
+                let choice = Rect(x + width - 195, y + 6, 183, height - 12);
+                self.label(
+                    Rect(x + 16, y, width - 221, height),
+                    name,
+                    14,
+                    500,
+                    label_color,
+                );
+                self.card(choice, SUBTLE, SUBTLE, 8);
+                self.label(
+                    Rect(choice.0 + 12, y, choice.2 - 36, height),
+                    value,
+                    12,
+                    400,
+                    label_color,
+                );
+                self.text(
+                    Rect(choice.0 + choice.2 - 26, y, 18, height),
+                    "↓",
+                    14,
+                    400,
+                    MUTED,
+                    DT_CENTER,
+                );
+            }
+        }
     }
 
     fn taskbar(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {
+        self.card(
+            Rect(x, 391, width, 48),
+            WHITE,
+            if self.dark { WHITE } else { LINE },
+            12,
+        );
+        self.label(Rect(x + 16, 391, 92, 48), "Bộ cài sẵn", 14, 500, INK);
         self.label(
-            Rect(x + 260, 118, width - 260, 36),
+            Rect(x + 323, 391, width - 491, 48),
             if super::taskbar::PRESET_VERIFIED.is_empty() {
                 "Hai preset chờ kết quả TS-01, TS-02 và TS-07 trên 25H2 và 26H2."
             } else {
@@ -1541,7 +1696,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let footer = viewport.height - 46;
     // SAFETY: COLOR_WINDOW is a valid system color constant.
     let system = if desktop.dark {
-        color(0x171b23)
+        color(m3::SURFACE)
     } else {
         unsafe { GetSysColor(COLOR_WINDOW) }
     };
@@ -1554,12 +1709,14 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         FillRect(dc, &client, brush);
         DeleteObject(brush);
     }
-    canvas.fill(Rect(0, 0, viewport.width, viewport.height), WHITE);
-    canvas.image(
-        Rect(0, 0, viewport.width, viewport.height),
-        asset!("wallpaper"),
-        if desktop.dark { 13 } else { 46 },
-    );
+    canvas.fill(Rect(0, 0, viewport.width, viewport.height), 0xf2f6fa);
+    if !desktop.dark {
+        canvas.image(
+            Rect(0, 0, viewport.width, viewport.height),
+            asset!("wallpaper"),
+            46,
+        );
+    }
     canvas.fill(Rect(0, 0, viewport.width, CAPTION_HEIGHT), CAPTION);
     let rail = desktop.sidebar_width();
     let rail_height = viewport.height - CAPTION_HEIGHT;
@@ -1573,9 +1730,18 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     );
     canvas.fill(Rect(rail, footer - 11, viewport.width - rail, 57), 0xf1f6f8);
     canvas.fill(Rect(rail, footer - 11, viewport.width - rail, 1), LINE);
-    canvas.card(Rect(16, 9, 25, 25), ACCENT, ACCENT, 4);
-    canvas.icon(21, 14, 15, asset!("logo"));
-    canvas.label(Rect(50, 0, 220, 44), "CustomizeWindows", 13, 600, INK);
+    canvas.card(Rect(16, 8, 28, 28), ACCENT, ACCENT, 8);
+    if desktop.dark {
+        canvas.bitmap(
+            Rect(22, 14, 16, 16),
+            asset!("logo"),
+            255,
+            Some(color(m3::ON_PRIMARY)),
+        );
+    } else {
+        canvas.icon(22, 14, 16, asset!("logo"));
+    }
+    canvas.label(Rect(52, 0, 168, 44), "CustomizeWindows", 16, 600, INK);
     let x = desktop.left();
     let width = viewport.width - 36 - x;
     let title = match desktop.page {
@@ -1592,7 +1758,10 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Background => "Chạy nền",
         Page::Appearance => "Cài đặt",
     };
-    canvas.label(Rect(x, 65, width, 36), title, 32, 600, INK);
+    if desktop.dark {
+        canvas.label(Rect(x, 57, width, 17), "CÀI ĐẶT", 12, 600, BLUE_TEXT);
+    }
+    canvas.label(Rect(x, 77, width, 32), title, 24, 600, INK);
     match desktop.page {
         Page::Taskbar => {
             canvas.text(

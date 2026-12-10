@@ -427,6 +427,29 @@ Chạy WD-01 đến WD-06 trên Windows 11 25H2 và 26H2 x64. Ghi phiên bản, 
 | WD-05 | Đo RAM và CPU trong 10 phút khi tắt rồi bật widget với ứng dụng ở khay. Sau đó tắt lại, đối chiếu chu kỳ thức dậy và kích thước bản release với bản nền. | Khi bật, chỉ làm mới theo phút và sự kiện. Khi tắt lại, không còn lượt thức dậy do widget. Ghi chênh lệch RAM, CPU và dung lượng theo PF-01, PF-02 và PF-06. |
 | WD-06 | Mở trên bản dựng ngoài phạm vi. Trên bản dựng mục tiêu, giả lập lỗi tạo cửa sổ hoặc bộ hẹn giờ rồi thử bật lại. | Bản ngoài phạm vi khóa nút và nêu điều kiện. Khi khởi tạo lỗi, không để lại cửa sổ hay trạng thái bật và lần thử lại vẫn khả dụng. |
 
+## Chế độ Desktop
+
+| Ca | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| DT-01 | Mở qua luồng bình thường, bật/tắt từ khay hai lần, rồi thử Thoát khi đang bật. | Dấu chọn phản ánh trạng thái. Cửa sổ phóng to chừa chỗ khi bật và trở về vùng làm việc ban đầu khi tắt. Taskbar và Explorer vẫn dùng được. |
+| DT-02 | Đổi màn hình chính, DPI và độ phân giải. Thử một ứng dụng toàn màn hình rồi khởi động lại Explorer. | Top bar trở lại đúng cạnh trên màn hình chính và tách khỏi ứng dụng toàn màn hình. Khay và phần dành chỗ chỉ xuất hiện một lần sau khi Explorer khởi động lại. |
+| DT-03 | Mở bảng và đối chiếu mức âm lượng với Windows. Thử ±5%, tắt/bật tiếng, đổi thiết bị đầu ra và rút thiết bị trong khi bảng mở. | Điều khiển tác động lên đầu ra mặc định và giá trị đọc lại khớp với Windows. Khi thiếu thiết bị, các nút âm lượng ngừng hoạt động. |
+| DT-04 | Dùng trình phát hỗ trợ điều khiển hệ thống và thử các nút tương ứng. Dừng trình phát, kiểm tra nút bị khóa và đóng bảng bằng Esc. | Tên bài và nghệ sĩ khớp dữ liệu phiên phát. Các nút khả dụng điều khiển đúng phiên, và việc mất phiên được cập nhật khi bảng mở. |
+| DT-05 | Đổi giữa hai ảnh nền khác màu, chế độ trình chiếu và màu đặc. | Top bar và bảng pha màu ảnh nhất quán. Khi không đọc được ảnh, màu nền và chữ khớp mockup. Nếu DWM trả màu, viền focus được pha theo màu Windows. |
+| DT-06 | Lặp 20 vòng bật/tắt từ khay. So RAM, CPU và số handle khi tắt, khi chỉ hiện thanh, và khi mở bảng. So dung lượng EXE release cùng cấu hình. | Không tăng tài nguyên qua mỗi vòng sau làm nóng. Ghi riêng chi phí thanh và bảng, cùng chênh lệch dung lượng EXE. |
+| DT-07 | Mở các lối tắt Ứng dụng, Tài liệu, Cài đặt thông báo, Wi-Fi, Bluetooth, VPN, Hiển thị, Ánh sáng đêm và Nguồn. Thử trên máy thiếu bộ điều hợp Wi-Fi. | Các nút chuyển tới đúng bề mặt của Windows và báo lỗi nếu Windows từ chối mở. Bảng đóng khi chọn lối tắt. |
+| DT-08 | Từ **Tìm kiếm**, nhập tên tệp có dấu và ký tự `&`, nhấn Enter. Lặp với truy vấn trống và bằng nút **Tìm tệp**. | Kết quả trong File Explorer tương ứng với nội dung nhập. Truy vấn trống giữ bảng mở. Esc đóng bảng. |
+| DT-09 | Trên Windows 11 25H2 và 26H2 x64, ở 100% và 150% DPI, đối chiếu [top bar và bảng Điều khiển nhanh trong Figma](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=2-27). Rê chuột qua các nút, bấm vào khoảng giữa hai cụm, thu hẹp desktop, thử Tab, tắt tiếng và đóng phiên phát. | Dải AppBar 48 px và ba cụm 40 px ở độ rộng đủ. Cụm giữa nằm ở tâm, khoảng giữa xuyên thao tác và nút Điều khiển nhanh vẫn thấy ở chiều ngang hẹp. Bảng bo 28 px, có hai hàng ô, thanh âm lượng 6 px và nút nhạc. Hover, focus, trạng thái bị khóa và màu khi tắt tiếng đọc được trên nền. |
+| DT-10 | Chuyển Cài đặt sang giao diện tối, so [khung Taskbar trong Figma](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=28-363). Thử thanh bên thu gọn, chuyển giữa các trang, kiểm tra lựa chọn, cấu hình không khả dụng và các nút Áp dụng / Khôi phục. | Thanh bên và các hàng dùng màu M3 Dark. Công tắc và giá trị phản ánh trạng thái thực tế hoặc giá trị đang chờ áp dụng. Nhãn, giá trị và lý do không khả dụng còn đọc được khi thay đổi DPI và kích thước. |
+
+Đã chạy phần kiểm tra giữ và trả vùng làm việc của DT-01 trên Windows 11 26H2 x64, bản dựng **26300.10248**, trước lượt đồng bộ giao diện Figma. Ca tự động bật/tắt AppBar hai lần và đọc lại vùng làm việc sau mỗi lần. Luồng menu khay và các ca DT-02 đến DT-08 chờ lượt thử tương tác. Trên 25H2 vẫn cần xác nhận toàn bộ ca.
+
+Lượt đối chiếu mockup ngày 10/12/2026 trên Windows 11 26H2 x64 **26300.10248** đã chạy `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` và `cargo test --workspace --locked --target x86_64-pc-windows-msvc`. Cả ba đạt, với 45 test qua và 2 test tích hợp desktop được đánh dấu bỏ qua. Test tự động xác nhận token fallback và cách pha màu. DT-05 và DT-09 vẫn cần đối chiếu bằng mắt trên desktop Windows thật.
+
+Ở bản có icon, bổ sung cho DT-09 việc đối chiếu canh giữa icon và nhãn ở 100% và 150% DPI, trạng thái phát/tạm dừng, tắt/bật tiếng và màu icon khi nút bị khóa. Bản release đã được build; lượt này chưa chạy test tự động hoặc kiểm tra tương tác.
+
+Lượt đồng bộ Desktop Suite lần này đã chạy `cargo fmt --all -- --check` và `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`. Build `cargo build --release --locked --target x86_64-pc-windows-msvc` thành công. Không chạy `cargo test` theo yêu cầu. DT-01, DT-02, DT-05, DT-07, DT-09 và DT-10 cần kiểm tra trực tiếp trên desktop Windows sau thay đổi hình khối và bố cục.
+
 ## RAM, CPU và dung lượng trước đóng gói
 
 Dùng bản release x64 có cùng cấu hình build. Ghi phiên bản Windows, KB, số bộ xử lý logic, RAM, DPI và các tiến trình ứng dụng. Đối với RAM và CPU, đợi trạng thái ổn định rồi lấy số đo trong 5 phút, lặp 3 lần và báo trung vị cùng giá trị cao nhất quan sát được. Với Explorer, giữ cùng số cửa sổ, thư mục và màn hình ở lượt đối chứng và lượt bật preset. Ghi riêng các lần Explorer đổi PID hoặc có hoạt động nền gây nhiễu. Đối chiếu số liệu với [mốc tham chiếu trong kế hoạch](./ke-hoach-trien-khai.md#ram-cpu-và-dung-lượng).

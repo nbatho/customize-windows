@@ -6,6 +6,8 @@ Giai đoạn 1 làm Taskbar và File Explorer. Các mô-đun còn lại theo [l�
 
 **Trạng thái dự án.** Bản thử desktop có **Hiện nhanh** trong trang Taskbar trên Windows 11 26H2 x64, bản dựng **26300.9974**. Bật tự ẩn, chọn Hiện nhanh rồi bấm **Áp dụng**. Trang **Cài đặt** chứa chủ đề và độ mờ cửa sổ. [Kết quả và cách chạy prototype](docs/prototype-taskbar.md)
 
+Trên Windows 11 25H2 hoặc 26H2 x64, bấm chuột phải vào biểu tượng dưới khay và chọn **Chế độ Desktop** để mở thanh trên màn hình chính. **Điều khiển nhanh** có âm lượng, nhạc và lối mở các trang kết nối, hiển thị và nguồn của Windows. Chọn lại mục trong khay để đóng thanh và trả lại vùng làm việc. [Phạm vi và tương thích](docs/plans/ke-hoach-trien-khai.md#chế-độ-desktop)
+
 ## Phạm vi giai đoạn 1
 
 | Hạng mục | Phạm vi |

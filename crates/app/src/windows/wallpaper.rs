@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use customize_windows_core::taskbar::WindowsBuild;
@@ -46,6 +47,20 @@ pub(super) struct Outcome {
 pub(super) fn supported(build: Option<WindowsBuild>) -> bool {
     build.is_some_and(|build| matches!(build.build, 26200 | 26300))
         && super::native_x64().unwrap_or(false)
+}
+
+pub(super) fn primary_picture() -> Option<PathBuf> {
+    let (desktop, monitors) = com::Desktop::open()
+        .and_then(|desktop| Ok((desktop.monitors()?, desktop)))
+        .map(|(monitors, desktop)| (desktop, monitors))
+        .ok()?;
+    let primary = monitors
+        .iter()
+        .find(|monitor| monitor.bounds[..2] == [0, 0])?;
+    desktop
+        .picture(&primary.id)
+        .ok()
+        .filter(|path| path.is_absolute())
 }
 
 pub(super) fn execute(job: Job) -> Outcome {

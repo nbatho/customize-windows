@@ -1,0 +1,1180 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CustomizeWindows · Desktop Suite</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/*
+  Hệ màu: Material 3 (Material You) dark scheme, nguồn màu tím.
+  Theo cách duxlabs.dev sinh màu bằng matugen từ hình nền — ứng với
+  Palette::from_argb trong crates/app/src/windows/desktop/desktop_mode/palette.rs.
+  Độ cao thể hiện bằng bậc surface container, không bằng bóng đổ dày.
+*/
+:root{
+  /* --- Material 3 roles --- */
+  --m3-primary:#d0bcff;            --m3-on-primary:#381e72;
+  --m3-primary-container:#4f378b;  --m3-on-primary-container:#eaddff;
+  --m3-secondary-container:#4a4458;--m3-on-secondary-container:#e8def8;
+  --m3-tertiary:#efb8c8;
+  --m3-tertiary-container:#633b48; --m3-on-tertiary-container:#ffd8e4;
+  --m3-error:#f2b8b5;
+
+  --m3-surface:#141218;            --m3-on-surface:#e6e0e9;
+  --m3-on-surface-variant:#cac4d0;
+  --m3-sc-lowest:#0f0d13;
+  --m3-sc-low:#1d1b20;
+  --m3-sc:#211f26;
+  --m3-sc-high:#2b2930;
+  --m3-sc-highest:#36343b;
+  --m3-outline:#938f99;
+  --m3-outline-variant:#49454f;
+
+  /* --- tên dùng trong trang, trùng tên biến Figma --- */
+  --canvas:var(--m3-surface);
+  --panel:var(--m3-sc-low);
+  --surface:var(--m3-sc);
+  --raised:var(--m3-sc-high);
+  --outline:var(--m3-outline-variant);
+  --outline-soft:#2b2730;
+  --ink:var(--m3-on-surface);
+  --quiet:var(--m3-on-surface-variant);
+  --faint:var(--m3-outline);
+  --accent:var(--m3-primary);
+  --accent-dim:#bba8ea;
+  --on-accent:var(--m3-on-primary);
+  --ok:#8fe3b0;
+  --warn:#ffcf8f;
+
+  /* --- M3 shape scale --- */
+  --r-xs:4px; --r-sm:8px; --r-md:12px; --r-lg:16px; --r-xl:28px; --r-pill:999px;
+
+  /* --- M3 elevation 1 và 3 --- */
+  --shadow-lift:0 1px 2px rgba(0,0,0,.30), 0 1px 3px 1px rgba(0,0,0,.15);
+  --shadow-float:0 4px 8px 3px rgba(0,0,0,.15), 0 1px 3px rgba(0,0,0,.30);
+
+  --font:"Be Vietnam Pro","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--canvas); color:var(--ink); font-family:var(--font);
+  font-size:14px; line-height:1.5; -webkit-font-smoothing:antialiased;
+  background-image:
+    radial-gradient(900px 520px at 12% -8%, rgba(208,188,255,.10), transparent 62%),
+    radial-gradient(760px 480px at 92% 4%, rgba(239,184,200,.06), transparent 60%);
+  background-repeat:no-repeat;
+}
+.page{max-width:1240px;margin:0 auto;padding:56px 28px 96px;display:flex;flex-direction:column;gap:52px}
+
+/* ---------- chữ: thang chữ Material 3 ---------- */
+/* label-medium */
+.eyebrow{font-size:12px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--m3-primary)}
+/* display-small, nới to cho trang trình bày */
+h1{font-size:clamp(36px,5vw,57px);font-weight:600;letter-spacing:0;line-height:1.12}
+/* headline-small */
+h2{font-size:24px;font-weight:500;letter-spacing:0}
+/* title-medium */
+h3{font-size:16px;font-weight:600;letter-spacing:.009em}
+/* body-large */
+.lede{font-size:16px;line-height:1.5;color:var(--quiet);max-width:62ch}
+/* body-small */
+.faint{color:var(--faint);font-size:12px;line-height:1.33}
+
+/* ---------- đầu trang ---------- */
+.masthead{display:flex;flex-direction:column;gap:14px}
+.masthead h1 .grad{
+  background:linear-gradient(96deg,var(--m3-primary) 10%,#cfc0e8 55%,var(--m3-tertiary) 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.masthead .meta{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+.tag{
+  font-size:12px;font-weight:500;color:var(--quiet);
+  border:1px solid var(--outline);border-radius:var(--r-pill);padding:5px 12px;background:rgba(255,255,255,.015);
+}
+
+/* ---------- khối ---------- */
+.section{display:flex;flex-direction:column;gap:20px}
+.section-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.section-head .rule{flex:1;height:1px;background:linear-gradient(90deg,var(--outline),transparent)}
+
+/* ---------- khung xem trước desktop ---------- */
+.stage{
+  position:relative;border-radius:var(--r-xl);overflow:hidden;
+  border:1px solid var(--outline);box-shadow:var(--shadow-float);
+  aspect-ratio:1352/700;min-height:560px;
+  /* hình nền mẫu — nguồn màu để matugen sinh ra bảng M3 ở trên */
+  background:
+    radial-gradient(1100px 700px at 24% 108%, rgba(208,188,255,.34), transparent 60%),
+    radial-gradient(760px 520px at 86% -14%, rgba(239,184,200,.20), transparent 62%),
+    linear-gradient(152deg,#2b2140 0%,#1d1a2e 42%,#121017 100%);
+}
+.stage::after{ /* hạt mịn để nền gradient không bị kẻ dải */
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:radial-gradient(rgba(255,255,255,.045) 1px, transparent 1px);
+  background-size:3px 3px;mix-blend-mode:overlay;
+}
+/* thanh trên là ba hòn đảo nổi, không phải một dải liền mép tới mép */
+.topbar{position:absolute;top:14px;left:16px;right:16px;display:flex;align-items:center;gap:10px;z-index:3}
+.dock{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:3}
+.topbar .spacer{flex:1}
+
+.island{
+  display:flex;align-items:center;gap:4px;height:40px;padding:0 8px;
+  border-radius:var(--r-pill);
+  background:color-mix(in srgb, var(--m3-sc-low) 72%, transparent);
+  backdrop-filter:blur(26px) saturate(160%);
+  -webkit-backdrop-filter:blur(26px) saturate(160%);
+  border:1px solid var(--outline-soft);box-shadow:var(--shadow-lift);
+}
+.island .txt{font-size:12px;font-weight:500;padding:0 8px;white-space:nowrap}
+.island .txt--quiet{color:var(--quiet)}
+.island .sep{width:1px;height:18px;background:var(--m3-outline-variant);margin:0 4px;flex:none}
+
+/* nút icon trong đảo */
+.ibtn{
+  position:relative;overflow:hidden;border:0;font-family:inherit;cursor:default;flex:none;
+  width:30px;height:30px;border-radius:var(--r-pill);display:grid;place-items:center;
+  background:transparent;color:var(--quiet);
+}
+.ibtn::after{content:"";position:absolute;inset:0;background:currentColor;opacity:0;transition:opacity .15s ease}
+.ibtn:hover::after{opacity:.08}
+.ibtn svg{position:relative;z-index:1}
+.ibtn.is-on{background:var(--m3-primary);color:var(--m3-on-primary)}
+.ibtn.is-app{background:var(--m3-sc-high);color:var(--m3-on-surface)}
+
+/* chấm bàn làm việc */
+.ws{display:flex;align-items:center;gap:5px;padding:0 6px}
+.ws i{width:7px;height:7px;border-radius:var(--r-pill);background:var(--m3-outline);display:block}
+.ws i.on{width:18px;background:var(--m3-primary)}
+.brand{display:flex;align-items:center;gap:9px;font-size:12px;font-weight:600}
+.logo{
+  width:24px;height:24px;border-radius:var(--r-sm);display:grid;place-items:center;
+  background:var(--m3-primary);color:var(--m3-on-primary);
+}
+.clock{font-variant-numeric:tabular-nums;font-size:12px;font-weight:500}
+.status{font-size:12px;color:var(--quiet);display:flex;align-items:center;gap:8px}
+
+.float{
+  position:absolute;z-index:2;border-radius:var(--r-xl);padding:20px;
+  background:color-mix(in srgb, var(--m3-sc) 84%, transparent);
+  backdrop-filter:blur(30px) saturate(160%);
+  -webkit-backdrop-filter:blur(30px) saturate(160%);
+  border:1px solid var(--outline-soft);box-shadow:var(--shadow-float);
+  display:flex;flex-direction:column;gap:12px;
+}
+.float--overview{left:4%;top:16%;width:40%}
+.float--quick{right:3.5%;top:10%;width:31%}
+
+/* ---------- nút: thể nút Material 3, bo tròn hết, label-large ---------- */
+/* mặc định = tonal button (secondary container) */
+.chip{
+  position:relative;overflow:hidden;
+  display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 14px;
+  border-radius:var(--r-pill);border:0;
+  background:var(--m3-secondary-container);color:var(--m3-on-secondary-container);
+  font-size:13px;font-weight:500;letter-spacing:.006em;
+  font-family:inherit;cursor:default;white-space:nowrap;
+}
+/* lớp trạng thái 8% / 12% theo quy ước M3, thay cho đổi màu nền thủ công */
+.chip::after{content:"";position:absolute;inset:0;background:currentColor;opacity:0;transition:opacity .15s ease}
+.chip:hover::after{opacity:.08}
+.chip:active::after{opacity:.12}
+.chip>*{position:relative;z-index:1}
+/* filled button */
+.chip--accent{background:var(--m3-primary);color:var(--m3-on-primary)}
+/* text button */
+.chip--ghost{background:transparent;color:var(--m3-primary)}
+/* outlined button, dùng cho nút đã vô hiệu hóa về thị giác */
+.chip--off{background:transparent;box-shadow:inset 0 0 0 1px var(--outline);color:var(--faint)}
+.chip-row{display:flex;gap:7px;flex-wrap:wrap}
+.chip .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.7}
+
+/* ---------- Điều khiển nhanh: ô bật/tắt kiểu Windows 11, màu theo M3 ---------- */
+.qs-head{display:flex;align-items:center;justify-content:space-between}
+.qs-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.qs-tile{
+  position:relative;overflow:hidden;border:0;font-family:inherit;cursor:default;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  height:66px;padding:0 6px;border-radius:var(--r-lg);
+  background:var(--m3-sc-high);color:var(--m3-on-surface);
+}
+.qs-tile::after{content:"";position:absolute;inset:0;background:currentColor;opacity:0;transition:opacity .15s ease}
+.qs-tile:hover::after{opacity:.08}
+.qs-tile.is-on{background:var(--m3-primary);color:var(--m3-on-primary)}
+.qs-tile .lbl{font-size:11px;font-weight:500;line-height:1.1;text-align:center}
+.qs-tile svg{position:relative;z-index:1}
+.qs-tile .lbl{position:relative;z-index:1}
+
+/* thanh trượt: icon thay cho nhãn chữ */
+.slider-row{display:flex;align-items:center;gap:12px}
+.slider-row .ico{flex:none;color:var(--quiet);display:grid;place-items:center}
+.slider-row .track{flex:1}
+.slider-row .pct{font-size:12px;color:var(--quiet);font-variant-numeric:tabular-nums;min-width:32px;text-align:right}
+
+/* nút tròn chỉ có icon */
+.icon-btn{
+  position:relative;overflow:hidden;border:0;font-family:inherit;cursor:default;
+  width:36px;height:36px;border-radius:var(--r-pill);display:grid;place-items:center;
+  background:var(--m3-secondary-container);color:var(--m3-on-secondary-container);
+}
+.icon-btn::after{content:"";position:absolute;inset:0;background:currentColor;opacity:0;transition:opacity .15s ease}
+.icon-btn:hover::after{opacity:.08}
+.icon-btn svg{position:relative;z-index:1}
+.icon-btn--primary{width:44px;height:44px;background:var(--m3-primary);color:var(--m3-on-primary)}
+.icon-btn--plain{background:transparent;color:var(--quiet);width:30px;height:30px}
+
+/* thẻ đang phát */
+.now{display:flex;align-items:center;gap:12px}
+.now__art{
+  width:44px;height:44px;border-radius:var(--r-md);flex:none;
+  background:linear-gradient(135deg,var(--m3-primary-container),var(--m3-tertiary-container));
+}
+.now__text{min-width:0;display:flex;flex-direction:column;gap:1px}
+.now__text b{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.now__text span{font-size:12px;color:var(--quiet);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- cửa sổ Cài đặt: cùng token, cùng hình khối với Chế độ Desktop ---------- */
+.win{
+  display:grid;grid-template-columns:232px 1fr;
+  border-radius:var(--r-xl);overflow:hidden;
+  background:var(--m3-surface);border:1px solid var(--outline-soft);
+  box-shadow:var(--shadow-float);min-height:560px;
+}
+.win__side{background:var(--m3-sc-low);padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.win__brand{display:flex;align-items:center;gap:10px;padding:6px 8px 14px;font-size:13px;font-weight:600}
+
+.nav{
+  position:relative;overflow:hidden;border:0;font-family:inherit;cursor:default;text-align:left;
+  display:flex;align-items:center;gap:12px;width:100%;
+  height:44px;padding:0 14px;border-radius:var(--r-pill);
+  background:transparent;color:var(--quiet);font-size:13px;font-weight:500;
+}
+.nav::after{content:"";position:absolute;inset:0;background:currentColor;opacity:0;transition:opacity .15s ease}
+.nav:hover::after{opacity:.08}
+.nav svg,.nav span{position:relative;z-index:1}
+/* mục đang chọn: viên thuốc secondary container, đúng navigation M3 */
+.nav.is-on{background:var(--m3-secondary-container);color:var(--m3-on-secondary-container);font-weight:600}
+
+.win__main{display:flex;flex-direction:column;min-width:0}
+.win__bar{
+  display:flex;align-items:center;gap:10px;height:48px;padding:0 10px 0 20px;
+  border-bottom:1px solid var(--outline-soft);
+}
+.win__bar .ttl{flex:1;font-size:13px;font-weight:500;color:var(--quiet)}
+.win__content{padding:24px;display:flex;flex-direction:column;gap:18px;overflow:hidden}
+.win__foot{
+  margin-top:auto;display:flex;align-items:center;gap:10px;
+  padding:14px 24px;border-top:1px solid var(--outline-soft);
+}
+.win__foot .spacer{flex:1}
+
+/* một dòng cài đặt: nhãn + mô tả bên trái, điều khiển bên phải */
+.set{
+  display:flex;align-items:center;gap:16px;
+  background:var(--m3-sc-low);border-radius:var(--r-md);padding:14px 16px;
+}
+.set__text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.set__text b{font-size:14px;font-weight:500}
+.set__text span{font-size:12px;color:var(--quiet)}
+.set-group{display:flex;flex-direction:column;gap:10px}
+
+/* công tắc M3 */
+.sw{position:relative;width:52px;height:32px;border-radius:var(--r-pill);flex:none;
+  background:var(--m3-sc-highest);box-shadow:inset 0 0 0 2px var(--m3-outline);transition:background .18s ease}
+.sw::after{content:"";position:absolute;top:50%;left:8px;width:16px;height:16px;border-radius:var(--r-pill);
+  background:var(--m3-outline);transform:translateY(-50%);transition:all .18s ease}
+.sw.on{background:var(--m3-primary);box-shadow:none}
+.sw.on::after{left:28px;width:24px;height:24px;background:var(--m3-on-primary)}
+
+/* ô chọn */
+.sel{
+  display:inline-flex;align-items:center;gap:10px;height:40px;padding:0 14px;flex:none;
+  border-radius:var(--r-sm);background:var(--m3-sc-high);color:var(--ink);font-size:13px;
+}
+.sel svg{color:var(--quiet)}
+
+/* khung nội dung rút gọn: dùng cho 10 trang còn lại, bỏ thanh bên vì nó giống hệt nhau */
+.panes{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+@media (max-width:980px){.panes{grid-template-columns:1fr}}
+.pane{
+  background:var(--m3-surface);border:1px solid var(--outline-soft);
+  border-radius:var(--r-xl);overflow:hidden;display:flex;flex-direction:column;
+}
+.pane__bar{display:flex;align-items:center;gap:8px;height:42px;padding:0 10px 0 18px;border-bottom:1px solid var(--outline-soft)}
+.pane__bar .ttl{flex:1;font-size:12px;font-weight:500;color:var(--quiet)}
+.pane__body{padding:18px;display:flex;flex-direction:column;gap:10px}
+.pane__foot{margin-top:auto;display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid var(--outline-soft)}
+.pane__foot .spacer{flex:1}
+.set--sm{padding:11px 14px;gap:12px}
+.set--sm .set__text b{font-size:13px}
+.set--sm .sw{width:44px;height:26px}
+.set--sm .sw::after{left:7px;width:13px;height:13px}
+.set--sm .sw.on::after{left:24px;width:19px;height:19px}
+.set--sm .sel{height:34px;padding:0 12px;font-size:12px}
+
+/* ảnh xem trước hình nền */
+.wp-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.wp{height:74px;border-radius:var(--r-md);position:relative;overflow:hidden}
+.wp.is-on{outline:3px solid var(--m3-primary);outline-offset:2px}
+
+/* ---------- thẻ ---------- */
+.grid{display:grid;gap:18px}
+.grid--3{grid-template-columns:repeat(3,1fr)}
+@media (max-width:1040px){.grid--3{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:720px){.grid--3{grid-template-columns:1fr}}
+
+/* filled card: nền là bậc surface container, không dùng bóng dày */
+.card{
+  background:var(--panel);
+  border:0;border-radius:var(--r-lg);
+  padding:20px;display:flex;flex-direction:column;gap:12px;
+  box-shadow:var(--shadow-lift);transition:background .18s ease;
+}
+.card:hover{background:var(--m3-sc)}
+.card__head{display:flex;align-items:center;gap:12px}
+/* khối icon tròn, cặp màu secondary container như icon button M3 */
+.card__icon{
+  flex:none;width:40px;height:40px;border-radius:var(--r-pill);display:grid;place-items:center;
+  background:var(--m3-secondary-container);color:var(--m3-on-secondary-container);
+}
+.card__icon--muted{background:var(--m3-sc-high);color:var(--faint)}
+.card__title{display:flex;flex-direction:column;gap:2px}
+.card__desc{color:var(--quiet);font-size:13px}
+/* outlined card: dành cho trạng thái rỗng, nhẹ hơn filled card */
+.card--state{background:transparent;box-shadow:none;outline:1px dashed var(--outline);outline-offset:-1px}
+.card--state:hover{background:var(--m3-sc-lowest)}
+
+hr.div{border:0;height:1px;background:var(--outline-soft);margin:2px 0}
+
+/* ---------- hàng dữ liệu ---------- */
+.rows{display:flex;flex-direction:column}
+.row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 0;border-bottom:1px solid var(--outline-soft);font-size:13px;
+}
+.row:last-child{border-bottom:0}
+.row__label{display:flex;align-items:center;gap:9px;min-width:0}
+.row__label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row__value{color:var(--quiet);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.list-inset{background:var(--m3-sc-lowest);border-radius:var(--r-md);padding:4px 14px}
+.list-inset .row{border-color:var(--outline-soft)}
+
+.kbd{
+  font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:11px;
+  background:var(--m3-sc-high);border:0;border-radius:var(--r-xs);padding:2px 6px;color:var(--quiet);
+}
+
+/* ---------- thanh đo ---------- */
+.meter{display:flex;flex-direction:column;gap:6px;padding:7px 0}
+.meter__top{display:flex;justify-content:space-between;font-size:13px}
+.meter__top b{font-weight:500}
+.meter__top span{color:var(--quiet);font-variant-numeric:tabular-nums;font-size:12px}
+/* thanh tiến trình M3: rãnh secondary container, vạch primary, bo tròn hai đầu */
+.track{height:6px;border-radius:var(--r-pill);background:var(--m3-secondary-container);overflow:hidden}
+.fill{height:100%;border-radius:inherit;background:var(--m3-primary)}
+.fill--warn{background:var(--m3-tertiary)}
+
+/* ---------- ô số liệu ---------- */
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.tile{background:var(--m3-sc-high);border:0;border-radius:var(--r-md);padding:14px;display:flex;flex-direction:column;gap:4px}
+.tile__k{font-size:12px;color:var(--quiet);font-weight:500}
+/* headline-medium cho số liệu chính */
+.tile__v{font-size:28px;font-weight:500;letter-spacing:0;line-height:1.14}
+
+/* ---------- hình nền ---------- */
+.swatch-row{display:flex;align-items:center;gap:12px;background:var(--m3-sc-high);border-radius:var(--r-md);padding:10px;border:0}
+.swatch{width:58px;height:34px;border-radius:7px;flex:none;box-shadow:0 0 0 1px rgba(255,255,255,.07) inset}
+.swatch--indigo{background:linear-gradient(126deg,#1e1b4b,#475569 55%,#94a3b8)}
+.swatch--sunset{background:linear-gradient(126deg,#44403c,#78716c 50%,#fdba74)}
+.swatch-row .name{font-size:13px;font-weight:500;flex:1}
+
+/* ---------- khác ---------- */
+/* ô tìm kiếm kiểu search bar M3: bo tròn hết, nền surface container high */
+.search{
+  display:flex;align-items:center;gap:12px;background:var(--m3-sc-high);
+  border:0;border-radius:var(--r-pill);padding:11px 16px;color:var(--quiet);font-size:13px;
+}
+.badge{font-size:11px;font-weight:600;padding:4px 10px;border-radius:var(--r-sm)}
+.badge--on{background:var(--m3-tertiary-container);color:var(--m3-on-tertiary-container)}
+.badge--off{background:var(--m3-sc-high);color:var(--faint)}
+.footer{color:var(--faint);font-size:12px;border-top:1px solid var(--outline-soft);padding-top:20px}
+svg{display:block}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="masthead">
+    <div class="eyebrow">CustomizeWindows</div>
+    <h1>Desktop Suite <span class="grad">cho Windows 11</span></h1>
+    <p class="lede">Chế độ Desktop, bộ tiện ích và tích hợp hệ thống — một lớp giao diện đặt trên Windows, bật tắt bất cứ lúc nào từ khay hệ thống.</p>
+    <div class="meta">
+      <span class="tag">Win32 · không thay thế Explorer</span>
+      <span class="tag">Mốc khôi phục cho mọi thay đổi</span>
+      <span class="tag">Be Vietnam Pro</span>
+    </div>
+  </header>
+
+  <section class="section">
+    <div class="section-head"><h2>Chế độ Desktop</h2><div class="rule"></div><span class="faint">Thanh trên · widget nổi · dock dưới</span></div>
+
+    <div class="stage">
+      <div class="topbar">
+
+        <!-- đảo trái: nhận diện, tìm kiếm, bàn làm việc -->
+        <div class="island">
+          <span class="logo"><svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.9" y="1.9" width="10.2" height="10.2" rx="2"/><path d="M1.9 7.4h10.2"/></svg></span>
+          <button class="ibtn" title="Tìm kiếm">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg>
+          </button>
+          <span class="sep"></span>
+          <span class="ws" title="Bàn làm việc"><i class="on"></i><i></i><i></i></span>
+        </div>
+
+        <div class="spacer"></div>
+
+        <!-- đảo giữa: cửa sổ đang mở -->
+        <div class="island">
+          <button class="ibtn is-app" title="File Explorer">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4.6a1.4 1.4 0 0 1 1.4-1.4h2.4l1.4 1.8h5.4A1.4 1.4 0 0 1 14 6.4v5.4a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.8Z"/></svg>
+          </button>
+          <button class="ibtn" title="Terminal">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="m4.6 6.4 2 1.8-2 1.8M8.6 10.6h3"/></svg>
+          </button>
+          <button class="ibtn" title="Trình duyệt">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><path d="M2 8h12M8 1.8c3 3.4 3 9 0 12.4-3-3.4-3-9 0-12.4"/></svg>
+          </button>
+          <button class="ibtn" title="Trình phát">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4.6" cy="11.4" r="2"/><path d="M6.6 11.4V3.6l6-1.2v7.6"/><circle cx="10.6" cy="10" r="2"/></svg>
+          </button>
+          <span class="sep"></span>
+          <button class="ibtn" title="Thêm cửa sổ">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>
+          </button>
+        </div>
+
+        <div class="spacer"></div>
+
+        <!-- đảo phải: giờ, khay hệ thống, điều khiển -->
+        <div class="island">
+          <span class="txt">18:42</span>
+          <span class="txt txt--quiet">T5, 10/12</span>
+          <span class="sep"></span>
+          <button class="ibtn" title="Wi-Fi">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.6 5.8a9 9 0 0 1 12.8 0M4 8.4a5.6 5.6 0 0 1 8 0"/><circle cx="8" cy="11.6" r=".9" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button class="ibtn" title="Âm lượng 54%">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8.4 2.6 4.8 5.6H2.2v4.8h2.6l3.6 3V2.6Z"/><path d="M11 5.8a3.2 3.2 0 0 1 0 4.4"/></svg>
+          </button>
+          <button class="ibtn" title="Pin 78%">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.4" y="5.2" width="10.6" height="5.6" rx="1.6"/><path d="M13.8 7.2v1.6"/><path d="M3 6.8h6.4v2.4H3z" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <span class="sep"></span>
+          <button class="ibtn" title="Thông báo">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8c0 3-1.3 4-1.3 4h10.2s-1.3-1-1.3-4A3.8 3.8 0 0 0 8 2.2Z"/><path d="M6.6 12.4a1.6 1.6 0 0 0 2.8 0"/></svg>
+          </button>
+          <button class="ibtn is-on" title="Điều khiển nhanh">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 4.6h11.2M2.4 11.4h11.2"/><circle cx="6" cy="4.6" r="1.8" fill="var(--m3-primary)"/><circle cx="10" cy="11.4" r="1.8" fill="var(--m3-primary)"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="float float--overview">
+        <div class="eyebrow">Tổng quan</div>
+        <h3 style="font-size:19px">Thứ Năm, 10 tháng 12</h3>
+        <div class="tiles">
+          <div class="tile">
+            <span class="tile__k">Hà Nội</span>
+            <span class="tile__v">19°</span>
+            <span class="faint">Có mây · cao nhất 22°</span>
+          </div>
+          <div class="tile" style="gap:7px">
+            <span class="tile__k">Hệ thống</span>
+            <div class="rows" style="width:100%">
+              <div class="row" style="padding:4px 0"><span class="row__label"><span>CPU</span></span><span class="row__value">18%</span></div>
+              <div class="row" style="padding:4px 0"><span class="row__label"><span>RAM</span></span><span class="row__value">9,6 / 16 GB</span></div>
+              <div class="row" style="padding:4px 0"><span class="row__label"><span>GPU</span></span><span class="row__value">24%</span></div>
+            </div>
+          </div>
+        </div>
+        <hr class="div">
+        <div class="row" style="padding:0"><span class="row__label"><span>19:00 · Ôn tập nhóm</span></span><span class="row__value">Lịch cá nhân</span></div>
+      </div>
+
+      <div class="float float--quick">
+        <div class="qs-head">
+          <h3>Điều khiển nhanh</h3>
+          <button class="icon-btn icon-btn--plain" title="Sửa bố cục">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M11.2 2.6 13.4 4.8 5.6 12.6 2.6 13.4l.8-3Z"/></svg>
+          </button>
+        </div>
+
+        <div class="qs-grid">
+          <button class="qs-tile is-on">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 7.2a11.4 11.4 0 0 1 16 0M5 10.4a7 7 0 0 1 10 0"/><circle cx="10" cy="14.4" r="1.2" fill="currentColor" stroke="none"/></svg>
+            <span class="lbl">Wi-Fi</span>
+          </button>
+          <button class="qs-tile">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6.6 6.2 13.4 13 10 16V4l3.4 3-6.8 6.8"/></svg>
+            <span class="lbl">Bluetooth</span>
+          </button>
+          <button class="qs-tile">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2.4 16.6 5v4.6c0 4-2.8 6.6-6.6 7.6-3.8-1-6.6-3.6-6.6-7.6V5Z"/></svg>
+            <span class="lbl">VPN</span>
+          </button>
+          <button class="qs-tile">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14.6 11.6A5.6 5.6 0 0 1 7.4 4.4a5.8 5.8 0 1 0 7.2 7.2Z"/></svg>
+            <span class="lbl">Ánh sáng đêm</span>
+          </button>
+          <button class="qs-tile">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="6.4" width="13" height="7.2" rx="2"/><path d="M17.2 9v2"/><path d="M4.4 8.8h4.2v2.4H4.4z" fill="currentColor" stroke="none"/></svg>
+            <span class="lbl">Tiết kiệm pin</span>
+          </button>
+          <button class="qs-tile">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.4" y="4" width="15.2" height="9.6" rx="1.8"/><path d="M7 16.6h6"/></svg>
+            <span class="lbl">Chiếu</span>
+          </button>
+        </div>
+
+        <div class="slider-row">
+          <span class="ico"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2.2M10 16v2.2M3.2 3.2l1.6 1.6M15.2 15.2l1.6 1.6M1.8 10H4M16 10h2.2M3.2 16.8l1.6-1.6M15.2 4.8l1.6-1.6"/></svg></span>
+          <span class="track"><span class="fill" style="display:block;width:72%"></span></span>
+          <span class="pct">72%</span>
+        </div>
+
+        <div class="slider-row">
+          <span class="ico"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10.6 3.4 6.2 7H3v6h3.2l4.4 3.6V3.4Z"/><path d="M13.6 7.4a3.6 3.6 0 0 1 0 5.2"/></svg></span>
+          <span class="track"><span class="fill" style="display:block;width:54%"></span></span>
+          <span class="pct">54%</span>
+        </div>
+
+        <div class="now">
+          <span class="now__art"></span>
+          <span class="now__text">
+            <b>Tầng mây</b>
+            <span>Bản phối buổi tối</span>
+          </span>
+          <button class="icon-btn" title="Bài trước">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M4 3h1.6v10H4zM13 3v10l-7-5z"/></svg>
+          </button>
+          <button class="icon-btn icon-btn--primary" title="Tạm dừng">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M4.4 3h2.4v10H4.4zM9.2 3h2.4v10H9.2z"/></svg>
+          </button>
+          <button class="icon-btn" title="Bài sau">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 3h-1.6v10H12zM3 3v10l7-5z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- dock cũng là một đảo nổi, canh giữa -->
+      <div class="dock island">
+        <button class="ibtn" title="Bắt đầu">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M2 2.8h5.2V8H2zM8.8 2.8H14V8H8.8zM2 9.6h5.2v3.6H2zM8.8 9.6H14v3.6H8.8z"/></svg>
+        </button>
+        <span class="sep"></span>
+        <button class="ibtn is-app" title="File Explorer">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4.6a1.4 1.4 0 0 1 1.4-1.4h2.4l1.4 1.8h5.4A1.4 1.4 0 0 1 14 6.4v5.4a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.8Z"/></svg>
+        </button>
+        <button class="ibtn" title="Terminal">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="m4.6 6.4 2 1.8-2 1.8M8.6 10.6h3"/></svg>
+        </button>
+        <button class="ibtn" title="Trình phát">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4.6" cy="11.4" r="2"/><path d="M6.6 11.4V3.6l6-1.2v7.6"/><circle cx="10.6" cy="10" r="2"/></svg>
+        </button>
+        <span class="sep"></span>
+        <button class="ibtn" title="CustomizeWindows">
+          <svg width="15" height="15" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.9" y="1.9" width="10.2" height="10.2" rx="2"/><path d="M1.9 7.4h10.2"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ cửa sổ Cài đặt ============ -->
+  <section class="section">
+    <div class="section-head"><h2>Cửa sổ Cài đặt</h2><div class="rule"></div><span class="faint">11 mục điều hướng đúng như NAV_ITEMS trong mã nguồn</span></div>
+
+    <div class="win">
+      <!-- thanh bên -->
+      <aside class="win__side">
+        <div class="win__brand">
+          <span class="logo"><svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.9" y="1.9" width="10.2" height="10.2" rx="2"/><path d="M1.9 7.4h10.2"/></svg></span>
+          CustomizeWindows
+        </div>
+
+        <button class="nav is-on">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="12.4" width="16" height="5.2" rx="1.8"/><path d="M5 15h1.6M8.2 15h1.6M11.4 15H13"/></svg>
+          <span>Taskbar</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="12.4" width="16" height="5.2" rx="1.8"/><path d="M10 2.4v6.8M7.2 6.6 10 9.4l2.8-2.8"/></svg>
+          <span>Taskbar nâng cao</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2.8a4.6 4.6 0 0 0-4.6 4.6c0 3.6-1.6 4.8-1.6 4.8h12.4s-1.6-1.2-1.6-4.8A4.6 4.6 0 0 0 10 2.8Z"/><path d="M8.3 15.2a1.9 1.9 0 0 0 3.4 0"/></svg>
+          <span>Start và thông báo</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 5.6A1.8 1.8 0 0 1 4.2 3.8h3l1.8 2.2h6.8a1.8 1.8 0 0 1 1.8 1.8v6.6a1.8 1.8 0 0 1-1.8 1.8H4.2a1.8 1.8 0 0 1-1.8-1.8Z"/></svg>
+          <span>File Explorer</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.4" y="3.6" width="15.2" height="11" rx="2"/><path d="m2.4 11.4 3.6-3.4 3.4 3.2 3.2-3.4 5 4.4"/></svg>
+          <span>Hình nền</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.6" y="2.6" width="6" height="6" rx="1.6"/><rect x="11.4" y="2.6" width="6" height="6" rx="1.6"/><rect x="2.6" y="11.4" width="6" height="6" rx="1.6"/><rect x="11.4" y="11.4" width="6" height="6" rx="1.6"/></svg>
+          <span>Biểu tượng</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.2"/><path d="M10 2.8v14.4"/></svg>
+          <span>Chủ đề Windows</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.4" y="3.6" width="15.2" height="11" rx="2"/><path d="M8.4 7.2v4l3.6-2Z"/></svg>
+          <span>Hình nền động</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.6" y="2.6" width="6" height="14.8" rx="1.6"/><rect x="11.4" y="2.6" width="6" height="6.4" rx="1.6"/><rect x="11.4" y="11" width="6" height="6.4" rx="1.6"/></svg>
+          <span>Widget desktop</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.2"/><path d="M10 5.6V10l3 1.8"/></svg>
+          <span>Chạy nền</span>
+        </button>
+        <button class="nav">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5.6h14M3 10h14M3 14.4h14"/><circle cx="7" cy="5.6" r="2" fill="var(--m3-sc-low)"/><circle cx="13" cy="10" r="2" fill="var(--m3-sc-low)"/><circle cx="8.6" cy="14.4" r="2" fill="var(--m3-sc-low)"/></svg>
+          <span>Cài đặt</span>
+        </button>
+      </aside>
+
+      <!-- nội dung -->
+      <div class="win__main">
+        <div class="win__bar">
+          <span class="ttl">Taskbar</span>
+          <button class="ibtn" title="Thu nhỏ"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h10"/></svg></button>
+          <button class="ibtn" title="Phóng to"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.4"/></svg></button>
+          <button class="ibtn" title="Đóng"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+        </div>
+
+        <div class="win__content">
+          <div>
+            <div class="eyebrow">Thanh tác vụ</div>
+            <h3 style="font-size:22px;margin-top:4px">Taskbar</h3>
+            <p class="card__desc" style="margin-top:6px">Mỗi thay đổi lưu một mốc khôi phục trước khi ghi. Kiểm tra lại trạng thái thật sau khi áp dụng.</p>
+          </div>
+
+          <div class="set-group">
+            <div class="set">
+              <span class="set__text"><b>Tự động ẩn</b><span>Taskbar trượt xuống khi không dùng tới.</span></span>
+              <span class="sw on"></span>
+            </div>
+            <div class="set">
+              <span class="set__text"><b>Trong suốt</b><span>Nền Taskbar lấy theo chủ đề Windows.</span></span>
+              <span class="sw on"></span>
+            </div>
+            <div class="set">
+              <span class="set__text"><b>Căn chỉnh</b><span>Vị trí nhóm nút trên thanh.</span></span>
+              <span class="sel">Giữa
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6.4 4 4 4-4"/></svg>
+              </span>
+            </div>
+            <div class="set">
+              <span class="set__text"><b>Hiện Taskbar sau Alt+Tab</b><span>Trả lại Taskbar khi vừa chuyển cửa sổ.</span></span>
+              <span class="sw"></span>
+            </div>
+            <div class="set">
+              <span class="set__text"><b>Gộp nút</b><span>Khi nào các cửa sổ cùng ứng dụng gộp lại.</span></span>
+              <span class="sel">Khi thanh đầy
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6.4 4 4 4-4"/></svg>
+              </span>
+            </div>
+          </div>
+
+          <div class="chip-row">
+            <span class="txt faint" style="align-self:center;padding-right:4px">Bộ cài sẵn</span>
+            <button class="chip chip--accent">Gọn</button>
+            <button class="chip">Làm việc</button>
+          </div>
+
+          <div class="set" style="background:var(--m3-sc-lowest)">
+            <span class="card__icon card__icon--muted" style="width:36px;height:36px">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2.6 14 8l-6 5.4"/><path d="M2 8h12"/></svg>
+            </span>
+            <span class="set__text"><b>Mốc khôi phục gần nhất</b><span>10/12 18:30 · Taskbar · tự động ẩn</span></span>
+            <button class="chip">Khôi phục</button>
+          </div>
+        </div>
+
+        <div class="win__foot">
+          <span class="faint">Windows 11 · bản dựng 26300 · tất cả tùy chọn được hỗ trợ</span>
+          <span class="spacer"></span>
+          <button class="chip">Đặt lại</button>
+          <button class="chip chip--accent">Áp dụng</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 10 trang Cài đặt còn lại ============ -->
+  <section class="section">
+    <div class="section-head"><h2>Các trang Cài đặt còn lại</h2><div class="rule"></div><span class="faint">Thanh bên giống hệt nhau nên chỉ vẽ vùng nội dung</span></div>
+
+    <div class="panes">
+
+      <!-- 2. Taskbar nâng cao -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Taskbar nâng cao</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Tùy chọn mở rộng</div>
+          <h3>Taskbar nâng cao</h3>
+          <p class="card__desc">Các khóa chỉ có trên một số bản dựng. Mục không hỗ trợ sẽ mờ đi kèm lý do.</p>
+          <div class="set set--sm"><span class="set__text"><b>Ô tìm kiếm</b><span>Ẩn, chỉ biểu tượng, hoặc đầy đủ.</span></span><span class="sel">Chỉ biểu tượng <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6.4 4 4 4-4"/></svg></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Nút Widget</b></span><span class="sw"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Nút Task View</b></span><span class="sw on"></span></div>
+          <div class="set set--sm" style="opacity:.55"><span class="set__text"><b>Gộp nút màn hình phụ</b><span>Bản dựng này không có khóa tương ứng.</span></span><span class="sel">Không hỗ trợ</span></div>
+        </div>
+        <div class="pane__foot"><span class="faint">8 tùy chọn · 7 khả dụng</span><span class="spacer"></span><button class="chip">Đặt lại</button><button class="chip chip--accent">Áp dụng</button></div>
+      </div>
+
+      <!-- 3. Start và thông báo -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Start và thông báo</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Hệ thống</div>
+          <h3>Start và thông báo</h3>
+          <p class="card__desc">Những mục này do Windows quản lý. CustomizeWindows chỉ mở đúng trang cài đặt.</p>
+          <div class="set set--sm"><span class="set__text"><b>Bố cục Start</b><span>Ghim, mục đề xuất, thư mục.</span></span><button class="chip">Mở cài đặt</button></div>
+          <div class="set set--sm"><span class="set__text"><b>Thông báo</b><span>Quyền theo từng ứng dụng.</span></span><button class="chip">Mở cài đặt</button></div>
+          <div class="set set--sm"><span class="set__text"><b>Không làm phiền</b><span>Tắt âm và bóng thông báo.</span></span><span class="sw"></span></div>
+        </div>
+        <div class="pane__foot"><span class="faint">Không ghi Registry từ trang này</span></div>
+      </div>
+
+      <!-- 4. File Explorer -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">File Explorer</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Quản lý tệp</div>
+          <h3>File Explorer</h3>
+          <p class="card__desc">Thay đổi có hiệu lực sau khi khởi động lại Explorer.</p>
+          <div class="set set--sm"><span class="set__text"><b>Mở tại</b></span><span class="sel">This PC <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6.4 4 4 4-4"/></svg></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Hiện phần mở rộng tệp</b></span><span class="sw on"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Hiện tệp ẩn</b></span><span class="sw"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Ô xem trước</b></span><span class="sw on"></span></div>
+        </div>
+        <div class="pane__foot"><span class="faint">Khởi động lại Explorer để áp dụng</span><span class="spacer"></span><button class="chip">Mở Explorer</button><button class="chip chip--accent">Áp dụng</button></div>
+      </div>
+
+      <!-- 5. Hình nền -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Hình nền</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Cá nhân hóa</div>
+          <h3>Hình nền</h3>
+          <div class="chip-row">
+            <button class="chip chip--accent">Ảnh</button><button class="chip">Trình chiếu</button><button class="chip">Màu đặc</button>
+          </div>
+          <div class="wp-grid">
+            <span class="wp is-on" style="background:linear-gradient(126deg,#1e1b4b,#475569 55%,#94a3b8)"></span>
+            <span class="wp" style="background:linear-gradient(126deg,#44403c,#78716c 50%,#fdba74)"></span>
+            <span class="wp" style="background:linear-gradient(126deg,#0f3b35,#2f7d6a 55%,#a7e8cf)"></span>
+            <span class="wp" style="background:linear-gradient(126deg,#3b1033,#7b2a5e 55%,#efb8c8)"></span>
+          </div>
+          <div class="set set--sm"><span class="set__text"><b>Kiểu hiển thị</b><span>Giữa · Lát · Kéo giãn · Vừa khung · Lấp đầy · Trải rộng</span></span><span class="sel">Lấp đầy <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6.4 4 4 4-4"/></svg></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Đặt riêng theo màn hình</b><span>Kiểu Trải rộng không dùng được cùng tùy chọn này.</span></span><span class="sw on"></span></div>
+        </div>
+        <div class="pane__foot"><span class="faint">2 màn hình</span><span class="spacer"></span><button class="chip">Chọn ảnh…</button><button class="chip chip--accent">Áp dụng</button></div>
+      </div>
+
+      <!-- 6. Biểu tượng -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Biểu tượng</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Lối tắt và thư mục</div>
+          <h3>Biểu tượng</h3>
+          <p class="card__desc">Lối tắt ghi thẳng vào tệp .lnk. Thư mục ghi qua desktop.ini.</p>
+          <div class="set set--sm"><span class="set__text"><b>Mục đang chọn</b><span>D:\Dự án · Thư mục</span></span><button class="chip">Chọn khác</button></div>
+          <div class="set set--sm"><span class="set__text"><b>Tệp biểu tượng</b><span>C:\Ảnh\nhac.ico · chỉ số 0</span></span><button class="chip">Duyệt…</button></div>
+          <div class="set set--sm" style="opacity:.55"><span class="set__text"><b>Thư mục chỉ đọc</b><span>Bỏ thuộc tính chỉ đọc trước khi ghi desktop.ini.</span></span><span class="sw"></span></div>
+        </div>
+        <div class="pane__foot"><span class="faint">Giới hạn 8 MB mỗi tệp .ico</span><span class="spacer"></span><button class="chip">Gỡ biểu tượng</button><button class="chip chip--accent">Áp dụng</button></div>
+      </div>
+
+      <!-- 7. Chủ đề Windows -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Chủ đề Windows</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Sáng tối và màu nhấn</div>
+          <h3>Chủ đề Windows</h3>
+          <div class="set set--sm"><span class="set__text"><b>Ứng dụng</b></span><span class="chip-row"><button class="chip">Sáng</button><button class="chip chip--accent">Tối</button></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Hệ thống</b></span><span class="chip-row"><button class="chip">Sáng</button><button class="chip chip--accent">Tối</button></span></div>
+          <div class="set set--sm">
+            <span class="set__text"><b>Màu nhấn</b><span>Tự động theo hình nền · #D0BCFF</span></span>
+            <span class="swatch" style="background:var(--m3-primary);width:40px;height:28px"></span>
+            <button class="chip">Chọn…</button>
+          </div>
+        </div>
+        <div class="pane__foot"><span class="faint">3 mốc khôi phục đã lưu</span><span class="spacer"></span><button class="chip">Khôi phục</button><button class="chip chip--accent">Áp dụng</button></div>
+      </div>
+
+      <!-- 8. Hình nền động -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Hình nền động</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Video và web</div>
+          <h3>Hình nền động</h3>
+          <div class="set set--sm"><span class="set__text"><b>Nguồn</b><span>D:\Video\mua-roi.mp4</span></span><button class="chip">Chọn…</button></div>
+          <p class="card__desc" style="margin-top:4px">Tạm dừng phát khi:</p>
+          <div class="list-inset">
+            <div class="row"><span class="row__label"><span>Cửa sổ toàn màn hình</span></span><span class="sw on" style="width:38px;height:22px"></span></div>
+            <div class="row"><span class="row__label"><span>Ứng dụng toàn màn hình độc quyền</span></span><span class="sw on" style="width:38px;height:22px"></span></div>
+            <div class="row"><span class="row__label"><span>Phiên bị khóa</span></span><span class="sw on" style="width:38px;height:22px"></span></div>
+            <div class="row"><span class="row__label"><span>Remote Desktop</span></span><span class="sw on" style="width:38px;height:22px"></span></div>
+            <div class="row"><span class="row__label"><span>Đang chạy pin</span></span><span class="sw" style="width:38px;height:22px"></span></div>
+            <div class="row"><span class="row__label"><span>Đang tiết kiệm năng lượng</span></span><span class="sw on" style="width:38px;height:22px"></span></div>
+            <div class="row"><span class="row__label"><span>Desktop bị cửa sổ che kín</span></span><span class="sw on" style="width:38px;height:22px"></span></div>
+          </div>
+        </div>
+        <div class="pane__foot"><span class="faint">Đang tạm dừng · desktop bị che</span><span class="spacer"></span><button class="chip chip--accent">Bật</button></div>
+      </div>
+
+      <!-- 9. Widget desktop -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Widget desktop</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Không gian làm việc</div>
+          <h3>Widget desktop</h3>
+          <div class="set set--sm"><span class="set__text"><b>Chế độ Desktop</b><span>Thanh trên, widget nổi và dock.</span></span><span class="sw on"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Đồng hồ desktop</b></span><span class="sw on"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Thời tiết</b><span>Vị trí nhập tay · Hà Nội</span></span><span class="sw on"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Giám sát hệ thống</b></span><span class="sw"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Thứ tự widget</b></span><button class="chip">Sắp xếp…</button></div>
+        </div>
+        <div class="pane__foot"><span class="faint">Tắt chế độ sẽ trả vùng làm việc cho Windows</span></div>
+      </div>
+
+      <!-- 10. Chạy nền -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Chạy nền</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Tài nguyên</div>
+          <h3>Chạy nền</h3>
+          <p class="card__desc">Vòng lặp chờ sự kiện, không lấy mẫu định kỳ. Tài nguyên chỉ khởi tạo khi cần.</p>
+          <div class="set set--sm"><span class="set__text"><b>Khởi động cùng Windows</b></span><span class="sw"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Thường trú ở khay</b><span>Đóng cửa sổ thì thu về khay.</span></span><span class="sw on"></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Bộ nhớ đang dùng</b><span>18,4 MB · đo lúc 18:40</span></span><button class="chip">Đo lại</button></div>
+        </div>
+        <div class="pane__foot"><span class="faint">Nhật ký chạy nền lưu 7 ngày</span><span class="spacer"></span><button class="chip">Mở nhật ký</button></div>
+      </div>
+
+      <!-- 11. Cài đặt -->
+      <div class="pane">
+        <div class="pane__bar"><span class="ttl">Cài đặt</span><button class="ibtn"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+        <div class="pane__body">
+          <div class="eyebrow">Ứng dụng</div>
+          <h3>Cài đặt</h3>
+          <div class="set set--sm"><span class="set__text"><b>Giao diện ứng dụng</b></span><span class="chip-row"><button class="chip">Sáng</button><button class="chip chip--accent">Tối</button><button class="chip">Theo hệ thống</button></span></div>
+          <div class="set set--sm"><span class="set__text"><b>Mốc khôi phục</b><span>12 mốc · 2,1 MB</span></span><button class="chip">Quản lý</button></div>
+          <div class="set set--sm"><span class="set__text"><b>Hồ sơ cấu hình</b><span>Xuất ra tệp để dùng trên máy khác.</span></span><button class="chip">Xuất…</button></div>
+          <div class="set set--sm"><span class="set__text"><b>Phiên bản</b><span>0.4.0 · Windows 11 bản dựng 26300</span></span><button class="chip">Kiểm tra cập nhật</button></div>
+        </div>
+        <div class="pane__foot"><span class="faint">Khóa ký và dữ liệu người dùng để ngoài kho mã</span></div>
+      </div>
+
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>Luồng giao diện</h2><div class="rule"></div></div>
+
+    <div class="grid grid--3">
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Tìm kiếm</div><h3>Launcher &amp; Tìm kiếm</h3></div>
+        </div>
+        <p class="card__desc">Mở ứng dụng hoặc tìm nội dung bằng bàn phím.</p>
+        <div class="search">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg>
+          Tìm ứng dụng, tệp hoặc gõ phép tính…
+        </div>
+        <div class="chip-row">
+          <button class="chip chip--accent">Ứng dụng</button>
+          <button class="chip">Tệp</button><button class="chip">Web</button><button class="chip">Emoji</button>
+        </div>
+        <div class="rows">
+          <div class="row"><span class="row__label"><span>File Explorer</span></span><span class="row__value">Ứng dụng · <span class="kbd">Enter</span></span></div>
+          <div class="row"><span class="row__label"><span>Bao-cao.docx</span></span><span class="row__value">Tệp · Tài liệu</span></div>
+          <div class="row"><span class="row__label"><span>32 × 14</span></span><span class="row__value">Máy tính · 448</span></div>
+          <div class="row"><span class="row__label"><span>Lịch sử clipboard</span></span><span class="row__value"><span class="kbd">Ctrl+Shift+V</span></span></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8c0 3-1.3 4-1.3 4h10.2s-1.3-1-1.3-4A3.8 3.8 0 0 0 8 2.2Z"/><path d="M6.6 12.4a1.6 1.6 0 0 0 2.8 0"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Thông báo</div><h3>Thông báo</h3></div>
+        </div>
+        <p class="card__desc">Gom theo ứng dụng. Quyền đọc do người dùng cấp.</p>
+        <div class="row" style="border-bottom:0;padding-top:0"><span class="row__label"><span>Không làm phiền</span></span><span class="badge badge--off">Đang tắt</span></div>
+        <div style="background:var(--surface);border-radius:var(--r-sm);padding:12px;display:flex;flex-direction:column;gap:5px">
+          <div class="eyebrow" style="font-size:10px">Lịch · 2 thông báo</div>
+          <div style="font-size:13px;font-weight:500">Ôn tập nhóm · 19:00</div>
+          <div class="faint">Báo cáo tuần · ngày mai</div>
+        </div>
+        <div class="chip-row"><button class="chip">Mở thông báo Windows</button></div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="4.4" width="11.6" height="7.2" rx="3.6"/><circle cx="10.2" cy="8" r="2"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Bật / tắt</div><h3>Menu khay</h3></div>
+        </div>
+        <p class="card__desc">Bật hoặc tắt trực tiếp từ biểu tượng CustomizeWindows.</p>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>Mở CustomizeWindows</span></span></div>
+          <div class="row"><span class="row__label"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.8"><path d="m3 8.4 3.2 3.2L13 4.8"/></svg><span>Chế độ Desktop</span></span><span class="badge badge--on">Đang bật</span></div>
+          <div class="row"><span class="row__label"><span>Đồng hồ desktop</span></span></div>
+          <div class="row"><span class="row__label"><span>Thoát</span></span></div>
+        </div>
+        <p class="faint">Tắt chế độ sẽ trả lại vùng làm việc cho Windows.</p>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4.6a1.4 1.4 0 0 1 1.4-1.4h2.4l1.4 1.8h5.4A1.4 1.4 0 0 1 14 6.4v5.4a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.8Z"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Quản lý tệp</div><h3>Tệp &amp; thư mục</h3></div>
+        </div>
+        <p class="card__desc">Điều hướng bằng tab, chia đôi và tìm tệp nhanh.</p>
+        <div class="chip-row">
+          <button class="chip chip--accent">Tài liệu</button><button class="chip">Tải xuống</button><button class="chip">Chia đôi</button>
+        </div>
+        <div class="rows">
+          <div class="row"><span class="row__label"><span>Ổ đĩa / Tài liệu</span></span><span class="row__value">3 mục</span></div>
+          <div class="row"><span class="row__label"><span>Dự án</span></span><span class="row__value">Thư mục</span></div>
+          <div class="row"><span class="row__label"><span>Báo cáo.docx</span></span><span class="row__value">Tài liệu</span></div>
+          <div class="row"><span class="row__label"><span>Ảnh</span></span><span class="row__value">Thư mục</span></div>
+        </div>
+        <p class="faint">Thùng rác · Ổ đĩa · Chia sẻ mạng</p>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="3.4" width="11.6" height="10.4" rx="2"/><path d="M2.2 6.6h11.6M5.6 2v2.6M10.4 2v2.6"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Lịch</div><h3>Lịch &amp; công việc</h3></div>
+        </div>
+        <p class="card__desc">Gộp lịch cục bộ và các tài khoản đã kết nối.</p>
+        <div class="row" style="border-bottom:0;padding:2px 0"><span class="row__label"><b style="font-weight:500">Tháng 12, 2026</b></span><span class="row__value">Hôm nay</span></div>
+        <div class="chip-row" style="gap:5px">
+          <button class="chip" style="padding:0 10px">7</button>
+          <button class="chip" style="padding:0 10px">8</button>
+          <button class="chip" style="padding:0 10px">9</button>
+          <button class="chip chip--accent" style="padding:0 10px">10</button>
+          <button class="chip" style="padding:0 10px">11</button>
+          <button class="chip" style="padding:0 10px">12</button>
+          <button class="chip" style="padding:0 10px">13</button>
+        </div>
+        <div class="rows">
+          <div class="row"><span class="row__label"><span>19:00 &nbsp;Ôn tập nhóm</span></span><span class="row__value">Cá nhân</span></div>
+          <div class="row"><span class="row__label"><span>08:30 &nbsp;Nộp báo cáo</span></span><span class="row__value">Ngày mai</span></div>
+        </div>
+        <p class="faint">Google · Microsoft · CalDAV · iCloud</p>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 11.6 5.4 7l2.6 2.4L11 4.8 14 8.6"/><path d="M2 13.8h12"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Giám sát</div><h3>Hiệu năng</h3></div>
+        </div>
+        <p class="card__desc">Theo dõi tài nguyên và tiến trình đang chạy.</p>
+        <div>
+          <div class="meter"><div class="meter__top"><b>CPU</b><span>18%</span></div><div class="track"><div class="fill" style="width:18%"></div></div></div>
+          <div class="meter"><div class="meter__top"><b>Bộ nhớ</b><span>60%</span></div><div class="track"><div class="fill" style="width:60%"></div></div></div>
+          <div class="meter"><div class="meter__top"><b>GPU</b><span>24%</span></div><div class="track"><div class="fill" style="width:24%"></div></div></div>
+          <div class="meter"><div class="meter__top"><b>Ổ đĩa</b><span>42%</span></div><div class="track"><div class="fill" style="width:42%"></div></div></div>
+          <div class="meter"><div class="meter__top"><b>Mạng</b><span>12 Mb/s</span></div><div class="track"><div class="fill fill--warn" style="width:14%"></div></div></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="3" width="11.6" height="8.4" rx="1.6"/><path d="m2.2 9 2.8-2.6 2.6 2.4 2.4-2.6 3.8 3.4"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Cá nhân hóa</div><h3>Hình nền &amp; màu sắc</h3></div>
+        </div>
+        <p class="card__desc">Màu nhấn theo ảnh, tùy chọn sáng/tối và theo màn hình.</p>
+        <div class="swatch-row"><span class="swatch swatch--indigo"></span><span class="name">Chàm</span><button class="chip chip--accent">Xem trước</button></div>
+        <div class="swatch-row"><span class="swatch swatch--sunset"></span><span class="name">Hoàng hôn</span><button class="chip">Xem trước</button></div>
+        <p class="faint">Ảnh tĩnh · Trình chiếu · Video · Màn hình</p>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="2.6" width="5" height="10.8" rx="1.4"/><rect x="8.8" y="2.6" width="5" height="5" rx="1.4"/><rect x="8.8" y="9" width="5" height="4.4" rx="1.4"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Không gian làm việc</div><h3>Widget &amp; bố cục</h3></div>
+        </div>
+        <p class="card__desc">Chọn ô hiển thị, màn hình và cách xếp cửa sổ.</p>
+        <div class="rows">
+          <div class="row"><span class="row__label"><span>Top bar / Dock</span></span><span class="row__value">Màn hình chính</span></div>
+          <div class="row"><span class="row__label"><span>Đồng hồ / Lịch / Thời tiết</span></span><span class="badge badge--on">Đã bật</span></div>
+          <div class="row"><span class="row__label"><span>Không gian làm việc</span></span><span class="row__value">Công việc</span></div>
+        </div>
+        <div class="chip-row">
+          <button class="chip chip--accent">Chia đôi</button><button class="chip">Cột</button><button class="chip">Nổi</button>
+        </div>
+        <div class="row" style="border-bottom:0"><span class="row__label"><span>Thứ tự và plugin widget</span></span><span class="row__value">Quản lý</span></div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 13.4 4v4c0 3.2-2.3 5.4-5.4 6.2C4.9 13.4 2.6 11.2 2.6 8V4Z"/><path d="m5.8 8 1.6 1.6 3-3.2"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Cài đặt</div><h3>Quyền &amp; tích hợp Windows</h3></div>
+        </div>
+        <p class="card__desc">Điều khiển hệ thống qua khả năng của thiết bị.</p>
+        <div class="rows">
+          <div class="row"><span class="row__label"><span>Wi-Fi / Bluetooth / VPN</span></span><span class="row__value">Cài đặt Windows</span></div>
+          <div class="row"><span class="row__label"><span>Điện năng / Độ sáng / Âm</span></span><span class="row__value">Thiết bị hiện tại</span></div>
+          <div class="row"><span class="row__label"><span>Khóa / Đăng nhập</span></span><span class="row__value">Màn hình Windows</span></div>
+          <div class="row"><span class="row__label"><span>Trình duyệt / Liên kết</span></span><span class="row__value">Ứng dụng mặc định</span></div>
+          <div class="row"><span class="row__label"><span>Tự khởi động / Cập nhật</span></span><span class="row__value">Cấu hình cài đặt</span></div>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>Trạng thái rỗng và tắt</h2><div class="rule"></div><span class="faint">Giao diện khi thiếu nguồn dữ liệu</span></div>
+    <div class="grid grid--3">
+      <article class="card card--state">
+        <div class="card__head">
+          <span class="card__icon card__icon--muted"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5" cy="11.4" r="2.2"/><path d="M7.2 11.4V3.4l6-1.2v8"/><circle cx="11" cy="10.2" r="2.2"/><path d="m2 14 12-12"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Trạng thái</div><h3>Khi chưa có phiên phát</h3></div>
+        </div>
+        <p class="card__desc">Chưa có ứng dụng nào cung cấp phiên phát.</p>
+        <hr class="div">
+        <div class="row" style="border-bottom:0"><span class="row__label"><span>Âm lượng</span></span><span class="row__value">54%</span></div>
+        <div class="chip-row"><button class="chip chip--off">Bài trước</button><button class="chip chip--off">Phát</button><button class="chip chip--off">Bài sau</button></div>
+      </article>
+      <article class="card card--state">
+        <div class="card__head">
+          <span class="card__icon card__icon--muted"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8.4 2.6 4.8 5.6H2.2v4.8h2.6l3.6 3V2.6Z"/><path d="m11.2 6.2 3.2 3.6M14.4 6.2l-3.2 3.6"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Trạng thái</div><h3>Khi tắt tiếng</h3></div>
+        </div>
+        <p class="card__desc">Giữ mức đã chọn để tiếp tục khi bật lại.</p>
+        <hr class="div">
+        <div class="meter" style="padding-top:0"><div class="meter__top"><b>Âm lượng</b><span>54% · đang tắt tiếng</span></div><div class="track"><div class="fill" style="width:54%;opacity:.3"></div></div></div>
+        <div class="chip-row"><button class="chip chip--accent">Bật tiếng</button></div>
+      </article>
+      <article class="card card--state">
+        <div class="card__head">
+          <span class="card__icon card__icon--muted"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2v5.4"/><path d="M11.8 4.2a5.2 5.2 0 1 1-7.6 0"/></svg></span>
+          <div class="card__title"><div class="eyebrow">Trạng thái</div><h3>Khi tắt Desktop</h3></div>
+        </div>
+        <p class="card__desc">Bật lại từ menu khay khi cần thanh Desktop.</p>
+        <hr class="div">
+        <div class="row" style="border-bottom:0"><span class="row__label"><span>Chế độ Desktop</span></span><span class="badge badge--off">Đang tắt</span></div>
+        <div class="chip-row"><button class="chip chip--accent">Bật Chế độ Desktop</button></div>
+      </article>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>Công cụ bổ sung và quản lý phiên</h2><div class="rule"></div></div>
+    <div class="grid grid--3">
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3.4" y="2.8" width="9.2" height="11" rx="1.6"/><rect x="5.8" y="1.4" width="4.4" height="2.6" rx="1.1"/><path d="M6 8.2h4M6 10.6h2.6"/></svg></span>
+          <div class="card__title"><h3>Lịch sử clipboard</h3></div>
+        </div>
+        <p class="card__desc">Bật lưu nội dung theo phiên. Ghim hoặc xóa từng mục.</p>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>Bao-cao.docx</span></span><span class="row__value">Tệp · vừa xong</span></div>
+          <div class="row"><span class="row__label"><svg width="12" height="12" viewBox="0 0 16 16" fill="var(--accent)"><path d="M9.6 1.6 14.4 6.4l-1.8.6-2 2 .4 3-1.4.6-2.6-2.6-3.8 3.8-.6-.6 3.8-3.8L3.8 6.8l.6-1.4 3 .4 2-2Z"/></svg><span>Họp lúc 19:00</span></span><span class="row__value">Văn bản · đã ghim</span></div>
+          <div class="row"><span class="row__label"><span>https://example.com</span></span><span class="row__value">Liên kết · 18:31</span></div>
+        </div>
+        <div class="chip-row"><button class="chip chip--accent">Dán mục đã chọn</button><button class="chip">Xóa lịch sử</button></div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9.2 2.4h4.4v4.4M13.6 2.4 7.8 8.2"/><path d="M12.4 9.6v3a1.6 1.6 0 0 1-1.6 1.6H3.4a1.6 1.6 0 0 1-1.6-1.6V5.2a1.6 1.6 0 0 1 1.6-1.6h3"/></svg></span>
+          <div class="card__title"><h3>Mở liên kết</h3></div>
+        </div>
+        <p class="card__desc">Chọn trình duyệt cho liên kết này hoặc mở cài đặt mặc định của Windows.</p>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>Microsoft Edge</span></span><span class="badge badge--on">Mặc định</span></div>
+          <div class="row"><span class="row__label"><span>Firefox</span></span><span class="row__value">Có thể mở</span></div>
+        </div>
+        <div class="chip-row"><button class="chip chip--accent">Mở liên kết</button><button class="chip">Ứng dụng mặc định</button></div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.4 2.2a1.5 1.5 0 0 1 3 0c0 .5-.2.9-.4 1.2h2.4a1 1 0 0 1 1 1v2.4c.3-.2.7-.4 1.2-.4a1.5 1.5 0 0 1 0 3c-.5 0-.9-.2-1.2-.4v2.4a1 1 0 0 1-1 1H4.2a1 1 0 0 1-1-1V4.4a1 1 0 0 1 1-1h2.6c-.2-.3-.4-.7-.4-1.2Z"/></svg></span>
+          <div class="card__title"><h3>Widget và tiện ích mở rộng</h3></div>
+        </div>
+        <p class="card__desc">Xem quyền của từng tiện ích trước khi bật.</p>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>Thời tiết</span></span><span class="row__value">Vị trí thủ công</span></div>
+          <div class="row"><span class="row__label"><span>Trình phát</span></span><span class="row__value">Phiên nhạc Windows</span></div>
+          <div class="row"><span class="row__label"><span>Nguồn ứng dụng</span></span><span class="row__value">Tìm trên launcher</span></div>
+        </div>
+        <div class="chip-row"><button class="chip chip--accent">Xem quyền</button><button class="chip">Quản lý tiện ích</button></div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="M1.8 10.4h12.4"/><path d="M5 12h1.2M7.4 12h1.2M9.8 12H11"/></svg></span>
+          <div class="card__title"><h3>Dock &amp; bàn làm việc</h3></div>
+        </div>
+        <p class="card__desc">Ghim ứng dụng, chuyển nhóm cửa sổ và chọn bố cục.</p>
+        <div class="chip-row"><button class="chip chip--accent">Công việc</button><button class="chip">Cá nhân</button><button class="chip">Bàn mới</button></div>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>File Explorer</span></span><span class="row__value">Đã ghim</span></div>
+          <div class="row"><span class="row__label"><span>Terminal</span></span><span class="row__value">2 cửa sổ</span></div>
+          <div class="row"><span class="row__label"><span>Trình phát</span></span><span class="row__value">Đang chạy</span></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="7" width="10" height="7" rx="1.8"/><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7"/><circle cx="8" cy="10.4" r=".9" fill="currentColor" stroke="none"/></svg></span>
+          <div class="card__title"><h3>Phiên Windows</h3></div>
+        </div>
+        <p class="card__desc">Dùng màn hình khóa và xác thực của Windows.</p>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>Khóa khi rời máy</span></span><span class="row__value">Theo Windows</span></div>
+          <div class="row"><span class="row__label"><span>Giữ máy thức</span></span><span class="row__value">Theo chế độ nguồn</span></div>
+          <div class="row"><span class="row__label"><span>Khóa màn hình</span></span><span class="row__value"><span class="kbd">Win+L</span></span></div>
+        </div>
+        <div class="chip-row"><button class="chip chip--accent">Khóa Windows</button><button class="chip">Cài đặt nguồn</button></div>
+      </article>
+
+      <article class="card">
+        <div class="card__head">
+          <span class="card__icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.4 4.6h11.2M2.4 8h11.2M2.4 11.4h11.2"/><circle cx="5.6" cy="4.6" r="1.5" fill="var(--panel)"/><circle cx="10.4" cy="8" r="1.5" fill="var(--panel)"/><circle cx="6.8" cy="11.4" r="1.5" fill="var(--panel)"/></svg></span>
+          <div class="card__title"><h3>Cài đặt &amp; hồ sơ</h3></div>
+        </div>
+        <p class="card__desc">Quản lý tính năng, cập nhật và khôi phục trong một chỗ.</p>
+        <div class="list-inset">
+          <div class="row"><span class="row__label"><span>Khởi động cùng Windows</span></span><span class="row__value">Tùy chọn</span></div>
+          <div class="row"><span class="row__label"><span>Chủ đề ứng dụng hỗ trợ</span></span><span class="row__value">Theo hồ sơ</span></div>
+          <div class="row"><span class="row__label"><span>Mốc khôi phục</span></span><span class="row__value">Theo từng mục</span></div>
+        </div>
+        <div class="chip-row"><button class="chip chip--accent">Xuất hồ sơ</button><button class="chip">Cập nhật</button></div>
+      </article>
+
+    </div>
+  </section>
+
+  <footer class="footer">
+    Mockup tĩnh để chốt giao diện · bảng màu Material 3 dark (nguồn tím), sinh động theo hình nền bằng cách của matugen — giống duxlabs.dev. Biến <code>--m3-*</code> là vai trò gốc, các tên cũ (canvas, panel, surface, raised, ink, quiet, accent, onAccent, outline) trỏ vào đó để khớp biến Figma.
+  </footer>
+</div>
+</body>
+</html>

@@ -16,6 +16,7 @@ Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người
 | Sau giai đoạn 4 | [Taskbar nâng cao](#mô-đun-d--taskbar-nâng-cao) | Theo dõi sự kiện cửa sổ và kiểm chứng riêng cơ chế đổi nền taskbar XAML | Thử nghiệm hiệu ứng riêng theo bản dựng |
 | E | [Start, Trung tâm thông báo và File Explorer](#mô-đun-e--start-trung-tâm-thông-báo-và-file-explorer) | Windows Settings, bản xem trước preset và mở File Explorer | Lối mở cài đặt và giao diện xem trước chờ QA. Preset Explorer chờ xác nhận bản dựng. |
 | F | [Widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Cửa sổ Win32 riêng và định dạng ngày giờ theo Windows | Đồng hồ cố định chờ nghiệm thu. Skin và script ở phạm vi nghiên cứu. |
+| G | [Chế độ Desktop](#chế-độ-desktop) | Win32 AppBar, Core Audio, Windows Media Control và GDI+ | Đã triển khai bản đầu. Chờ nghiệm thu đủ ca trên máy mục tiêu. |
 
 Mỗi giai đoạn chỉ được công bố sau khi có bằng chứng áp dụng, đọc lại và khôi phục trên các bản dựng mục tiêu. Các mô-đun độc lập nhau: một mô-đun bị khóa vì bản dựng không hỗ trợ thì các mô-đun còn lại vẫn dùng được.
 
@@ -58,6 +59,32 @@ Mỗi giai đoạn chỉ được công bố sau khi có bằng chứng áp dụ
 Khi người dùng bấm **Áp dụng** trong mục File Explorer, ứng dụng kiểm tra bản dựng Windows. Trên bản dựng đã xác nhận, ứng dụng áp preset cho phần trên cửa sổ và giữ thông tin cần để khôi phục. Trên bản dựng khác, ứng dụng hiển thị lý do tùy chọn đang tắt và phần Taskbar vẫn dùng được.
 
 Nút **Khôi phục** đưa từng cài đặt ứng dụng đã đổi về giá trị trước lúc áp dụng. Nếu Explorer gặp lỗi, ứng dụng vẫn cho phép tắt preset từ cửa sổ riêng hoặc khay hệ thống. Nếu khôi phục thất bại, ứng dụng lưu đủ trạng thái để thử lại và báo rõ phần nào cần xử lý.
+
+## Chế độ Desktop
+
+Ứng dụng thêm **Chế độ Desktop** vào menu khay trên Windows 11 25H2 và 26H2 x64 (họ bản dựng 26200 và 26300). Mặc định tắt khi mở ứng dụng. Khi bật, AppBar ở cạnh trên màn hình chính hiển thị ba cụm nổi. Cụm trái đặt biểu tượng ứng dụng và **Tìm kiếm**, cụm giữa mở danh sách ứng dụng hoặc thư mục Tài liệu, cụm phải đặt ngày giờ và **Điều khiển nhanh**. Khi chiều ngang giảm, ứng dụng ẩn các cụm có thể chồng lấn và ưu tiên giữ nút **Điều khiển nhanh**. Bảng **Tìm kiếm** vẫn có hai lối mở ứng dụng và Tài liệu. **Cài đặt thông báo** mở trang tương ứng. AppBar chừa vùng làm việc, hạ thứ tự hiển thị khi Windows báo toàn màn hình và đăng ký lại khi nhận `TaskbarCreated`. Tắt chế độ hoặc thoát sẽ gỡ đăng ký. Explorer tiếp tục chạy làm shell mặc định.
+
+Bảng điều khiển đọc âm lượng của đầu ra mặc định và hỗ trợ tăng/giảm theo bước 5%, tắt/bật tiếng. Đọc lại giá trị sau khi người dùng chỉnh. Các nút bài trước, phát/tạm dừng và bài sau dựa trên khả năng của phiên phát hiện tại do Windows cung cấp. Tên bài và nghệ sĩ hiển thị khi trình phát cung cấp dữ liệu. Các ô Wi-Fi, Bluetooth, VPN, Chiếu, Ánh sáng đêm và Tiết kiệm pin mở các trang Windows Settings hiện có, gồm Hiển thị cho ô Chiếu và Nguồn cho ô Tiết kiệm pin. Đóng bảng bằng Esc hoặc chuyển tiêu điểm. [Danh sách URI của Windows Settings](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings)
+
+GDI+ lấy màu từ ảnh nền tĩnh trên màn hình chính. Màu ảnh được pha vào các lớp nền, viền và màu nhấn của Chế độ Desktop. Khi ảnh không đọc được, giao diện dùng đúng bảng tối của mockup và lấy màu DWM để pha viền focus nếu Windows cung cấp. Kiểm tra khi Windows báo đổi hình nền và theo chu kỳ một phút để bắt thay đổi trong trình chiếu. Luồng nền lưu màu theo đường dẫn và thời điểm sửa tệp; chỉ đọc phiên nhạc khi bảng mở. Tính năng dùng các thư viện hệ thống Windows qua phụ thuộc `windows-sys` hiện có. Đo RAM, CPU, số handle và kích thước bản release theo [DT-06](kiem-thu-qa-ba.md#chế-độ-desktop).
+
+AppBar chừa dải cao 48 px ở 100% DPI. Ba cụm cao 40 px, bo tròn hoàn toàn, với nút biểu tượng 30 px. Các khoảng giữa cho thấy hình nền và nhận thao tác chuột trên cửa sổ bên dưới. Bảng Điều khiển nhanh có góc 28 px, lưới 3 × 2, thanh âm lượng 6 px và hàng trình phát gọn. Cửa sổ Cài đặt dùng chung bảng màu M3 Dark ở chế độ tối, nút dạng pill và các hàng Taskbar dùng công tắc hoặc giá trị đang chọn. [Thiết kế Desktop](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=2-27) · [Thiết kế Cài đặt](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=28-363)
+
+Biểu tượng lấy từ Figma hoặc bộ Material Symbols có sẵn, đóng gói dưới dạng mặt nạ BGRA và tô theo trạng thái nút. GDI dùng nền đặc để vẽ các cụm và bảng. Hiệu ứng kính mờ sẽ cần renderer có compositor. Nội dung đo sáng, thông tin pin hay thời tiết trong Figma cần dữ liệu và tích hợp riêng. [Tài nguyên Figma](../../crates/app/assets/desktop/figma/README.md) · [Ca DT-09](kiem-thu-qa-ba.md#chế-độ-desktop)
+
+### Đối chiếu với DuxLabs
+
+Bản thiết kế mô tả đích trải nghiệm cho các nhóm chức năng của Dux Modular Shell và các công cụ đi kèm. Các chức năng của Wayland, trình đăng nhập `greetd` và kho gói Linux được đối chiếu với cơ chế của Windows. [Thiết kế Figma](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=2-22) · [Tổng quan Dux](https://duxlabs.dev/docs/) · [Dux Modular Shell](https://duxlabs.dev/docs/dms/overview)
+
+| Nhóm | Có trong CustomizeWindows | Phần mở rộng trên Windows |
+|---|---|---|
+| Thanh Desktop, khay, điều khiển nhanh | AppBar trên màn hình chính, bật/tắt từ khay, đầu ra âm lượng mặc định, phiên nhạc hiện tại, lối mở trang kết nối, hiển thị và nguồn | Thanh theo từng màn hình, trạng thái mạng và pin, thiết bị âm thanh theo phiên, đồng hồ và dashboard mở rộng |
+| Giao diện, hình nền, widget | Hình nền tĩnh và động, chế độ chủ đề Windows, màu theo hình nền trong panel, biểu tượng và đồng hồ desktop | Hồ sơ phối màu, bố trí widget, tích hợp chủ đề cho từng ứng dụng có cấu hình hỗ trợ |
+| Launcher, Dux Search và clipboard | Nhập truy vấn bằng bàn phím, xem kết quả tệp trong Explorer bằng Windows Search, mở danh sách ứng dụng hoặc thư mục Tài liệu | Tìm và lọc ứng dụng trực tiếp, bộ lọc/tìm gần đúng, web, emoji, tính toán, clipboard có quyền, chọn trình duyệt cho liên kết |
+| Thông báo | Lối mở Cài đặt thông báo của Windows | Bảng thông báo riêng cần xin quyền đọc và gom theo ứng dụng |
+| Dux GOP, lịch và thời tiết | Đồng hồ hiện tại | CPU/GPU/RAM/ổ đĩa/mạng/tiến trình, lịch cục bộ và tài khoản được người dùng kết nối, nhà cung cấp thời tiết |
+| Dux Files và không gian làm việc | Mở và dùng File Explorer, thay đổi một số mục Taskbar | Tab/chia đôi và tìm kiếm trong giao diện tệp riêng, dock, bố trí cửa sổ và workspace qua khả năng Windows |
+| Phiên, Greeter, cài đặt và plugin | Explorer làm shell, cơ chế khôi phục theo mô-đun, ứng dụng chạy trong tài khoản Windows hiện tại | Dùng xác thực và màn hình khóa Windows, quản lý nguồn và tự khởi động, gói cài/cập nhật Windows, quyền và vòng đời plugin |
 
 ## Taskbar hiện nhanh
 

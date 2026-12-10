@@ -2,6 +2,7 @@
 mod advanced;
 mod appearance;
 mod clock;
+mod desktop_mode;
 mod fast;
 mod frame;
 mod icons;
@@ -64,11 +65,11 @@ pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
-const SIDEBAR_INSET: i32 = 8;
-const SIDEBAR_TOP: i32 = CAPTION_HEIGHT + 16;
+const SIDEBAR_INSET: i32 = 12;
+const SIDEBAR_TOP: i32 = CAPTION_HEIGHT + 4;
 const SIDEBAR_TOGGLE_SIZE: i32 = 32;
-const NAV_ROW_HEIGHT: i32 = 40;
-const NAV_ROW_GAP: i32 = 4;
+const NAV_ROW_HEIGHT: i32 = 44;
+const NAV_ROW_GAP: i32 = 2;
 const SLIDER_WIDTH: i32 = 200;
 const SLIDER_Y: i32 = 148;
 const MIN_OPACITY: u8 = 20;
@@ -119,6 +120,7 @@ const LIVE_NAV: usize = 164;
 const LAST_RULE: usize = live::FIRST_RULE + Rule::ALL.len() - 1;
 const WIDGETS: usize = 220;
 const TOGGLE_CLOCK: usize = 221;
+const TOGGLE_DESKTOP_MODE: usize = 222;
 const OPEN_START_SETTINGS: usize = 223;
 const OPEN_NOTIFICATION_SETTINGS: usize = 224;
 const OPEN_EXPLORER: usize = 225;
@@ -203,6 +205,7 @@ struct Desktop {
     switch_event: Option<SwitchEvent>,
     exit_after_operation: bool,
     tray: bool,
+    desktop_mode: Option<desktop_mode::Mode>,
     taskbar_created: u32,
     minimize_attention: bool,
     buttons: Vec<Button>,
@@ -296,7 +299,7 @@ impl Desktop {
     }
 
     fn sidebar_width(&self) -> i32 {
-        if self.collapsed { 64 } else { 224 }
+        if self.collapsed { 64 } else { 232 }
     }
 
     fn left(&self) -> i32 {
@@ -485,7 +488,7 @@ impl Desktop {
                     SIDEBAR_INSET,
                     SIDEBAR_TOP
                         + SIDEBAR_TOGGLE_SIZE
-                        + 16
+                        + 6
                         + (NAV_ROW_HEIGHT + NAV_ROW_GAP) * index as i32,
                     self.sidebar_width() - 2 * SIDEBAR_INSET,
                     NAV_ROW_HEIGHT,
@@ -522,42 +525,42 @@ impl Desktop {
                 add(
                     COMPACT,
                     "Gọn",
-                    Rect(left, 118, 112, 36),
+                    Rect(left + 114, 399, 82, 32),
                     Style::Secondary,
                     presets,
                 );
                 add(
                     WORK,
                     "Làm việc",
-                    Rect(left + 122, 118, 118, 36),
+                    Rect(left + 204, 399, 104, 32),
                     Style::Secondary,
                     presets,
                 );
                 add(
                     AUTO_HIDE,
                     taskbar::label(Setting::AutoHide),
-                    Rect(left, 164, half, 46),
+                    Rect(left, 118, half, 46),
                     Style::Setting(Setting::AutoHide),
                     self.taskbar.available(Setting::AutoHide),
                 );
                 add(
                     FAST_REVEAL,
                     self.fast.label(),
-                    Rect(left + half + 12, 164, half, 46),
+                    Rect(left + half + 12, 118, half, 46),
                     Style::FastReveal,
                     !self.taskbar.busy() && self.fast.available(self.auto_hide_selected()),
                 );
                 add(
                     TRANSPARENCY,
                     taskbar::label(Setting::Transparency),
-                    Rect(left, 215, half, 46),
+                    Rect(left, 172, half, 46),
                     Style::Setting(Setting::Transparency),
                     self.taskbar.available(Setting::Transparency),
                 );
                 add(
                     ALT_TAB,
                     ALT_TAB_LABEL,
-                    Rect(left + half + 12, 215, half, 46),
+                    Rect(left, 280, half, 46),
                     Style::AltTab,
                     self.switch_event.is_some()
                         || (!self.taskbar.busy()
@@ -565,15 +568,18 @@ impl Desktop {
                             && self.taskbar.auto_hide()),
                 );
                 for (index, setting) in TASKBAR_OPTIONS.into_iter().enumerate() {
+                    let (x, y) = match setting {
+                        Setting::Alignment => (left, 226),
+                        Setting::Combine => (left, 334),
+                        _ => {
+                            let row = if index == 1 { 1 } else { index - 1 };
+                            (left + half + 12, 118 + 54 * row as i32)
+                        }
+                    };
                     add(
                         TASKBAR_OPTION + index,
                         taskbar::label(setting),
-                        Rect(
-                            left + (index % 2) as i32 * (half + 12),
-                            266 + (index / 2) as i32 * 51,
-                            half,
-                            46,
-                        ),
+                        Rect(x, y, half, 46),
                         Style::Setting(setting),
                         self.taskbar.available(setting),
                     );
@@ -581,7 +587,7 @@ impl Desktop {
                 add(
                     SETTINGS,
                     "Mở cài đặt Windows",
-                    Rect(left, 420, 153, 34),
+                    Rect(left + width - 162, 399, 156, 32),
                     Style::Quiet,
                     true,
                 );
@@ -1380,6 +1386,14 @@ impl Desktop {
                 self.layout(window);
             }
             RESTORE => self.navigate(window, Page::Restore),
+            TOGGLE_DESKTOP_MODE if desktop_mode::Mode::supported(self.build) => {
+                if self.desktop_mode.take().is_none() {
+                    match desktop_mode::Mode::start() {
+                        Ok(mode) => self.desktop_mode = Some(mode),
+                        Err(error) => show_desktop_mode_error(window, &error.to_string()),
+                    }
+                }
+            }
             TOGGLE_CLOCK if self.clock_available() => {
                 self.clock_error = None;
                 if self.clock.is_some() {
@@ -1583,6 +1597,14 @@ impl Desktop {
                 clock_flags |= MF_CHECKED;
             }
             AppendMenuW(menu, clock_flags, TOGGLE_CLOCK, w!("Đồng hồ desktop"));
+            let mut mode_flags = MF_STRING;
+            if !desktop_mode::Mode::supported(self.build) {
+                mode_flags |= MF_GRAYED;
+            }
+            if self.desktop_mode.is_some() {
+                mode_flags |= MF_CHECKED;
+            }
+            AppendMenuW(menu, mode_flags, TOGGLE_DESKTOP_MODE, w!("Chế độ Desktop"));
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, EXIT, w!("Thoát"));
             let mut point = POINT::default();
@@ -1835,6 +1857,9 @@ unsafe extern "system" fn window_proc(
                 desktop
                     .wallpaper
                     .finish(window, desktop.exit_after_operation);
+                if let Some(mode) = &desktop.desktop_mode {
+                    mode.refresh_palette();
+                }
                 if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper) {
                     desktop.layout(window);
                 }
@@ -2085,6 +2110,7 @@ unsafe extern "system" fn window_proc(
                 desktop.live.teardown();
                 desktop.advanced.stop();
                 desktop.clock = None;
+                desktop.desktop_mode = None;
                 desktop.tray_icon(window, false);
                 // SAFETY: Quit is posted to the current owning GUI thread.
                 unsafe { PostQuitMessage(0) };
@@ -2094,6 +2120,10 @@ unsafe extern "system" fn window_proc(
                 desktop.fast.reset_contact();
                 desktop.live.shell_restart(window);
                 desktop.tray_icon(window, true);
+                if desktop.desktop_mode.as_ref().is_some_and(|mode| !mode.shell_restart()) {
+                    desktop.desktop_mode = None;
+                    show_desktop_mode_error(window, "Windows chưa cấp lại vị trí cho thanh desktop. Bạn có thể bật lại từ khay.");
+                }
                 desktop.taskbar.refresh();
                 if !desktop.taskbar.busy() {
                     desktop.sync_taskbar_behaviors();
@@ -2247,6 +2277,7 @@ pub(super) fn run() -> io::Result<()> {
                 switch_event: None,
                 exit_after_operation: false,
                 tray: false,
+                desktop_mode: None,
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 minimize_attention: false,
                 buttons: Vec::new(),
@@ -2304,7 +2335,8 @@ pub(super) fn run() -> io::Result<()> {
                 }
                 0 => return Ok(()),
                 _ if !(WM_KEYFIRST..=WM_KEYLAST).contains(&message.message)
-                    || IsDialogMessageW(window, &message) == 0 =>
+                    || (!desktop_mode::dialog_message(&message)
+                        && IsDialogMessageW(window, &message) == 0) =>
                 {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -2313,6 +2345,19 @@ pub(super) fn run() -> io::Result<()> {
             }
         }
     }
+}
+
+fn show_desktop_mode_error(window: HWND, error: &str) {
+    let text: Vec<_> = error.encode_utf16().chain([0]).collect();
+    // SAFETY: The main window and terminated message text stay live during the dialog.
+    unsafe {
+        MessageBoxW(
+            window,
+            text.as_ptr(),
+            w!("Chế độ Desktop"),
+            MB_OK | MB_ICONERROR,
+        )
+    };
 }
 
 fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
