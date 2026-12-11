@@ -419,6 +419,30 @@ Chạy ca shortcut và thư mục bằng tài khoản thường, với dữ li�
 
 Ngày 08/12/2026, trên Windows 11 26H2 x64 **26300.9974**, bản Release mở được trang Biểu tượng từ thanh bên với LocalAppData riêng. Các nút chọn mục và ICO sẵn sàng, Áp dụng và Khôi phục tắt khi chưa chọn mục. Kiểm thử bằng tệp mẫu xác nhận phần đọc ghi của IC-01, IC-02 và IC-03, gồm shortcut có đích đã mất và việc trả lại nguyên nội dung `desktop.ini`. Ca giả lập bộ cài ghi lại shortcut xác nhận phần mốc mới của IC-13 và khôi phục sau khi tệp ICO đã bị xóa. Kết quả Explorer hiển thị biểu tượng, bộ đệm Start, ghim MSIX, cập nhật ứng dụng thật và ma trận 25H2/26H2 còn chờ nghiệm thu.
 
+### Biểu tượng ứng dụng và thư mục ngày 11/12/2026
+
+Bản dựng: Windows 11 26H2 x64 **26300.10248**
+Commit: trước sửa `7cfeefc`. Bản sửa `ea9179bd2f2870ca87e1083a90e5414927ae5ca5` trên nhánh `feat/shortcut-folder-icons` (đã chạy `cargo fmt --all -- --check` và `cargo clippy -p customize-windows-core --all-targets --locked --offline --target x86_64-pc-windows-msvc -- -D warnings`; phần chạy `cargo test`, `clippy` toàn workspace cần `rc.exe` và kiểm thử tương tác thực thi sau theo yêu cầu).
+Cấu hình: rà soát mã nguồn và bổ sung unit/integration test cho shortcut `.lnk`, `desktop.ini`, kiểm tra ICO, ranh giới quyền và khôi phục hàng loạt một phần. Chưa chạy trên Windows 11 25H2 và chưa chạy kiểm thử tự động/tương tác trong lượt này.
+
+| Ca | Kết quả | Ghi chú |
+|---|---|---|
+| IC-01 | Chưa chạy (đã rà soát và bổ sung kiểm tra quyền ghi) | Kiểm tra sẵn quyền mở ghi `.lnk` trước khi lưu mốc và hoàn nguyên mốc nếu shortcut đổi ngay trước khi ghi; chờ chạy test và đối chiếu Desktop/Start thật. |
+| IC-02 | Chưa chạy (đã sửa dọn thuộc tính `desktop.ini` và bổ sung test) | Gỡ thuộc tính `HIDDEN`/`SYSTEM`/`READONLY` trước khi xóa `desktop.ini` tự tạo và gỡ `READONLY` trước khi xóa tệp tạm `Staged` bị hủy; chờ chạy test kiểm chứng so sánh thư mục trước/sau. |
+| IC-03 | Chưa chạy | Đã rà soát luồng giữ nguyên các khóa khác và hoàn trả byte/thuộc tính gốc của `desktop.ini`; chờ chạy test. |
+| IC-04 | Không áp dụng | Biểu tượng hệ thống thuộc phần mở rộng sau bản đầu theo kế hoạch triển khai. |
+| IC-05 | Chưa chạy | Chờ đối chiếu trực quan ngay sau khi đổi, sau **Làm mới biểu tượng**, sau khởi động lại Explorer và sau đăng nhập lại trên 26H2/25H2. |
+| IC-06 | Chưa chạy (đã sửa kiểm tra ICO nhiều kích thước, ICO hỏng, đường dẫn dài) | Nâng `is_ico` kiểm tra khung DIB/PNG hợp lệ cho ICO nhiều kích thước, kiểm tra giới hạn 8 MiB và đường dẫn dài vượt 259 ký tự, đồng thời mở rộng bộ đệm hộp chọn tệp/thư mục lên 32.768 ký tự UTF-16 để báo đúng lý do thay vì mã lỗi `0x3003`. Chờ chạy test. |
+| IC-07 | Chưa chạy (đã sửa phân loại tệp thực thi và gói Store/UWP) | Từ chối ngay `.exe`, `.dll`, `.msi`, `.msix`, `.appx` và thư mục `%LOCALAPPDATA%\Packages`, `%LOCALAPPDATA%\Microsoft\WindowsApps` kèm lý do trước khi ghi. Chờ chạy test. |
+| IC-08 | Chưa chạy (đã thêm khôi phục nhiều mục một phần và bổ sung test) | Bổ sung `Job::RestoreAll` và nút **Khôi phục tất cả** + `RestoreReport`: mục thành công xóa khỏi mốc, mục lỗi giữ lại trong `icons.bin`, hiện riêng từng mục lỗi trong **Chi tiết** và tự chọn sẵn để thử lại. Đã viết test mô phỏng gián đoạn nhiều mục và khôi phục một phần; chờ chạy test và thử buộc đóng ứng dụng trên máy ảo. |
+| IC-09 | Chưa chạy | Chờ đối chiếu shortcut MSIX trên desktop, Start, tìm kiếm và mục ghim trên Windows thật. |
+| IC-10 | Chưa chạy (đã sửa chặn thư mục gói MSIX) | Đã chặn sửa trực tiếp gói MSIX/Store và đề xuất dùng shortcut `.lnk` riêng; chờ thử cập nhật ứng dụng từ Store trên máy thật. |
+| IC-11 | Chưa chạy | Chờ đối chiếu kết quả tìm kiếm Start với shortcut Win32 trong Start của tài khoản trên 26H2/25H2. |
+| IC-12 | Chưa chạy (đã mở rộng chặn thư mục dùng chung) | Mở rộng `target()` chặn `ProgramData`, `CommonPrograms`, `CommonStartMenu`, `PublicDesktop`, `Public` theo so khớp không phân biệt hoa thường trước khi ghi. Chờ chạy test và thử tài khoản thường. |
+| IC-13 | Chưa chạy | Đã rà soát luồng phát hiện shortcut bị bộ cài ghi lại và cập nhật mốc khi **Áp dụng lại**; chờ chạy test và thử ứng dụng Win32 tự cập nhật thật. |
+
+Trạng thái sau khi khôi phục: lượt này chỉ rà soát, sửa mã và bổ sung unit/integration test; chưa ghi thay đổi vào shortcut hay thư mục người dùng trên máy hiện tại. Cần chạy `cargo fmt`, `cargo clippy`, `cargo test` (cần `rc.exe` từ Windows SDK cho `crates/app`) và lượt kiểm thử tương tác `IC-01`–`IC-03`, `IC-05`–`IC-13` (gồm so sánh thư mục trước/sau xác nhận không còn `desktop.ini` rác hay thuộc tính ẩn) ở bước chạy test sau.
+
 ## Chủ đề Windows
 
 Chạy TH-01, TH-02 và TH-06 đến TH-08 cho chủ đề cơ bản. TH-03 đến TH-05 và TH-09 dành cho phần mở rộng tương ứng. Ghi tên chủ đề và trạng thái màu nhấn trước mỗi ca. [Mô-đun C trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-c--chủ-đề-windows)
