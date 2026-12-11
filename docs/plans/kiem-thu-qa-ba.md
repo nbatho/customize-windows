@@ -460,6 +460,46 @@ Ngày 07/12/2026, kiểm tra thanh bên trên Windows 11 26H2 x64, bản dựng 
 | UI-12 | Thử khi máy khóa rồi mở khóa, hoặc ngủ rồi thức dậy. | Khay và cửa sổ mở lại được. Trạng thái được đọc lại mà không nhân đôi biểu tượng. |
 | UI-13 | Xem thông báo trên bản chưa hỗ trợ Explorer, rồi dùng áp dụng và khôi phục Taskbar. | Người dùng hiểu phần nào đang khả dụng và hoàn tất Taskbar bình thường. |
 
+### Cửa sổ Cài đặt và chạy nền ở khay ngày 11/12/2026
+
+Bản dựng: Windows 11 26H2 x64 **26300.9974**.
+
+Commit: trước sửa `a7be6ad4e0cde9eea71732082601069aa8e48bf6` (chứa manifest từ `a8aa713`). Sau sửa `131c742ebd6874a7b5ed9decb620e2d3122f2b63` trên `feat/win32-sidebar`.
+
+Cấu hình: bản Release x64 MSVC, SDK 10.0.26100.0 qua biến `RC`, LocalAppData riêng cho lần mở thử. Kiểm tra tự động chạy nền dùng 96, 144 và 192 DPI làm đầu vào kiểm thử bố cục. Chưa đo số màn hình và DPI vật lý trong lượt này.
+
+| Ca | Kết quả | Ghi chú |
+|---|---|---|
+| UI-01 | Một phần | Bản Release trước sửa tạo cửa sổ. Yêu cầu đóng cửa sổ làm cửa sổ biến mất và tiến trình vẫn chạy. Chưa quan sát biểu tượng khay hoặc mở lại từ biểu tượng. |
+| UI-02 | Chưa chạy | Cần dùng menu khay thật và đối chiếu một thay đổi từ Windows Settings. |
+| UI-03 | Chưa chạy | Đã dọn tiến trình QA sau khi ẩn. Cần xác nhận mục **Thoát** trong menu khay và biểu tượng biến mất. |
+| UI-04 | Đã sửa qua rà soát mã, chờ nghiệm thu | Trước sửa, thông điệp `TaskbarCreated` có thể bị bỏ qua trong vòng xử lý lồng của menu. Sau sửa, ứng dụng xử lý thông điệp khi thoát khỏi lần xử lý ngoài và đặt lại phiên bản giao thức khay. Chưa khởi động lại Explorer thật để đếm biểu tượng và kiểm tra menu. |
+| UI-05 | Một phần | Test Win32 chạy nền xác nhận lần mở sau nhận biết mutex theo phiên đã tồn tại, và mở lại được sau khi đóng hết handle. Chưa kiểm tra chuyển tiêu điểm từ lần mở thứ hai qua Start. |
+| UI-06 | Đã sửa qua rà soát mã, chờ nghiệm thu | Ở trạng thái thu gọn, mã ẩn toàn bộ nút điều hướng và giữ nút **Mở rộng thanh bên**. Khay đăng ký thông báo phiên bản 4 và xử lý kích hoạt bằng Enter/Space, menu ngữ cảnh theo vị trí biểu tượng. Chưa xác nhận thứ tự Tab, dấu tiêu điểm và menu bằng bàn phím trên bản sau sửa. |
+| UI-07 | Chưa chạy | Cần phiên Windows tương tác với Narrator để xác nhận tên, trạng thái và nội dung lỗi được đọc. |
+| UI-08 | Đạt phần phép đo tự động | Trước sửa, mã dùng 232 đơn vị cho trạng thái mở và co giãn cả hai chiều rộng theo cửa sổ. Sau sửa, kiểm tra ở ba kích thước cửa sổ cho 224/64 px tại 96 DPI, 336/96 px tại 144 DPI và 448/128 px tại 192 DPI. Biến trong Figma xác nhận chế độ **Mở** 224 và **Thu gọn** 64. Ở chế độ thu gọn, biến ẩn nhóm điều hướng và chỉ hiện nút mở rộng. Nút có kích thước 32 × 32, hàng cao 40 với khoảng cách 4. Cần xác nhận chuyển màn hình, kích thước tối thiểu, nhãn và vị trí nút trên bản chạy. [Component Figma](https://www.figma.com/design/gOMs4CxljjW3AFqMOLuf1C/CustomizeWindows?node-id=57-1603) |
+| UI-09 | Chưa chạy | Chưa đối chiếu Sáng, Tối, tương phản cao và thông báo đổi màu nhấn trên desktop. Xem bảng kiểm manifest bên dưới. |
+| UI-10 | Chưa chạy | Cần để bản Release chờ trong khay rồi mở lại bằng biểu tượng thật. |
+| UI-11 | Bị chặn | Chưa có preset Explorer hoạt động trên ứng viên trên bản dựng này. |
+| UI-12 | Chưa chạy | Khóa và mở khóa phiên Windows cần người dùng quản lý phiên tương tác. Chưa xác nhận đọc lại trạng thái và số biểu tượng sau mở khóa. |
+| UI-13 | Một phần | Các test dùng dữ liệu giả lập cho Taskbar đạt, gồm ghi trước khi áp dụng, đọc lại và khôi phục. Chưa quan sát thông báo Explorer hoặc áp dụng và khôi phục Taskbar thật trong lượt này. |
+
+Trích tài nguyên `RT_MANIFEST` số 1 bằng `mt.exe` trước và sau sửa. Cả hai bản khai báo Common Controls **6.0.0.0** và **PerMonitorV2**. SHA-256 của EXE sau sửa là `73A5F943957FAABCA1F6368CCF023152632BB77013F663AB9952A1719813315B`.
+
+| Control Win32 trong mã | Đối chiếu sau manifest |
+|---|---|
+| BUTTON **Bật Hiện nhanh** trong prototype | `BS_PUSHBUTTON` do Windows vẽ. Chờ quan sát theme trên EXE. |
+| BUTTON **Hiện Taskbar sau Alt+Tab** trong prototype | `BS_AUTOCHECKBOX` do Windows vẽ. Chờ quan sát theme trên EXE. |
+| BUTTON trong cửa sổ chính | Các nút dùng `BS_OWNERDRAW` và được ứng dụng vẽ bằng GDI. Manifest giữ nguyên đường vẽ này. |
+| BUTTON trong bảng Chế độ Desktop | Các nút dùng `BS_OWNERDRAW` và được ứng dụng vẽ bằng GDI. Manifest giữ nguyên đường vẽ này. |
+| EDIT tìm kiếm trong bảng Chế độ Desktop | Windows xử lý nhập liệu. Ứng dụng vẽ nền và chữ gợi ý khi ô trống. Chờ quan sát theme trực tiếp ở cả hai trạng thái. |
+| STATIC trạng thái trong prototype | Windows vẽ nhãn. Chờ quan sát theme trên EXE. |
+| STATIC của phép thử chuyển tác vụ | Cửa sổ nhận thông điệp `HWND_MESSAGE` trong test, không có bề mặt hiển thị để so theme. |
+
+Đã chạy `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`, `cargo test --workspace --locked --target x86_64-pc-windows-msvc` và `cargo build --release --locked --offline --target x86_64-pc-windows-msvc`. Tất cả đạt. Test sau sửa có 47 đạt và 2 ca tương tác được đánh dấu bỏ qua. Tác động tài nguyên của bản sửa chờ đo theo PF-01, PF-02 và PF-06.
+
+Trạng thái sau khi khôi phục: đã dừng tiến trình QA. Lượt này không áp dụng thay đổi cài đặt Windows, không khởi động lại Explorer và không khóa phiên Windows. Chưa nghiệm thu trọn bộ UI-01 đến UI-13.
+
 ## Widget desktop
 
 Chạy WD-01 đến WD-06 trên Windows 11 25H2 và 26H2 x64. Ghi phiên bản, số bản dựng, DPI, định dạng vùng và cấu hình màn hình. Các ca dưới đây chờ kiểm thử.
