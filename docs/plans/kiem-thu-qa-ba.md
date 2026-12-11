@@ -367,6 +367,36 @@ Ngày 08/12/2026, renderer x64 đã đọc được một MP4 qua Media Foundati
 
 Ngày 08/12/2026, phép thử chỉ đọc trên Explorer thật của Windows 11 26H2 x64 **26300.9974** xác nhận COM đọc được hai màn hình, chế độ Ảnh và kiểu Lấp đầy. Bản release x64 mở được trang Hình nền từ thanh bên trong hồ sơ LocalAppData riêng. Các nút chọn màn hình, ảnh, thư mục, kiểu khớp và màu nền sẵn sàng sau khi đọc. Khi chưa chọn thay đổi hoặc chưa có mốc, Áp dụng và Khôi phục tắt. Kiểm thử tự động xác nhận chọn ảnh theo ID màn hình, giữ lần đổi bên ngoài trên màn hình khác và đọc lại mốc có giá trị Registry chưa thiết lập. BA-13 và các ca WP còn cần kiểm tra áp dụng và khôi phục ảnh, trình chiếu, rút màn hình, SPI và đối chiếu giao diện Settings trên 25H2 và 26H2 x64.
 
+### Hình nền tĩnh ngày 11/12/2026
+
+Bản dựng: Windows 11 26H2 x64 **26300.10248**
+Commit: trước sửa `4e28256`. Bản sửa `354744bb2c1e009eea79c986db85ada8190326c8` trên nhánh `feat/static-wallpaper` (đã chạy `cargo fmt --all -- --check` và `cargo clippy -p customize-windows-core --all-targets --locked --offline --target x86_64-pc-windows-msvc -- -D warnings`; phần chạy `cargo test`, `clippy` toàn workspace cần `rc.exe` và kiểm thử tương tác thực thi sau theo yêu cầu).
+Cấu hình: đọc chỉ-đọc trạng thái hình nền hiện hành (`BackgroundType=0`, `WallPaper=D:\Wallpaper\a_blue_and_white_image_of_a_mountain.png`, `WallpaperStyle=10`, `TileWallpaper=0`). Chưa chạy trên Windows 11 25H2 và chưa chạy kiểm thử tự động/tương tác trong lượt này.
+
+| Ca | Kết quả | Ghi chú |
+|---|---|---|
+| WP-01 | Chưa chạy (đã sửa lỗi và bổ sung test) | Sửa hộp thoại xác nhận xung đột khôi phục chạy ngoài vùng mượn `RefCell` (`desktop.rs`), xóa thông báo lỗi cũ khi chọn ảnh/kiểu/màu mới, hoàn nguyên mốc `pending` giả nếu Windows đổi hình nền trước bước ghi, và bỏ qua mã thiếu khóa khi khôi phục `WallpaperStyle`/`TileWallpaper` chưa thiết lập. Chờ chạy test và đối chiếu một/hai màn hình thật. |
+| WP-02 | Chưa chạy (đã sửa lỗi và bổ sung test) | Sửa lỗi ô xem trước màu nền desktop bị ánh xạ lại sang bảng M3 Dark trong chế độ tối (`paint.rs`) và bổ sung test cho cả 6 kiểu khớp ảnh cùng quy tắc Trải rộng. Chờ đối chiếu trực quan 6 kiểu trên Windows thật. |
+| WP-03 | Chưa chạy | Không mở rộng trình chiếu trong lượt này; chờ chạy xác nhận khôi phục trình chiếu hiện có ở bước test sau. |
+| WP-04 | Chưa chạy (đã bổ sung kiểm tra đầu vào) | Bổ sung kiểm tra mở tệp, quyền đọc, tệp trống/hỏng đầu tệp ảnh, đường dẫn dài vượt 259 ký tự và đường dẫn UNC/ổ mạng (`DRIVE_REMOTE`) trước khi lưu mốc; khi ảnh gốc bị xóa lúc khôi phục vẫn báo rõ và không đặt ảnh mặc định. Chờ chạy test và đối chiếu giao diện. |
+| WP-05 | Chưa chạy | Đã rà soát kiểm tra cấu hình màn hình (`check_topology`) trước và sau mỗi thao tác và xóa lựa chọn cũ khi cấu hình đổi. Chờ thử cắm/rút màn hình phụ và đổi độ phân giải trên máy thật. |
+| WP-06 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-07 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-08 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-09 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-10 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-11 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-12 | Không áp dụng | Thuộc hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+| WP-13 | Chưa chạy (đã sửa lỗi và bổ sung test mô phỏng) | Bổ sung `select_backend` kiểm chứng mô phỏng đủ 3 đường (COM bình thường, dự phòng SPI một màn hình khi COM không khả dụng, và từ chối SPI khi có nhiều màn hình), so khớp đường dẫn SPI không phân biệt hoa thường, xử lý `ERROR_MORE_DATA` khi đọc Registry và kiểm tra giới hạn 259 ký tự + đầu tệp BMP trước khi lưu mốc. Chờ chạy test và kiểm thử SPI. |
+| WP-14 | Không áp dụng | Thuộc tương tác hình nền động, sẽ chạy ở chức năng 10 theo kế hoạch. |
+
+Đối chiếu cổng ba đường thực thi:
+- **Đường 1 (COM `IDesktopWallpaper` bình thường):** mã và unit test mô phỏng chọn `Mode::Com` cho 1 và nhiều màn hình đã sẵn sàng; chờ chạy `cargo test` và đối chiếu trên desktop thật 26H2/25H2.
+- **Đường 2 (dự phòng `SPI_SETDESKWALLPAPER`, đúng 1 màn hình, mô phỏng khi không dựng được COM lỗi trên máy thật):** đã sửa kiểm tra BMP/độ dài/so khớp đường dẫn và thêm unit test mô phỏng `select_backend(None, false, 1) == Mode::SpiFallback`; chờ chạy `cargo test` và thử thực tế.
+- **Đường 3 (COM không khả dụng + nhiều màn hình):** đã thêm unit test mô phỏng `select_backend(None, false, 2)` và `select_backend(Some(true), true, 2)` trả lỗi rõ yêu cầu đúng một màn hình trước khi ghi; chờ chạy `cargo test`.
+
+Trạng thái sau khi khôi phục: lượt này chỉ rà soát, sửa mã và bổ sung unit test; chưa ghi thay đổi hình nền vào Windows nên hình nền gốc (`D:\Wallpaper\a_blue_and_white_image_of_a_mountain.png`, kiểu `Fill`) giữ nguyên. Cần chạy `cargo fmt`, `cargo clippy`, `cargo test` (cần `rc.exe` từ Windows SDK cho `crates/app`) và lượt kiểm thử tương tác `WP-01` đến `WP-05`, `WP-13` trên 26H2 và 25H2 ở bước chạy test sau.
+
 ## Biểu tượng ứng dụng và thư mục
 
 Chạy ca shortcut và thư mục bằng tài khoản thường, với dữ liệu mẫu riêng. IC-04 dành cho phần mở rộng biểu tượng hệ thống. Xác nhận diện mạo trên Explorer thật, ghi rõ mốc làm mới cần thiết cho từng loại mục. [Mô-đun B trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-b--biểu-tượng-ứng-dụng-và-thư-mục)
