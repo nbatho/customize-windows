@@ -18,6 +18,7 @@ use windows_sys::w;
 
 const CLASS: *const u16 = w!("CustomizeWindows.DesktopClock");
 const CLOCK_TIMER: usize = 1;
+const MINUTE_BOUNDARY_MARGIN_MS: u32 = 100;
 const REFLOW: u32 = WM_APP + 1;
 pub(super) const WIDTH: i32 = 268;
 pub(super) const HEIGHT: i32 = 111;
@@ -148,7 +149,10 @@ fn local_time() -> SYSTEMTIME {
 
 fn minute_delay(now: SYSTEMTIME) -> u32 {
     let elapsed = u32::from(now.wSecond) * 1000 + u32::from(now.wMilliseconds);
-    60_000_u32.saturating_sub(elapsed).max(1000)
+    // User timers and the local clock can round to different ticks. Cross the
+    // minute boundary before repainting so an early message cannot trigger
+    // another wakeup for the same minute.
+    (60_000_u32.saturating_sub(elapsed) + MINUTE_BOUNDARY_MARGIN_MS).max(1000)
 }
 
 fn arm_timer(window: HWND) -> io::Result<()> {
@@ -378,7 +382,7 @@ mod tests {
 
     #[test]
     fn minute_timer_never_uses_a_subsecond_delay() {
-        for (seconds, millis, expected) in [(0, 0, 60_000), (23, 120, 36_880), (59, 999, 1000)] {
+        for (seconds, millis, expected) in [(0, 0, 60_100), (23, 120, 36_980), (59, 999, 1000)] {
             assert_eq!(
                 minute_delay(SYSTEMTIME {
                     wSecond: seconds,
@@ -477,15 +481,15 @@ mod tests {
         let start = Instant::now();
         let duration = Duration::from_secs(600);
         let before = process_cpu_ticks()?;
-        let mut timers = 0;
+        let mut timer_offsets = Vec::new();
         while let Some(remaining) = duration.checked_sub(start.elapsed()) {
             let mut msg = MSG::default();
             // SAFETY: This drains only the test thread's own queue. No input
             // or desktop switch is generated for the user's desktop.
             unsafe {
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    if msg.hwnd == window && msg.message == WM_TIMER {
-                        timers += 1;
+                    if msg.hwnd == window && msg.message == WM_TIMER && msg.wParam == CLOCK_TIMER {
+                        timer_offsets.push(start.elapsed().as_millis());
                     }
                     DispatchMessageW(&msg);
                 }
@@ -502,8 +506,9 @@ mod tests {
             }
         }
         let cpu_ms = (process_cpu_ticks()? - before) as f64 / 10_000.0;
+        let timers = timer_offsets.len();
         println!(
-            "visible={visible}, elapsed_ms={}, cpu_ms={cpu_ms:.3}, clock_timers={timers}",
+            "visible={visible}, elapsed_ms={}, cpu_ms={cpu_ms:.3}, clock_timers={timers}, timer_offsets_ms={timer_offsets:?}",
             start.elapsed().as_millis()
         );
         if visible {
