@@ -49,6 +49,7 @@ use paint::{Canvas, Rect, SidebarPalette, Style};
 use taskbar::{Action, Panel};
 
 const CLASS: *const u16 = w!("CustomizeWindows.Desktop");
+const APPLICATION_ICON: *const u16 = 101 as *const u16;
 const INSTANCE: *const u16 = w!("Local\\CustomizeWindows.Desktop");
 const TRAY: u32 = WM_APP + 1;
 const REVEAL: u32 = WM_APP + 2;
@@ -429,10 +430,10 @@ impl Desktop {
         };
         let tip = wide("CustomizeWindows");
         data.szTip[..tip.len()].copy_from_slice(&tip);
-        // SAFETY: The icon is shared by Windows and data lives through the call.
+        // SAFETY: The module and shared icon live for the duration of the call.
         // uID identifies this window's notification icon for add and delete.
         unsafe {
-            data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+            data.hIcon = application_icon(GetModuleHandleW(null()));
             if visible {
                 self.tray = Shell_NotifyIconW(NIM_ADD, &data) != 0
                     || Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
@@ -1081,7 +1082,7 @@ impl Desktop {
                 add(
                     FOLLOW_WINDOWS,
                     "Theo Windows",
-                    Rect(left + 251, 246, 140, 36),
+                    Rect(left + 251, 246, 178, 36),
                     Style::Choice(self.appearance_theme == appearance::Theme::Windows),
                     true,
                 );
@@ -2225,6 +2226,19 @@ fn reveal_instance() -> io::Result<()> {
     }
 }
 
+fn application_icon(instance: HINSTANCE) -> HICON {
+    // SAFETY: The caller passes the process module handle. APPLICATION_ICON is
+    // an integer resource identifier, and LoadIconW returns a shared handle.
+    unsafe {
+        let icon = LoadIconW(instance, APPLICATION_ICON);
+        if icon.is_null() {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        }
+    }
+}
+
 pub(super) fn run() -> io::Result<()> {
     // SAFETY: DPI awareness is requested before registering/creating the window;
     // shared icons, cursors and the module handle have process/system lifetimes.
@@ -2243,7 +2257,7 @@ pub(super) fn run() -> io::Result<()> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: application_icon(instance),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: CLASS,
             ..WNDCLASSW::default()

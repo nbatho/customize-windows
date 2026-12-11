@@ -607,9 +607,10 @@ impl Canvas {
             }
             Style::Setting(setting) => {
                 let control = match setting {
-                    Setting::Alignment | Setting::Combine | Setting::CombineSecondary => {
-                        TaskbarControl::Choice
-                    }
+                    Setting::Alignment
+                    | Setting::Combine
+                    | Setting::CombineSecondary
+                    | Setting::Search => TaskbarControl::Choice,
                     _ => TaskbarControl::Switch(desktop.taskbar.value(setting) == Some(Value::On)),
                 };
                 self.fill(bounds, 0xf2f6fa);
@@ -915,7 +916,7 @@ impl Canvas {
         self.card(Rect(x, y, width, height), WHITE, LINE, 6);
         self.label(Rect(x + 16, y + 10, 300, 20), "Xem trước", 13, 600, INK);
         let strip = Rect(x + 16, y + height - 64, width - 32, 48);
-        self.card(strip, 0xeef2f7, SUBTLE, 6);
+        self.card(strip, SUBTLE, SUBTLE, 6);
         let chips = preview_chips(desktop);
         let spacing = 6;
         let total: i32 = chips.iter().map(|chip| chip.1 + spacing).sum::<i32>() - spacing;
@@ -1081,13 +1082,6 @@ impl Canvas {
             self.icon(side + 19, y + 1, 14, asset!("check"));
             self.label(Rect(side + 40, y, 155, 17), label, 13, 400, INK);
         }
-        self.label(
-            Rect(x, 432, width, 24),
-            "Bản xem trước chỉ minh họa preset. Cửa sổ File Explorer dùng diện mạo Windows.",
-            14,
-            400,
-            MUTED,
-        );
     }
 
     fn wallpaper(&self, desktop: &Desktop, x: i32, width: i32, footer: i32) {

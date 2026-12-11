@@ -38,12 +38,13 @@ Trạng thái chữ ký cần là `Valid`, nhà phát hành phải khớp với 
 
 1. Cài Visual Studio hoặc Visual Studio Build Tools với workload **Desktop development with C++**, bộ công cụ MSVC x64 và Windows SDK.
 2. Cài Rust bằng [rustup](https://rustup.rs/) rồi mở lại PowerShell. Môi trường build dự kiến là `x86_64-pc-windows-msvc`. Sau khi có `rust-toolchain.toml`, dùng toolchain đã pin trong dự án.
-3. Từ thư mục gốc của dự án, kiểm tra môi trường. Nếu cần kiểm tra bộ liên kết MSVC hoặc SignTool, dùng Developer PowerShell của Visual Studio. [Thiết lập Rust trên Windows](https://learn.microsoft.com/en-us/windows/dev-environment/rust/setup)
+3. Mở Developer PowerShell của Visual Studio để bộ liên kết MSVC và trình biên dịch tài nguyên `rc.exe` của Windows SDK có trong PATH. Có thể đặt biến `RC` thành đường dẫn đầy đủ tới `rc.exe` nếu SDK được bố trí riêng. Từ thư mục gốc của dự án, kiểm tra môi trường. [Thiết lập Rust trên Windows](https://learn.microsoft.com/en-us/windows/dev-environment/rust/setup)
 
 ```powershell
 rustup show
 rustc --version
 cargo --version
+Get-Command rc.exe
 rustup target add x86_64-pc-windows-msvc
 rustup component add rustfmt clippy
 ```

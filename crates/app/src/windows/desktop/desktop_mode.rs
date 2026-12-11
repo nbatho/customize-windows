@@ -74,6 +74,7 @@ const TILE_RADIUS: i32 = 16;
 const CONNECTIONS_Y: i32 = 62;
 const DISPLAY_Y: i32 = CONNECTIONS_Y + TILE_HEIGHT + GROUP_GAP;
 const METER_HEIGHT: i32 = 6;
+const VOLUME_STEP_WIDTH: i32 = 74;
 const VOLUME_ROW_Y: i32 = DISPLAY_Y + TILE_HEIGHT + GROUP_GAP;
 const VOLUME_BUTTONS_Y: i32 = VOLUME_ROW_Y + 24;
 const MEDIA_Y: i32 = VOLUME_BUTTONS_Y + BUTTON_HEIGHT + GROUP_GAP;
@@ -104,6 +105,7 @@ const NOTIFICATIONS: i32 = 115;
 const FIND: i32 = 116;
 const QUERY: i32 = 117;
 const SUBMIT_QUERY: i32 = 118;
+const QUERY_HINT: &str = "Nhập tên hoặc nội dung tệp…";
 const BAR_APPS: i32 = 119;
 const BAR_FILES: i32 = 120;
 const BAR_WIFI: i32 = 121;
@@ -117,9 +119,9 @@ const PANEL_LINKS: [(i32, *const u16, &str); 6] = [
     (WIFI, w!("Wi-Fi"), "ms-settings:network-wifi"),
     (BLUETOOTH, w!("Bluetooth"), "ms-settings:bluetooth"),
     (VPN, w!("VPN"), "ms-settings:network-vpn"),
-    (DISPLAY, w!("Chiếu"), "ms-settings:display"),
     (NIGHT_LIGHT, w!("Ánh sáng đêm"), "ms-settings:nightlight"),
     (POWER, w!("Tiết kiệm pin"), "ms-settings:powersleep"),
+    (DISPLAY, w!("Chiếu"), "ms-settings:display"),
 ];
 
 thread_local! {
@@ -608,15 +610,13 @@ impl State {
             (self.panel, PLAY, w!("Phát / Dừng")),
             (self.panel, NEXT, w!("Bài sau")),
         ];
-        let links = SEARCH_LINKS
+        let tiles = PANEL_LINKS
             .into_iter()
-            .map(|(id, label, _)| (self.panel, id, label))
-            .chain(
-                PANEL_LINKS
-                    .into_iter()
-                    .map(|(id, label, _)| (self.panel, id, label)),
-            );
-        for (parent, id, label) in controls.into_iter().chain(links) {
+            .map(|(id, label, _)| (self.panel, id, label));
+        let search_links = SEARCH_LINKS
+            .into_iter()
+            .map(|(id, label, _)| (self.panel, id, label));
+        for (parent, id, label) in tiles.chain(controls).chain(search_links) {
             let control = unsafe {
                 CreateWindowExW(
                     0,
@@ -669,13 +669,14 @@ impl State {
                 GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
                 0,
             );
-            SendMessageW(
-                query,
-                EM_SETCUEBANNER,
-                1,
-                w!("Nhập tên hoặc nội dung tệp…") as LPARAM,
-            );
+            let hint: Vec<_> = QUERY_HINT.encode_utf16().chain([0]).collect();
+            SendMessageW(query, EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM);
             SendMessageW(query, EM_SETLIMITTEXT, 512, 0);
+            if SetWindowSubclass(query, Some(paint_query_hint), 1, 0) == 0 {
+                return Err(io::Error::other(
+                    "Windows không tạo được ô tìm kiếm desktop.",
+                ));
+            }
         }
         Ok(())
     }
@@ -770,17 +771,23 @@ impl State {
                 TILE_WIDTH,
                 TILE_HEIGHT,
             ),
-            (DOWN, PANEL_PADDING, VOLUME_BUTTONS_Y, 58, BUTTON_HEIGHT),
+            (
+                DOWN,
+                PANEL_PADDING,
+                VOLUME_BUTTONS_Y,
+                VOLUME_STEP_WIDTH,
+                BUTTON_HEIGHT,
+            ),
             (
                 UP,
-                PANEL_PADDING + 58 + CHIP_GAP,
+                PANEL_PADDING + VOLUME_STEP_WIDTH + CHIP_GAP,
                 VOLUME_BUTTONS_Y,
-                58,
+                VOLUME_STEP_WIDTH,
                 BUTTON_HEIGHT,
             ),
             (
                 MUTE,
-                PANEL_PADDING + 2 * (58 + CHIP_GAP),
+                PANEL_PADDING + 2 * (VOLUME_STEP_WIDTH + CHIP_GAP),
                 VOLUME_BUTTONS_Y,
                 111,
                 BUTTON_HEIGHT,
@@ -864,10 +871,7 @@ impl State {
             SetWindowTextW(self.panel, w!("Điều khiển nhanh"));
             ShowWindow(self.panel, SW_SHOW);
             SetForegroundWindow(self.panel);
-            SetFocus(GetDlgItem(
-                self.panel,
-                if self.volume.is_some() { DOWN } else { WIFI },
-            ));
+            SetFocus(GetDlgItem(self.panel, WIFI));
             SetTimer(self.panel, AUDIO_REFRESH, 2_000, None);
         }
     }
@@ -955,13 +959,12 @@ impl State {
                     w!("Tắt tiếng")
                 },
             );
-            let can = |allowed| !self.command_pending && allowed;
             for (id, enabled) in [
                 (PREVIOUS, track.is_some_and(|track| track.previous)),
                 (PLAY, track.is_some_and(|track| track.toggle)),
                 (NEXT, track.is_some_and(|track| track.next)),
             ] {
-                EnableWindow(GetDlgItem(self.panel, id), can(enabled).into());
+                EnableWindow(GetDlgItem(self.panel, id), enabled.into());
             }
             SetWindowTextW(
                 GetDlgItem(self.panel, PLAY),
@@ -984,12 +987,12 @@ impl State {
     }
 
     fn request_media(&mut self, action: Option<Action>) {
+        // Serialize commands without disabling the focused Win32 button.
         if self.command_pending {
             return;
         }
         if action.is_some() {
             self.command_pending = self.queue(Request::Media(action));
-            self.refresh_controls();
         } else if !self.media_pending {
             self.media_pending = self.queue(Request::Media(action));
         }
@@ -1030,7 +1033,7 @@ impl State {
                     match result {
                         Ok(track) => {
                             self.track = track;
-                            self.media_status = "Chưa có trình phát đang hoạt động.";
+                            self.media_status = "Chưa có trình phát";
                         }
                         Err(_) => {
                             self.track = None;
@@ -1291,7 +1294,7 @@ impl State {
         // WS_CLIPCHILDREN leaves the control's corners for the owner-draw path.
         fill(item.hDC, &area, behind);
         let primary = !disabled
-            && (matches!(id, SOUND | WIFI | PLAY | SUBMIT_QUERY)
+            && (matches!(id, SOUND | PLAY | SUBMIT_QUERY)
                 || (id == MUTE && self.volume.is_some_and(|v| v.muted)));
         let (background, color) = if disabled {
             (palette.surface, palette.faint)
@@ -1455,6 +1458,53 @@ unsafe extern "system" fn button_hover(
     });
     // SAFETY: Continue this same subclass dispatch with its original parameters.
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
+unsafe extern "system" fn paint_query_hint(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass: usize,
+    _data: usize,
+) -> LRESULT {
+    // SAFETY: This subclass runs on the edit's owning thread. Remove it before
+    // destruction and let the native control handle input, IME and accessibility.
+    unsafe {
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(window, Some(paint_query_hint), subclass);
+        }
+        let result = DefSubclassProc(window, message, wparam, lparam);
+        if message == WM_PAINT && GetWindowTextLengthW(window) == 0 {
+            let palette =
+                STATE.with(|slot| slot.try_borrow().ok()?.as_ref().map(|state| state.palette));
+            if let Some(palette) = palette {
+                let mut area = RECT::default();
+                let dc = GetDC(window);
+                if !dc.is_null() {
+                    if GetClientRect(window, &mut area) != 0 {
+                        let caret_hidden = HideCaret(window) != 0;
+                        fill(dc, &area, palette.raised);
+                        area.left += scale(window, 2);
+                        label(
+                            window,
+                            dc,
+                            &mut area,
+                            QUERY_HINT,
+                            (12, FW_NORMAL),
+                            palette.quiet,
+                            LabelPlacement::Text(DT_LEFT),
+                        );
+                        if caret_hidden {
+                            ShowCaret(window);
+                        }
+                    }
+                    ReleaseDC(window, dc);
+                }
+            }
+        }
+        result
+    }
 }
 
 fn time_text() -> String {
@@ -1678,6 +1728,15 @@ unsafe extern "system" fn window_proc(
             WM_ACTIVATE if window == state.panel && wparam & 0xffff == WA_INACTIVE as usize => {
                 state.hide_panel();
             }
+            WM_COMMAND
+                if window == state.panel
+                    && wparam & 0xffff == QUERY as usize
+                    && wparam >> 16 == EN_CHANGE as usize =>
+            {
+                // SAFETY: EN_CHANGE passes the panel's live edit HWND in lparam.
+                // Redraw the whole field when the cue disappears or comes back.
+                unsafe { InvalidateRect(lparam as HWND, null(), 1) };
+            }
             WM_COMMAND if wparam >> 16 == BN_CLICKED as usize => match (wparam & 0xffff) as i32 {
                 SOUND | BAR_VOLUME if !state.fullscreen => state.show_panel(),
                 FIND if !state.fullscreen => state.show_search(),
@@ -1792,25 +1851,32 @@ mod tests {
         area
     }
 
+    fn wait_for_work_area(matches: impl Fn(RECT) -> bool) -> bool {
+        // Explorer can publish the updated work area after SHAppBarMessage returns.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if matches(work_area()) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     #[ignore = "temporarily reserves space on the primary monitor of the interactive desktop"]
     fn desktop_mode_releases_appbar_on_toggle() {
         let before = work_area();
         for _ in 0..2 {
             let mode = Mode::start().expect("register top bar with Explorer");
-            let reserved = work_area();
+            let reserved = wait_for_work_area(|area| area.top > before.top);
             drop(mode);
-            let restored = work_area();
-            assert!(
-                reserved.top > before.top,
-                "work area did not reserve space for the bar"
-            );
             // SAFETY: Both work-area snapshots are live initialized RECTs.
-            assert_ne!(
-                unsafe { EqualRect(&before, &restored) },
-                0,
-                "work area was not restored"
-            );
+            let restored = wait_for_work_area(|area| unsafe { EqualRect(&before, &area) } != 0);
+            assert!(reserved, "work area did not reserve space for the bar");
+            assert!(restored, "work area was not restored");
         }
     }
 }

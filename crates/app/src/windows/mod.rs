@@ -15,7 +15,7 @@ use std::ptr::{null, null_mut};
 
 use customize_windows_core::taskbar::WindowsBuild;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush};
+use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows_sys::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -30,10 +30,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IDC_ARROW,
-    LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SendMessageW, SetWindowTextW, ShowWindow,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_INPUT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    IsDialogMessageW, LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SendMessageW, SetWindowTextW,
+    ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_INPUT, WM_KEYFIRST, WM_KEYLAST, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows_sys::w;
 
@@ -453,7 +454,7 @@ pub fn run() -> io::Result<()> {
             GetModuleHandleW(null()),
             RegisterWindowMessageW(w!("TaskbarCreated")),
             LoadCursorW(null_mut(), IDC_ARROW),
-            GetSysColorBrush(COLOR_WINDOW),
+            GetSysColorBrush(COLOR_BTNFACE),
         )
     };
     let class = WNDCLASSW {
@@ -519,10 +520,14 @@ pub fn run() -> io::Result<()> {
         if received == 0 {
             return Ok(());
         }
-        // SAFETY: This MSG came from GetMessageW and remains valid until dispatch returns.
+        // SAFETY: The message and its prototype window belong to this thread.
         unsafe {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+            if !(WM_KEYFIRST..=WM_KEYLAST).contains(&message.message)
+                || IsDialogMessageW(window, &message) == 0
+            {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
 }

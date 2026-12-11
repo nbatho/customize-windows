@@ -1,0 +1,29 @@
+#include "version.h"
+
+// 24 = RT_MANIFEST, 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID.
+1 24 "resources/app.manifest"
+101 ICON "resources/app.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION
+PRODUCTVERSION APP_VERSION
+FILEOS 0x00040004
+FILETYPE 0x00000001
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "000004b0"
+        BEGIN
+            VALUE "FileDescription", "CustomizeWindows"
+            VALUE "FileVersion", APP_VERSION_TEXT
+            VALUE "InternalName", "customize-windows"
+            VALUE "OriginalFilename", "customize-windows.exe"
+            VALUE "ProductName", "CustomizeWindows"
+            VALUE "ProductVersion", APP_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0, 1200
+    END
+END

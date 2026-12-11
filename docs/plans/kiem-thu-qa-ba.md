@@ -152,6 +152,34 @@ Thử bản release x64 trên Windows 11 Pro 26H2 **26300.9974**, **KB5132061**,
 | WD-01 đến WD-06 | Còn phần quan sát widget và menu khay, định dạng vùng và múi giờ, mốc qua nửa đêm, ngủ/thức, tương tác với shortcut phía dưới, Windows+D, điều kiện nhiều màn hình và tiêm lỗi Win32. WD-05 cần lượt đo đủ hai trạng thái bật/tắt. |
 | PF-01 đến PF-08, bộ cài | PF-01, PF-02 và PF-04 còn cần đủ ba lượt ở các trạng thái trên bản release cuối và máy 25H2. PF-03 và PF-05 chờ ứng viên preset Explorer, PF-07 và PF-08 cần lượt đo GPU và pin trên thiết bị phù hợp. Phần bộ cài của PF-06, cài, gỡ, chữ ký và Smart App Control bị chặn do chưa có bộ cài đã ký. |
 
+### Kiểm tra build và giao diện ngày 11/12/2026
+
+Máy thử dùng Windows 11 26H2 Pro x64 **26300.9974**. Dùng lại Rust **1.100.1** x64 MSVC trong `target/qa-tools`, linker LLD và `rc.exe` từ Windows SDK **10.0.26100.3916**. Bản thử là `e4b4f7d` cộng thay đổi tài nguyên và giao diện trong workspace. Kiểm tra đã chạy:
+
+```powershell
+cargo fmt --all -- --check
+cargo check --workspace --locked --offline --target x86_64-pc-windows-msvc
+cargo clippy --workspace --all-targets --locked --offline --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --offline --target x86_64-pc-windows-msvc
+cargo test --locked --offline --target x86_64-pc-windows-msvc -p customize-windows desktop_mode_releases_appbar_on_toggle -- --ignored
+cargo build --release --workspace --locked --offline --target x86_64-pc-windows-msvc
+```
+
+| Ca | Kết quả và phần còn chờ |
+|---|---|
+| Build, UI-08, UI-09, DT-10 | 47 test mặc định đạt, 2 ca tương tác chạy riêng. Mở Release và chuyển qua 11 mục thanh bên. Đã thấy đủ nhãn **Theo Windows** ở cả Sáng và Tối. Dải xem trước Taskbar dùng bảng màu tối và dòng giờ đọc được. Khung Taskbar tối trong Figma dùng một cột. Bản chạy dùng hai cột với các tùy chọn bổ sung và dải xem trước. Hai preset khóa theo điều kiện TS. Còn các biến thể DPI, so đủ điều khiển native, bàn phím và tương phản cao. |
+| TS-09, TB-04, RV-06 | Kiểm thử giả lập xác nhận ghi báo thành công nhưng đọc lại sai ở cả công tắc và DWORD. Trường hợp không lưu được mốc giữ thiết lập chưa đổi. Chưa thay thế các ca thao tác và lỗi trên máy mục tiêu, gồm RV-15. |
+| TB-20 | Bật rồi tắt riêng Hiện nhanh bằng **Áp dụng**. Ứng dụng xác nhận tắt sau khi đọc lại đăng ký chuột và tự ẩn vẫn bật. Còn đường **Khôi phục** và cấu hình ban đầu tự ẩn tắt. |
+| TB-22 đến TB-25 | Bật và tắt được công tắc Alt+Tab ngay trên giao diện khi Hiện nhanh đang tắt. Còn xác minh Taskbar thực sự hiện khi chuyển tiêu điểm, gồm khay, toàn màn hình và màn hình phụ. |
+| UI-13, Explorer | Bản thử hiển thị số bản dựng và khóa **Áp dụng preset**. Danh sách tệp trong bản xem trước đọc được sau khi bỏ dòng chú thích chồng lên. Nút **Mở File Explorer** mở This PC với giao diện Windows. Còn xác nhận preset thật trên máy có snapshot. |
+| DT-01, DT-02, DT-09 | Ca tương tác AppBar đạt hai lần dành chỗ rồi trả đúng vùng làm việc. Phép thử chờ tối đa 2 giây cho Explorer cập nhật trạng thái sau lời gọi AppBar. Còn luồng menu khay, so bảng Điều khiển nhanh với Figma và ca DT-03 đến DT-09. |
+| WP, WD | Ca chỉ đọc hình nền gặp chế độ nền chưa nhận diện. Trang Hình nền hiển thị hướng dẫn đổi sang Ảnh. Nút đồng hồ trên trang Widget đổi trạng thái bật rồi tắt. Còn kiểm tra kết xuất thực tế và các ca nghiệm thu trên hai bản Windows. |
+| RV-02 | Bộ test đọc được mốc `CWT1` và xác nhận `CWT2` giữ giá trị thiếu và miền DWORD. |
+
+`mt.exe` trích và xác thực manifest trong EXE. Windows đọc được phiên bản `0.1.0` và biểu tượng 32 × 32 từ PE. EXE Release là **1.676.800 byte**, tăng **36.864 byte** so với bản nền cùng toolchain. Thay đổi tài nguyên không thêm crate hay tiến trình nền. SHA-256 của EXE là `50087569FD4269F5AC001A80BA5A3479A0723AC648C11F6EDC8A60991ADB46DB`.
+
+Các lượt đo độ trễ với chuột thật và KDE Plasma, hồi quy tài nguyên, ma trận Windows 11 25H2, ca gián đoạn trên máy có snapshot và bộ cài đã ký vẫn cần bằng chứng riêng.
+
 ## Taskbar và hiệu ứng hệ thống
 
 Kiểm tra khói trên Windows 11 26H2 x64, bản dựng 26300.9974, đã xác nhận trạng thái AppBar tự ẩn tắt → bật → tắt và giá trị Registry trong suốt bật → tắt → bật. Đã kiểm tra mốc gốc cho cả hai mục, thoát rồi mở lại ứng dụng trước khi khôi phục, và đọc lại hai giá trị gốc. Kết quả xác nhận phần trạng thái hệ thống của TB-01, TB-02, TB-09 và đường lưu/mở lại/khôi phục tương ứng của RV-01. Ca TB-04 và RV-06 đã có kiểm thử giả lập. Vẫn cần đối chiếu thủ công hành vi khi rê mép Taskbar, trạng thái trong Settings và thay đổi thị giác, cùng kết quả trên Windows 11 25H2.
@@ -225,6 +253,24 @@ Ghi cho mỗi lượt chạy: mã ca, bản dựng và KB Windows, giá trị tr
 | TS-10, RV-05, RV-07 đến RV-09, RV-11 | Thử DWORD ngoài miền, xung đột khi khôi phục, mốc dở dang trước và sau lần ghi đầu, khôi phục lỗi rồi thử lại, và từ chối mốc bị cắt ngắn. |
 
 Lịch sử Windows Update xác nhận build 26300.9974 đi cùng **KB5132061**. Phiên đo thấy hai màn hình và DPI hệ thống 96 từ desktop sandbox. `--probe` trả `taskbar_detected=false` trên desktop này. Taskbar thuộc desktop tương tác riêng và Computer Use từ chối quyền mở CustomizeWindows. Chưa có môi trường Windows 11 25H2 x64 để chạy ca. Kết quả đối chiếu Settings, ảnh trước/sau, các mức DPI và phép đo TS-05 trên Taskbar thật còn chờ. Các ca tương tác TS-01–TS-08, TS-10 và PS-01–PS-12 còn chờ trên 26H2 và 25H2. Điều kiện TS-01, TS-02 và TS-07 vẫn giữ toàn bộ mục ngoài preset phát hành.
+
+### Đối chiếu Taskbar ngày 11/12/2026
+
+Máy thử Windows 11 26H2 Pro x64 **26300.9974**, **KB5132061**, một màn hình 150% DPI. Dùng bản Release QA với định danh phiên và thư mục mốc riêng. Mốc ban đầu là `TaskbarAl=1`, `TaskbarGlomLevel=0`, `SearchboxTaskbarMode=2`. `MMTaskbarGlomLevel`, `ShowTaskViewButton` và `TaskbarDa` chưa có giá trị.
+
+| Ca | Bằng chứng và phần còn chờ |
+|---|---|
+| TS-01 | Ứng dụng đổi căn giữa → trái → giữa, mức gộp chính và Task View. Lượt đầu đọc lại DWORD căn trái, gộp khi đầy, Search biểu tượng kèm nhãn và Task View bật. Lượt hai Taskbar thật căn giữa, hiển thị hai nút CustomizeWindows có nhãn riêng và ẩn Search cùng Task View. Còn đối chiếu đầy đủ cả hai chiều, thao tác Win+Tab và kiểm tra Widgets trên tài khoản hỗ trợ. |
+| TS-02 | Mốc `CWT2` dài 132 byte và trang Khôi phục ghi gộp màn hình phụ cùng Task View là mặc định Windows. Trang báo đã xử lý bốn mục và danh sách mốc trống. Lần đọc lại ở phiên Explorer kế tiếp thấy bốn giá trị thử xuất hiện trở lại. Đã dùng bản lưu trước thử để hoàn nguyên riêng bốn mục. Lượt chạy nền qua adapter thật áp dụng và khôi phục lại cả bốn mục với mốc riêng. Các mẫu ngay sau khi khôi phục, sau 3 giây và sau 10 giây đều đúng mốc, kể cả hai giá trị thiếu, và mốc giao dịch đã trống. Cần kiểm tra độ bền qua phiên Explorer trên máy có snapshot. |
+| TS-03 | Đọc lại `TaskbarGlomLevel` ở ba giá trị 0, 1, 2. Settings hiển thị **When taskbar is full** và **Never** trong hai lượt áp dụng. Mức gộp màn hình phụ ban đầu vẫn thiếu khi chỉ đổi mức gộp chính, sau đó đọc được riêng DWORD 0. Còn kiểm tra thanh đầy thực tế và chế độ Taskbar trên nhiều màn hình. |
+| TS-04 | Bản QA đã đọc lại cả 0, 1, 2, 3 qua mốc ban đầu và các lượt áp dụng. Settings xác nhận **Search icon only** và **Search icon and label**. Taskbar thật ẩn Search ở mức 0, vẫn có ô tìm kiếm khi mở Start bằng Ctrl+Esc. Còn kiểm tra phím Win+S và hình thức trên Taskbar ở từng mức. |
+| TS-05 | Còn chạy cả hai mức DPI với Hiện nhanh, chuột thật và phép đo đối chiếu TB-13. |
+| TS-06 | Ứng dụng khóa Widgets, nêu rõ tài khoản thiếu Windows Web Experience Pack. Task View khả dụng trên bản dựng này. Còn biến thể chính sách và bản dựng không có Task View. |
+| TS-07 | Đổi mức gộp sang **Never** từ Settings. Ứng dụng hiển thị **Không gộp** và từ chối ghi đè khi thấy xung đột. Đổi Search và Task View từ Settings cũng được cửa sổ đọc lại. Còn căn nút từ Settings, Widgets và đối chiếu trên 25H2. |
+| TS-08, TS-10 | Còn máy thử có snapshot cho khởi động lại Explorer và đặt DWORD ngoài miền có chủ đích. |
+| TS-09 | Chạy lại `readback_mismatch_for_number_and_switch_leaves_other_records_recoverable`. Cả nhánh bool và DWORD báo lỗi đọc lại, giữ mốc và cho xử lý các mục còn lại. |
+
+Search có bốn mức nên trang Taskbar hiển thị giá trị đang chọn theo cùng kiểu điều khiển của căn nút và gộp nút. Kiểm tra `fmt`, `check`, Clippy, 47 test mặc định (2 ca tương tác bỏ qua), build Release x64 MSVC và xác thực manifest đạt. Hai preset chờ kiểm chứng TS-01, TS-02 và TS-07 trên cả 26H2 và 25H2 x64. Các phép thử ở phiên này dùng từng tùy chọn, còn PS-01 đến PS-12 chờ bản đủ điều kiện mở preset.
 
 ## Hai preset Gọn và Làm việc
 
@@ -449,6 +495,40 @@ Lượt đối chiếu mockup ngày 10/12/2026 trên Windows 11 26H2 x64 **26300
 Ở bản có icon, bổ sung cho DT-09 việc đối chiếu canh giữa icon và nhãn ở 100% và 150% DPI, trạng thái phát/tạm dừng, tắt/bật tiếng và màu icon khi nút bị khóa. Bản release đã được build; lượt này chưa chạy test tự động hoặc kiểm tra tương tác.
 
 Lượt đồng bộ Desktop Suite lần này đã chạy `cargo fmt --all -- --check` và `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`. Build `cargo build --release --locked --target x86_64-pc-windows-msvc` thành công. Không chạy `cargo test` theo yêu cầu. DT-01, DT-02, DT-05, DT-07, DT-09 và DT-10 cần kiểm tra trực tiếp trên desktop Windows sau thay đổi hình khối và bố cục.
+
+Ngày 11/12/2026, lượt tiếp theo đã mở bản Release có manifest trên Windows 11 26H2 x64 **26300.9974** và mở lại khung Chế độ Desktop trong Figma. Kiểm tra tương tác dừng khi phiên Computer Use nhận phím Esc từ bàn phím vật lý, trước khi quan sát AppBar, bảng Điều khiển nhanh hoặc cửa sổ prototype. Giữ DT-09 ở trạng thái chờ đối chiếu trực tiếp.
+
+Rà mã cho thấy thanh Desktop có 8 `BUTTON` và bảng bật lên có 15 `BUTTON`, đều dùng `BS_OWNERDRAW`. Ô tìm kiếm là `EDIT` native, nhận màu nền và chữ từ `WM_CTLCOLOREDIT`. Cửa sổ prototype mở bằng `--lab-build` có một nút, một checkbox và một nhãn `STATIC` do Windows vẽ. `STATIC` của bộ nhận sự kiện Alt+Tab là cửa sổ nhận thông điệp. Khi tiếp tục DT-09, kiểm tra ô nhập và chữ gợi ý ở cả hai mức DPI, cùng tiêu điểm và trạng thái khóa của các nút. Rà ba control của prototype riêng với giao diện phát hành.
+
+#### Đối chiếu giao diện Chế độ Desktop ngày 11/12/2026
+
+Chạy trên Windows 11 26H2 Pro x64 **26300.9974**. Kích thước ở lượt này lấy từ ảnh của công cụ theo đơn vị logic. Giá trị DPI từ HWND được ghi riêng trong lượt DT-09 bên dưới. Thanh Desktop, Điều khiển nhanh và ô Tìm kiếm được quan sát bằng bản Release dựng riêng trong `target`. Bản quan sát dùng cùng manifest, mã vẽ và control, có điểm mở bảng phục vụ QA và kiểu cửa sổ cho phép công cụ nhận diện. Bản Release chuẩn được dùng để kiểm tra prototype và xác thực manifest.
+
+| Ca | Quan sát và kết quả sau sửa |
+|---|---|
+| DT-09 · Thanh Desktop | Quan sát dải 48 px, ba cụm cao 40 px, cụm giữa ở tâm và chỉ báo tiêu điểm ở nút Tìm kiếm. Khung Figma có thêm chấm chỉ trang và lối tắt ở hai cụm đầu. Bản đầu hiển thị các lối tắt có chức năng theo phạm vi đã chốt. |
+| DT-09 · Điều khiển nhanh | Bảng 419 × 348 px có góc bo, sáu ô kết nối và hiển thị theo lưới 3 × 2, thanh âm lượng và hàng trình phát. Bản chạy có nút chỉnh âm lượng theo bước 5%. Sau sửa, đọc đủ nhãn **−5%**, **+5%** và **Chưa có trình phát**. Ô Wi-Fi dùng cùng kiểu với các lối mở Settings. Tiêu điểm bắt đầu ở Wi-Fi, Tab sang Bluetooth, Shift+Tab quay lại và bỏ qua các nút trình phát bị khóa. Kiểm tra tắt tiếng rồi bật tiếng lại bằng Space ở mức 67%. Esc đóng bảng. |
+| DT-07, DT-09 · Tìm kiếm | Chữ gợi ý của `EDIT` khó đọc trên nền tối. Sau sửa, chữ gợi ý đọc được và vẫn xuất hiện trong mô tả của cây trợ năng. Gõ tiếng Việt làm gợi ý biến mất, Ctrl+A rồi Backspace làm gợi ý hiện lại. Esc đóng bảng. |
+| UI-06 · Prototype `--lab-build 26300.9974` | Trước sửa, Tab giữ tiêu điểm ở cửa sổ. Trên bản Release chuẩn sau sửa, Tab tới **Bật Hiện nhanh** rồi tới checkbox Alt+Tab. Shift+Tab quay lại nút. Nút, checkbox và nhãn đọc được trong cây trợ năng, cùng nền hệ thống. |
+
+Đối chiếu theo [khung Chế độ Desktop trong Figma](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=2-27). DT-09 còn chờ lượt 150% DPI và Windows 11 25H2, ca kích thước hẹp, thao tác xuyên qua khoảng giữa các cụm và phiên phát nhạc đang hoạt động.
+
+`cargo fmt --all -- --check`, `cargo check`, Clippy cho toàn bộ target, `cargo test` và build Release x64 MSVC đạt theo các lệnh ở lượt ngày 11/12. Bộ mặc định có 47 test đạt và 2 ca tương tác bỏ qua. Manifest trích từ EXE xác thực bằng `mt.exe`. EXE **1.678.336 byte**, tăng **1.536 byte** so với bản đã nhúng tài nguyên trước lượt này. Sửa giao diện không thêm crate, luồng hoặc bộ hẹn giờ. SHA-256 của EXE là `27DE403CA6FC3ED822D8359B82A91377C2513577587555F34DA3D7E84849405E`.
+
+#### DT-09 · DPI, chiều ngang hẹp và điều khiển nhạc trên 26H2
+
+Kiểm tra trên Windows 11 26H2 Pro x64 **26300.9974**. Dùng bản Release quan sát để nhận diện AppBar và bảng nổi, đọc kích thước Win32 và đặt cửa sổ nhận click bên dưới. Phiên phát thử dùng Media Session của Microsoft Edge với ba bài dựng từ tệp cục bộ. Đã thoát bản quan sát và đóng phiên nhạc thử.
+
+| Phần | Kết quả trên 26H2 |
+|---|---|
+| DPI 150% | Màn hình **2558 × 1383**, 60 Hz. Win32 đọc **144 DPI**. Dải AppBar cao **72 px vật lý**, các cụm cao **60 px**, cụm giữa có tâm đúng giữa dải. Bảng là **629 × 522 px vật lý**. Lưới hai hàng, biểu tượng, văn bản, viền tiêu điểm và biểu tượng phát/tạm dừng đọc được. |
+| Chiều ngang hẹp | Đổi màn hình thật sang **800 × 600**. Windows dùng **96 DPI** ở độ phân giải này. Ba cụm còn tách rời, các lối tắt phụ ẩn và vẫn thấy nút Điều khiển nhanh. Bảng mở và nằm trong màn hình. Giới hạn riêng cửa sổ thử ở **520 DIP** trên màn hình 144 DPI xác nhận cụm giữa ẩn, nút Điều khiển nhanh vẫn thấy và nhận tiêu điểm, và bảng vẫn nằm trong chiều ngang thử. Ở 520 DIP, bảng được mở bằng điểm mở của công cụ QA. Hoàn nguyên và xác nhận lại **2558 × 1383 ở 150%**, cùng các lối tắt phụ hiện trở lại. |
+| Click xuyên khoảng trống | Điểm giữa hai cụm trái và giữa ở **(680, 108)** theo pixel vật lý nằm trong hình chữ nhật AppBar. `WindowFromPoint` trả HWND của cửa sổ phía dưới, và cửa sổ đó nhận `WM_LBUTTONUP` khi bấm. |
+| Nhạc và tiêu điểm | Tạm dừng bài 2, phát lại, chuyển sang bài 3 bằng **Bài sau** rồi về bài 2 bằng **Bài trước**. Tên bài, nghệ sĩ và ký hiệu phát/tạm dừng cập nhật. Sau khi đóng phiên phát, mở lại bảng thấy **Chưa có trình phát** và ba nút nhạc khóa. Tái hiện bằng bàn phím: Space trên **Bài sau** làm tiêu điểm biến mất cả sau khi lệnh xong. Bản sửa giữ trạng thái khả dụng theo trình phát, chặn gửi thêm lệnh đang chờ và giữ tiêu điểm khi đổi bài hoặc tạm dừng. Đã thử lại bằng Space và Shift+Tab. |
+
+Trên **Windows 11 25H2 x64**, DT-09 còn chờ đối chiếu ở 100% và 150%, thử chiều ngang hẹp, click xuyên khoảng trống, focus, tắt tiếng, phiên nhạc hoạt động và đóng phiên phát. Ghi bản dựng và KB của máy chạy.
+
+Bản Release chuẩn qua `cargo fmt --all -- --check`, `cargo check`, Clippy, `cargo test` (47 đạt, 2 bỏ qua theo mặc định), build Release x64 MSVC và xác thực manifest bằng `mt.exe`. EXE **1.678.336 byte**, SHA-256 `37ECF873A7A7BEAD59AB7A3854376316DD3AF8E60C588570B0047079CC2CFC6E`.
 
 ## RAM, CPU và dung lượng trước đóng gói
 
