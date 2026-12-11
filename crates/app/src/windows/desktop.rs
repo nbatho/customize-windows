@@ -50,7 +50,7 @@ use taskbar::{Action, Panel};
 
 const CLASS: *const u16 = w!("CustomizeWindows.Desktop");
 const APPLICATION_ICON: *const u16 = 101 as *const u16;
-const INSTANCE: *const u16 = w!("Local\\CustomizeWindows.Desktop");
+const INSTANCE: &str = "Local\\CustomizeWindows.Desktop";
 const TRAY: u32 = WM_APP + 1;
 const REVEAL: u32 = WM_APP + 2;
 const EXIT_DESKTOP: u32 = WM_APP + 3;
@@ -66,11 +66,16 @@ pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
-const SIDEBAR_INSET: i32 = 12;
-const SIDEBAR_TOP: i32 = CAPTION_HEIGHT + 4;
+const SIDEBAR_EXPANDED: i32 = 224;
+const SIDEBAR_COLLAPSED: i32 = 64;
+const SIDEBAR_INSET: i32 = 8;
+const SIDEBAR_TOP: i32 = CAPTION_HEIGHT + 16;
 const SIDEBAR_TOGGLE_SIZE: i32 = 32;
-const NAV_ROW_HEIGHT: i32 = 44;
-const NAV_ROW_GAP: i32 = 2;
+const NAV_ROW_TOP: i32 = CAPTION_HEIGHT + 64;
+const NAV_ROW_HEIGHT: i32 = 40;
+const NAV_ROW_GAP: i32 = 4;
+const TRAY_ICON_ID: u32 = 1;
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const SLIDER_WIDTH: i32 = 200;
 const SLIDER_Y: i32 = 148;
 const MIN_OPACITY: u8 = 20;
@@ -207,7 +212,6 @@ struct Desktop {
     exit_after_operation: bool,
     tray: bool,
     desktop_mode: Option<desktop_mode::Mode>,
-    taskbar_created: u32,
     minimize_attention: bool,
     buttons: Vec<Button>,
     layout_scale: f64,
@@ -222,6 +226,8 @@ thread_local! {
     static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_SETTINGS: Cell<bool> = const { Cell::new(false) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static DEFERRED_TASKBAR_CREATED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -289,8 +295,8 @@ impl Desktop {
         }
     }
 
-    fn slider_x(&self) -> i32 {
-        self.left() + 256
+    fn slider_x(&self, viewport: &Viewport) -> i32 {
+        self.left(viewport) + 256
     }
 
     fn save_appearance(&mut self) {
@@ -299,12 +305,16 @@ impl Desktop {
             .map(|error| format!("Không lưu được giao diện. {error}"));
     }
 
-    fn sidebar_width(&self) -> i32 {
-        if self.collapsed { 64 } else { 232 }
+    fn sidebar_pixels(&self, viewport: &Viewport) -> i32 {
+        viewport.dip_to_px(if self.collapsed {
+            SIDEBAR_COLLAPSED
+        } else {
+            SIDEBAR_EXPANDED
+        })
     }
 
-    fn left(&self) -> i32 {
-        self.sidebar_width() + 24
+    fn left(&self, viewport: &Viewport) -> i32 {
+        viewport.px_to_layout(self.sidebar_pixels(viewport)) + 24
     }
 
     fn refresh_sidebar_palette(&mut self, window: HWND) {
@@ -423,8 +433,8 @@ impl Desktop {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: window,
-            uID: 1,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uID: TRAY_ICON_ID,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: TRAY,
             ..NOTIFYICONDATAW::default()
         };
@@ -437,6 +447,10 @@ impl Desktop {
             if visible {
                 self.tray = Shell_NotifyIconW(NIM_ADD, &data) != 0
                     || Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
+                if self.tray {
+                    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                    Shell_NotifyIconW(NIM_SETVERSION, &data);
+                }
             } else {
                 Shell_NotifyIconW(NIM_DELETE, &data);
                 self.tray = false;
@@ -450,8 +464,9 @@ impl Desktop {
         let scale = viewport.scale;
         let right = viewport.width - WIDTH;
         let footer = viewport.height - 46;
-        let left = self.left();
+        let left = self.left(&viewport);
         let width = viewport.width - 36 - left;
+        let rail = viewport.px_to_layout(self.sidebar_pixels(&viewport));
         let collapsed = self.collapsed;
         let mut add = |id, label, rect, style, enabled| {
             next.push(Button {
@@ -487,11 +502,8 @@ impl Desktop {
                 label,
                 Rect(
                     SIDEBAR_INSET,
-                    SIDEBAR_TOP
-                        + SIDEBAR_TOGGLE_SIZE
-                        + 6
-                        + (NAV_ROW_HEIGHT + NAV_ROW_GAP) * index as i32,
-                    self.sidebar_width() - 2 * SIDEBAR_INSET,
+                    NAV_ROW_TOP + (NAV_ROW_HEIGHT + NAV_ROW_GAP) * index as i32,
+                    rail - 2 * SIDEBAR_INSET,
                     NAV_ROW_HEIGHT,
                 ),
                 Style::Nav(page),
@@ -1050,7 +1062,7 @@ impl Desktop {
                 );
             }
             Page::Appearance => {
-                let slider = self.slider_x();
+                let slider = self.slider_x(&viewport);
                 add(
                     OPACITY_DOWN,
                     "Giảm độ mờ",
@@ -1580,7 +1592,7 @@ impl Desktop {
         }
     }
 
-    fn tray_menu(&mut self, window: HWND) {
+    fn tray_menu(&mut self, window: HWND, anchor_to_icon: bool) {
         // SAFETY: The menu is owned by this thread and destroyed after tracking.
         // The returned command is handled once the menu has released capture.
         let selected = unsafe {
@@ -1610,6 +1622,19 @@ impl Desktop {
             AppendMenuW(menu, MF_STRING, EXIT, w!("Thoát"));
             let mut point = POINT::default();
             GetCursorPos(&mut point);
+            let icon = NOTIFYICONIDENTIFIER {
+                cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: window,
+                uID: TRAY_ICON_ID,
+                ..NOTIFYICONIDENTIFIER::default()
+            };
+            let mut bounds = RECT::default();
+            if anchor_to_icon && Shell_NotifyIconGetRect(&icon, &mut bounds) >= 0 {
+                point = POINT {
+                    x: bounds.left,
+                    y: bounds.top,
+                };
+            }
             SetForegroundWindow(window);
             let selected = TrackPopupMenu(
                 menu,
@@ -1621,6 +1646,15 @@ impl Desktop {
                 null(),
             );
             DestroyMenu(menu);
+            if selected == 0 {
+                let data = NOTIFYICONDATAW {
+                    cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: window,
+                    uID: TRAY_ICON_ID,
+                    ..NOTIFYICONDATAW::default()
+                };
+                Shell_NotifyIconW(NIM_SETFOCUS, &data);
+            }
             PostMessageW(window, WM_NULL, 0, 0);
             selected
         };
@@ -1672,9 +1706,14 @@ unsafe extern "system" fn window_proc(
         return 0;
     }
     let mut owns_state = false;
+    let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
+            if taskbar_created {
+                DEFERRED_TASKBAR_CREATED.set(true);
+                return Some(0);
+            }
             if msg == WALLPAPER_FINISHED {
                 WALLPAPER_COMPLETION_DEFERRED.set(true);
                 return Some(0);
@@ -1723,7 +1762,7 @@ unsafe extern "system" fn window_proc(
                 let viewport = Viewport::for_window(window);
                 let x = (f64::from(lparam as i16) / viewport.scale).round() as i32;
                 let y = (f64::from((lparam >> 16) as i16) / viewport.scale).round() as i32;
-                let slider = desktop.slider_x();
+                let slider = desktop.slider_x(&viewport);
                 if desktop.page == Page::Appearance
                     && msg == WM_LBUTTONDOWN
                     && (slider - 3..=slider + SLIDER_WIDTH + 2).contains(&x)
@@ -2084,9 +2123,15 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             TRAY => {
-                match lparam as u32 {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => desktop.show(window),
-                    WM_RBUTTONUP | WM_CONTEXTMENU => desktop.tray_menu(window),
+                // Version 4 packs the icon ID above the event. The legacy
+                // layout carries only the event in lParam.
+                let event = (lparam as u32) & 0xffff;
+                let version_4 = (lparam as u32) >> 16 == TRAY_ICON_ID;
+                match (version_4, event) {
+                    (true, NIN_SELECT | NIN_KEYSELECT)
+                    | (false, WM_LBUTTONUP | WM_LBUTTONDBLCLK) => desktop.show(window),
+                    (true, WM_CONTEXTMENU) => desktop.tray_menu(window, true),
+                    (false, WM_RBUTTONUP | WM_CONTEXTMENU) => desktop.tray_menu(window, false),
                     _ => {}
                 }
                 Some(0)
@@ -2117,7 +2162,7 @@ unsafe extern "system" fn window_proc(
                 unsafe { PostQuitMessage(0) };
                 Some(0)
             }
-            registered if registered != 0 && registered == desktop.taskbar_created => {
+            _ if taskbar_created => {
                 desktop.fast.reset_contact();
                 desktop.live.shell_restart(window);
                 desktop.tray_icon(window, true);
@@ -2173,6 +2218,9 @@ unsafe extern "system" fn window_proc(
             if DEFERRED_SETTINGS.replace(false) {
                 PostMessageW(window, SETTINGS_FINISHED, 0, 0);
             }
+            if DEFERRED_TASKBAR_CREATED.replace(false) {
+                PostMessageW(window, TASKBAR_CREATED.get(), 0, 0);
+            }
         }
     }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
@@ -2180,6 +2228,21 @@ unsafe extern "system" fn window_proc(
 }
 
 struct Instance(HANDLE);
+
+impl Instance {
+    fn open(name: &str) -> io::Result<(Self, bool)> {
+        let name = wide(name);
+        // SAFETY: The slice ends in NUL. CreateMutex copies the name and
+        // returns an owned handle without acquiring the mutex.
+        let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Read the calling thread's last error immediately after CreateMutex.
+        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        Ok((Self(handle), existed))
+    }
+}
 
 impl Drop for Instance {
     fn drop(&mut self) {
@@ -2240,18 +2303,13 @@ fn application_icon(instance: HINSTANCE) -> HICON {
 }
 
 pub(super) fn run() -> io::Result<()> {
+    let (_instance, existed) = Instance::open(INSTANCE)?;
+    if existed {
+        return reveal_instance();
+    }
     // SAFETY: DPI awareness is requested before registering/creating the window;
     // shared icons, cursors and the module handle have process/system lifetimes.
     unsafe {
-        let handle = CreateMutexW(null(), 0, INSTANCE);
-        if handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let last_error = GetLastError();
-        let _instance = Instance(handle);
-        if last_error == ERROR_ALREADY_EXISTS {
-            return reveal_instance();
-        }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
@@ -2265,6 +2323,7 @@ pub(super) fn run() -> io::Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(io::Error::last_os_error());
         }
+        TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         DESKTOP.with(|slot| {
             let build = reveal::windows_build().ok();
             let (opacity, appearance_theme) = appearance::load();
@@ -2292,7 +2351,6 @@ pub(super) fn run() -> io::Result<()> {
                 exit_after_operation: false,
                 tray: false,
                 desktop_mode: None,
-                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 minimize_attention: false,
                 buttons: Vec::new(),
                 layout_scale: 0.0,
@@ -2385,4 +2443,25 @@ fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
     // SAFETY: The descriptor includes its size and the owned HWND remains valid
     // during this call. FlashWindowEx leaves the foreground window active.
     unsafe { FlashWindowEx(&info) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instance, io};
+
+    #[test]
+    fn session_mutex_detects_second_open_and_is_released_on_exit() -> io::Result<()> {
+        let name = format!(
+            "Local\\CustomizeWindows.Desktop.Test.{}",
+            std::process::id()
+        );
+        let (first, existed) = Instance::open(&name)?;
+        assert!(!existed);
+        let (second, existed) = Instance::open(&name)?;
+        assert!(existed);
+        drop((first, second));
+        let (_reopened, existed) = Instance::open(&name)?;
+        assert!(!existed);
+        Ok(())
+    }
 }

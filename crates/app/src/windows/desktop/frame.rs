@@ -14,19 +14,35 @@ pub(super) struct Viewport {
     pub(super) scale: f64,
     pub(super) width: i32,
     pub(super) height: i32,
+    dpi: u32,
 }
 
 impl Viewport {
     pub(super) fn for_window(window: HWND) -> Self {
         let bounds = client_rect(window);
-        let scale = (f64::from(bounds.right) / f64::from(WIDTH))
-            .min(f64::from(bounds.bottom) / f64::from(HEIGHT))
+        // SAFETY: The layout is for the current GUI window.
+        let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+        Self::from_client(bounds.right, bounds.bottom, dpi)
+    }
+
+    fn from_client(width: i32, height: i32, dpi: u32) -> Self {
+        let scale = (f64::from(width) / f64::from(WIDTH))
+            .min(f64::from(height) / f64::from(HEIGHT))
             .max(0.01);
         Self {
             scale,
-            width: ((f64::from(bounds.right) / scale).round() as i32).max(WIDTH),
-            height: ((f64::from(bounds.bottom) / scale).round() as i32).max(HEIGHT),
+            width: ((f64::from(width) / scale).round() as i32).max(WIDTH),
+            height: ((f64::from(height) / scale).round() as i32).max(HEIGHT),
+            dpi,
         }
+    }
+
+    pub(super) fn dip_to_px(&self, dip: i32) -> i32 {
+        (f64::from(dip) * f64::from(self.dpi) / 96.0).round() as i32
+    }
+
+    pub(super) fn px_to_layout(&self, px: i32) -> i32 {
+        (f64::from(px) / self.scale).round() as i32
     }
 }
 
@@ -122,4 +138,21 @@ pub(super) fn track_sizes(window: HWND, sizes: &mut MINMAXINFO) {
         x: (820 * dpi / 96).min(width),
         y: (500 * dpi / 96).min(height),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Viewport;
+    use crate::windows::desktop::{SIDEBAR_COLLAPSED, SIDEBAR_EXPANDED};
+
+    #[test]
+    fn sidebar_dips_follow_monitor_dpi_when_window_is_resized() {
+        for (dpi, expanded, collapsed) in [(96, 224, 64), (144, 336, 96), (192, 448, 128)] {
+            for (width, height) in [(820, 500), (1180, 660), (1920, 1080)] {
+                let viewport = Viewport::from_client(width, height, dpi);
+                assert_eq!(viewport.dip_to_px(SIDEBAR_EXPANDED), expanded);
+                assert_eq!(viewport.dip_to_px(SIDEBAR_COLLAPSED), collapsed);
+            }
+        }
+    }
 }

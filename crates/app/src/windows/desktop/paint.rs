@@ -313,11 +313,15 @@ impl Canvas {
     }
 
     fn fill_color(&self, rect: Rect, fill: COLORREF) {
+        self.fill_pixels(&rect.scaled(self.scale), fill);
+    }
+
+    fn fill_pixels(&self, rect: &RECT, fill: COLORREF) {
         // SAFETY: The paint DC is borrowed for this call. FillRect does not take
         // ownership of the brush and the local RECT remains valid.
         unsafe {
             let brush = CreateSolidBrush(fill);
-            FillRect(self.dc, &rect.scaled(self.scale), brush);
+            FillRect(self.dc, rect, brush);
             DeleteObject(brush);
         }
     }
@@ -1620,7 +1624,7 @@ impl Canvas {
 
 pub(super) fn opacity_bounds(desktop: &Desktop, viewport: &Viewport) -> RECT {
     Rect(
-        desktop.slider_x() - 8,
+        desktop.slider_x(viewport) - 8,
         SLIDER_Y - 14,
         SLIDER_WIDTH + 116,
         32,
@@ -1630,7 +1634,7 @@ pub(super) fn opacity_bounds(desktop: &Desktop, viewport: &Viewport) -> RECT {
 
 pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
     let canvas = Canvas::new(dc, viewport.scale, desktop.dark);
-    let slider = desktop.slider_x();
+    let slider = desktop.slider_x(viewport);
     canvas.fill(
         Rect(slider - 8, SLIDER_Y - 14, SLIDER_WIDTH + 116, 32),
         WHITE,
@@ -1712,18 +1716,16 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         );
     }
     canvas.fill(Rect(0, 0, viewport.width, CAPTION_HEIGHT), CAPTION);
-    let rail = desktop.sidebar_width();
+    let rail_px = desktop.sidebar_pixels(&viewport);
+    let rail = viewport.px_to_layout(rail_px);
     let rail_height = viewport.height - CAPTION_HEIGHT;
-    canvas.fill_color(
-        Rect(0, CAPTION_HEIGHT, rail, rail_height),
-        desktop.sidebar_palette.rail,
-    );
-    canvas.fill_color(
-        Rect(rail - 1, CAPTION_HEIGHT, 1, rail_height),
-        desktop.sidebar_palette.divider,
-    );
-    canvas.fill(Rect(rail, footer - 11, viewport.width - rail, 57), 0xf1f6f8);
-    canvas.fill(Rect(rail, footer - 11, viewport.width - rail, 1), LINE);
+    canvas.fill(Rect(0, footer - 11, viewport.width, 57), 0xf1f6f8);
+    canvas.fill(Rect(0, footer - 11, viewport.width, 1), LINE);
+    let mut rail_bounds = Rect(0, CAPTION_HEIGHT, rail, rail_height).scaled(viewport.scale);
+    rail_bounds.right = rail_px;
+    canvas.fill_pixels(&rail_bounds, desktop.sidebar_palette.rail);
+    rail_bounds.left = rail_px - viewport.dip_to_px(1);
+    canvas.fill_pixels(&rail_bounds, desktop.sidebar_palette.divider);
     canvas.card(Rect(16, 8, 28, 28), ACCENT, ACCENT, 8);
     if desktop.dark {
         canvas.bitmap(
@@ -1736,7 +1738,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         canvas.icon(22, 14, 16, asset!("logo"));
     }
     canvas.label(Rect(52, 0, 168, 44), "CustomizeWindows", 16, 600, INK);
-    let x = desktop.left();
+    let x = desktop.left(&viewport);
     let width = viewport.width - 36 - x;
     let title = match desktop.page {
         Page::Taskbar => "Taskbar",
