@@ -66,6 +66,7 @@ const THEME_FINISHED: u32 = WM_APP + 10;
 pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
 pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
 pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
+const CLOCK_TIMER_FAILED: u32 = WM_APP + 15;
 const WIDTH: i32 = 1180;
 const HEIGHT: i32 = 660;
 const CAPTION_HEIGHT: i32 = 44;
@@ -229,6 +230,7 @@ thread_local! {
     static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_SETTINGS: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_CLOCK_FAILURE: Cell<usize> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static DEFERRED_TASKBAR_CREATED: Cell<bool> = const { Cell::new(false) };
 }
@@ -1532,7 +1534,7 @@ impl Desktop {
                 if self.clock.is_some() {
                     self.clock = None;
                 } else {
-                    match clock::Clock::show() {
+                    match clock::Clock::show(window) {
                         Ok(clock) => self.clock = Some(clock),
                         Err(error) => {
                             self.clock_error =
@@ -1828,6 +1830,10 @@ unsafe extern "system" fn window_proc(
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
+            if msg == CLOCK_TIMER_FAILED {
+                DEFERRED_CLOCK_FAILURE.set(wparam);
+                return Some(0);
+            }
             if taskbar_created {
                 DEFERRED_TASKBAR_CREATED.set(true);
                 return Some(0);
@@ -1871,6 +1877,21 @@ unsafe extern "system" fn window_proc(
         owns_state = true;
         let desktop = slot.as_mut()?;
         match msg {
+            CLOCK_TIMER_FAILED => {
+                if desktop
+                    .clock
+                    .as_ref()
+                    .is_some_and(|clock| clock.handle() as usize == wparam)
+                {
+                    desktop.clock = None;
+                    desktop.clock_error =
+                        Some("Windows không đặt lại được hẹn giờ. Hãy bật lại đồng hồ.".into());
+                    if desktop.page == Page::Widgets {
+                        desktop.layout(window);
+                    }
+                }
+                Some(0)
+            }
             WM_CREATE => {
                 desktop.tray_icon(window, true);
                 desktop.taskbar.refresh();
@@ -2335,6 +2356,10 @@ unsafe extern "system" fn window_proc(
             }
             if DEFERRED_SETTINGS.replace(false) {
                 PostMessageW(window, SETTINGS_FINISHED, 0, 0);
+            }
+            let failed_clock = DEFERRED_CLOCK_FAILURE.replace(0);
+            if failed_clock != 0 {
+                PostMessageW(window, CLOCK_TIMER_FAILED, failed_clock, 0);
             }
             if DEFERRED_TASKBAR_CREATED.replace(false) {
                 PostMessageW(window, TASKBAR_CREATED.get(), 0, 0);
