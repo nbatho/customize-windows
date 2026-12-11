@@ -988,6 +988,12 @@ impl Desktop {
                         enabled && reapply,
                     ),
                     (
+                        icons::RESTORE_ALL,
+                        "Khôi phục tất cả",
+                        Rect(left + 290, 378, 148, 34),
+                        enabled && !panel.rows.is_empty(),
+                    ),
+                    (
                         icons::LIST_REFRESH,
                         "Làm mới danh sách",
                         Rect(left, footer, 146, 34),

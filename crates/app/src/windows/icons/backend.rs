@@ -8,9 +8,9 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use customize_windows_core::icons::{
-    Image, Ini, Kind, Location, MAX_ICON_BYTES, MAX_INI_BYTES, is_ico, update_ini,
+    Image, Ini, Kind, Location, MAX_ICON_BYTES, MAX_INI_BYTES, check_shell_path_len,
+    classify_shortcut_extension, is_ico, update_ini,
 };
-use windows_sys::Win32::Foundation::MAX_PATH;
 use windows_sys::Win32::Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::UI::Shell::*;
@@ -31,11 +31,13 @@ const SETTABLE_FLAGS: u32 = INI_FLAGS
 
 pub(super) fn wide(path: &OsStr) -> io::Result<Vec<u16>> {
     let mut wide: Vec<_> = path.encode_wide().collect();
-    if wide.contains(&0) || wide.len() >= MAX_PATH as usize {
-        return Err(io::Error::other(
-            "Đường dẫn chứa ký tự lạ hoặc vượt giới hạn của Windows Shell.",
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Đường dẫn chứa ký tự không hợp lệ.",
         ));
     }
+    check_shell_path_len(wide.len())?;
     wide.push(0);
     Ok(wide)
 }
@@ -65,17 +67,61 @@ fn regular(path: &Path) -> io::Result<Metadata> {
     Ok(metadata)
 }
 
+fn path_starts_with_ci(path: &Path, root: &Path) -> bool {
+    let mut path_components = path.components();
+    for root_component in root.components() {
+        let Some(component) = path_components.next() else {
+            return false;
+        };
+        if !component
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&root_component.as_os_str().to_string_lossy())
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn root_contains(id: &GUID, path: &Path) -> io::Result<bool> {
-    match canonical(&known_folder(id)?) {
-        Ok(root) => Ok(path.starts_with(&root)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+    let folder = match known_folder(id) {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match canonical(&folder) {
+        Ok(root) => Ok(path_starts_with_ci(path, &root)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(path_starts_with_ci(path, &folder))
+        }
         Err(error) => Err(error),
     }
+}
+
+fn in_msix_location(path: &Path) -> io::Result<bool> {
+    let Ok(local_app_data) = known_folder(&FOLDERID_LocalAppData) else {
+        return Ok(false);
+    };
+    let local_app_data = canonical(&local_app_data).unwrap_or(local_app_data);
+    let packages = local_app_data.join("Packages");
+    let windows_apps = local_app_data.join("Microsoft").join("WindowsApps");
+    Ok(path_starts_with_ci(path, &packages) || path_starts_with_ci(path, &windows_apps))
 }
 
 pub(super) fn target(path: &Path, kind: Kind) -> io::Result<PathBuf> {
     let metadata = regular(path)?;
     let path = canonical(path)?;
+    if in_msix_location(&path)? {
+        return Err(io::Error::other(
+            "Không sửa trực tiếp gói ứng dụng MSIX/Store. Hãy tạo hoặc chọn shortcut .lnk riêng của tài khoản.",
+        ));
+    }
     if path.parent().is_none()
         || root_contains(&FOLDERID_Windows, &path)?
         || root_contains(&FOLDERID_ProgramFiles, &path)?
@@ -86,7 +132,10 @@ pub(super) fn target(path: &Path, kind: Kind) -> io::Result<PathBuf> {
         ));
     }
     if root_contains(&FOLDERID_ProgramData, &path)?
+        || root_contains(&FOLDERID_CommonPrograms, &path)?
+        || root_contains(&FOLDERID_CommonStartMenu, &path)?
         || root_contains(&FOLDERID_PublicDesktop, &path)?
+        || root_contains(&FOLDERID_Public, &path)?
     {
         return Err(io::Error::other(
             "Mục dùng chung cần quyền quản trị và bị khóa trong ứng dụng.",
@@ -94,11 +143,13 @@ pub(super) fn target(path: &Path, kind: Kind) -> io::Result<PathBuf> {
     }
     match kind {
         Kind::Shortcut => {
-            if !metadata.is_file() || !extension(&path, "lnk") {
+            if !metadata.is_file() {
                 return Err(io::Error::other(
                     "Chọn tệp shortcut .lnk. Ứng dụng và gói MSIX có thể dùng shortcut riêng.",
                 ));
             }
+            classify_shortcut_extension(path.extension().and_then(OsStr::to_str))
+                .map_err(io::Error::other)?;
             if !root_contains(&FOLDERID_Desktop, &path)?
                 && !root_contains(&FOLDERID_Programs, &path)?
             {
@@ -109,6 +160,17 @@ pub(super) fn target(path: &Path, kind: Kind) -> io::Result<PathBuf> {
             if metadata.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
                 return Err(io::Error::other("Shortcut ở chế độ chỉ đọc."));
             }
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::PermissionDenied => io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "Không có quyền ghi vào shortcut này. Mục cần quyền quản trị hoặc đang bị khóa.",
+                    ),
+                    _ => error,
+                })?;
         }
         Kind::Folder if !metadata.is_dir() => return Err(io::Error::other("Chọn một thư mục.")),
         Kind::Folder => {}
@@ -133,12 +195,16 @@ pub(super) fn read_limited(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 pub(super) fn validate_icon(path: &Path) -> io::Result<PathBuf> {
-    if !regular(path)?.is_file() || !extension(path, "ico") {
+    let meta = regular(path)?;
+    if !meta.is_file() || !extension(path, "ico") {
         return Err(io::Error::other("Chọn một tệp .ico."));
+    }
+    if meta.len() > MAX_ICON_BYTES as u64 {
+        return Err(io::Error::other("Tệp ICO vượt quá giới hạn 8 MiB."));
     }
     let path = canonical(path)?;
     if !is_ico(&read_limited(&path, MAX_ICON_BYTES)?) {
-        return Err(io::Error::other("Tệp ICO không hợp lệ hoặc vượt 8 MiB."));
+        return Err(io::Error::other("Tệp ICO không hợp lệ hoặc bị hỏng."));
     }
     let name = wide(path.as_os_str())?;
     // SAFETY: The path is terminated and LoadImage owns the returned private icon.
@@ -351,7 +417,12 @@ pub(super) fn write(path: &Path, before: &Image, after: &Image) -> io::Result<()
                         if read(path, Kind::Folder)? != *before {
                             return Err(io::Error::other("desktop.ini đã đổi trước khi xóa."));
                         }
-                        fs::remove_file(file)?;
+                        let _ = set_flags(&file, INI_FLAGS | FILE_ATTRIBUTE_READONLY, 0);
+                        match fs::remove_file(&file) {
+                            Ok(()) => {}
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             }
@@ -437,6 +508,11 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
+        if let Ok(path) = wide(self.0.as_os_str()) {
+            // SAFETY: The staged filename is terminated; clearing readonly lets
+            // cleanup remove abandoned temporary files reliably.
+            unsafe { SetFileAttributesW(path.as_ptr(), FILE_ATTRIBUTE_NORMAL) };
+        }
         let _ = fs::remove_file(&self.0);
     }
 }
@@ -579,6 +655,126 @@ mod tests {
         fs::remove_file(path)?;
         fs::remove_file(dir.join("icons.bin"))?;
         fs::remove_file(dir.join("icons.lock"))?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_system_shared_executable_and_long_or_corrupt_ico_before_writing() -> io::Result<()> {
+        let _apartment = super::super::com::Apartment::open()?;
+        let dir = fixture()?;
+
+        assert!(target(&known_folder(&FOLDERID_Windows)?, Kind::Folder).is_err());
+        assert!(target(&known_folder(&FOLDERID_ProgramData)?, Kind::Folder).is_err());
+
+        let fake_exe = dir.join("app.exe");
+        fs::write(&fake_exe, b"MZ")?;
+        let exe_err = target(&fake_exe, Kind::Shortcut).unwrap_err();
+        assert!(exe_err.to_string().contains("shortcut .lnk"));
+
+        let corrupt_ico = dir.join("corrupt.ico");
+        fs::write(&corrupt_ico, b"not-an-ico")?;
+        assert!(validate_icon(&corrupt_ico).is_err());
+
+        let long_path = PathBuf::from(format!(r"C:\{}\icon.ico", "a".repeat(260)));
+        assert!(wide(long_path.as_os_str()).is_err());
+
+        fs::remove_file(fake_exe)?;
+        fs::remove_file(corrupt_ico)?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn partial_restore_and_interrupted_multi_item_apply_recover_cleanly() -> io::Result<()> {
+        use super::super::{Item, apply, restore_all, store::Journal};
+
+        let _apartment = super::super::com::Apartment::open()?;
+        let dir = fixture()?;
+        let folder_a = dir.join("folder-a");
+        let folder_b = dir.join("folder-b");
+        fs::create_dir(&folder_a)?;
+        fs::create_dir(&folder_b)?;
+        let icon = dir.join("sample.ico");
+        let mut data = vec![0; 22 + 40 + 16 * 16 * 4 + 16 * 4];
+        let image_len = (data.len() - 22) as u32;
+        data[..14].copy_from_slice(&[0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0]);
+        data[14..18].copy_from_slice(&image_len.to_le_bytes());
+        data[18] = 22;
+        data[22] = 40;
+        data[26] = 16;
+        data[30] = 32;
+        data[34] = 1;
+        data[36] = 32;
+        data[62..62 + 16 * 16 * 4].fill(255);
+        fs::write(&icon, data)?;
+
+        let item_a = Item {
+            path: canonical(&folder_a)?,
+            kind: Kind::Folder,
+        };
+        let item_b = Item {
+            path: canonical(&folder_b)?,
+            kind: Kind::Folder,
+        };
+
+        let journal = Journal::at(dir.clone())?;
+        let mut records = journal.read()?;
+        apply(&journal, &mut records, &item_a, &icon, false)?;
+        apply(&journal, &mut records, &item_b, &icon, false)?;
+
+        // Simulate external conflict on folder_b so batch restore fails only on folder_b.
+        let ini_b = folder_b.join("desktop.ini");
+        set_flags(&ini_b, INI_FLAGS | FILE_ATTRIBUTE_READONLY, 0)?;
+        fs::write(&ini_b, b"[.ShellClassInfo]\r\nInfoTip=External\r\n")?;
+        let (report, first_failed) = restore_all(&journal, &mut records);
+        assert_eq!(report.attempted, 2);
+        assert_eq!(report.restored, 1);
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(first_failed, Some(item_b.clone()));
+
+        // folder_a must have no leftover desktop.ini and no readonly attribute.
+        assert!(!folder_a.join("desktop.ini").exists());
+        assert_eq!(
+            regular(&folder_a)?.file_attributes() & FILE_ATTRIBUTE_READONLY,
+            0
+        );
+        // Only folder_b remains in icons.bin for retry.
+        assert_eq!(journal.read()?.len(), 1);
+
+        // Simulate crash mid-apply: mark folder_b pending with its exact expected/original,
+        // restore its expected desktop.ini, reopen journal, and retry restore_all.
+        let mut reopened = journal.read()?;
+        let pending_b = reopened.get_mut(&item_b.path).unwrap();
+        if let Image::Folder {
+            ini: Some(ref expected_ini),
+            ..
+        } = pending_b.expected
+        {
+            fs::write(&ini_b, &expected_ini.bytes)?;
+            set_flags(&ini_b, INI_FLAGS, expected_ini.attributes)?;
+        }
+        pending_b.previous = Some(pending_b.original.clone());
+        journal.save(&reopened)?;
+        let mut reopened = journal.read()?;
+        let (retry_report, retry_failed) = restore_all(&journal, &mut reopened);
+        assert_eq!(retry_report.attempted, 1);
+        assert_eq!(retry_report.restored, 1);
+        assert!(retry_report.failures.is_empty());
+        assert_eq!(retry_failed, None);
+        assert!(!ini_b.exists());
+        assert_eq!(
+            regular(&folder_b)?.file_attributes() & FILE_ATTRIBUTE_READONLY,
+            0
+        );
+        assert!(journal.read()?.is_empty());
+
+        drop(journal);
+        fs::remove_file(icon)?;
+        fs::remove_file(dir.join("icons.bin"))?;
+        fs::remove_file(dir.join("icons.lock"))?;
+        fs::remove_dir(folder_a)?;
+        fs::remove_dir(folder_b)?;
         fs::remove_dir(dir)?;
         Ok(())
     }

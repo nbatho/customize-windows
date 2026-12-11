@@ -5,7 +5,7 @@ mod store;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use customize_windows_core::icons::{Kind, Record};
+use customize_windows_core::icons::{Kind, Record, RestoreReport};
 use customize_windows_core::taskbar::WindowsBuild;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
@@ -57,6 +57,7 @@ pub(super) enum Job {
         reapply: bool,
     },
     Restore(Item),
+    RestoreAll,
     Refresh(Item),
 }
 
@@ -122,6 +123,13 @@ fn run(job: Job, output: &mut Outcome) -> io::Result<()> {
             .map(|message| output.detail = message.into()),
         Job::Restore(item) => restore(&journal, &mut records, &item.verify()?)
             .map(|()| output.detail = "Đã khôi phục và đọc lại biểu tượng gốc.".into()),
+        Job::RestoreAll => {
+            let (report, first_failed) = restore_all(&journal, &mut records);
+            output.detail = report.details();
+            output.failed = !report.failures.is_empty();
+            output.selected = first_failed;
+            Ok(())
+        }
         Job::Refresh(item) => {
             let path = target(&item.path, item.kind)?;
             refresh(&path)?;
@@ -240,6 +248,38 @@ fn restore(journal: &Journal, records: &mut Records, item: &Item) -> io::Result<
     change(journal, records, pending, true)
 }
 
+fn restore_all(journal: &Journal, records: &mut Records) -> (RestoreReport, Option<Item>) {
+    let items: Vec<Item> = records
+        .values()
+        .map(|record| Item {
+            path: record.path.clone(),
+            kind: record.expected.kind(),
+        })
+        .collect();
+    let mut report = RestoreReport {
+        attempted: items.len(),
+        restored: 0,
+        failures: Vec::new(),
+    };
+    let mut first_failed = None;
+    for item in items {
+        let result = item
+            .clone()
+            .verify()
+            .and_then(|verified| restore(journal, records, &verified));
+        match result {
+            Ok(()) => report.restored += 1,
+            Err(error) => {
+                if first_failed.is_none() {
+                    first_failed = Some(item.clone());
+                }
+                report.failures.push((item.path, error.to_string()));
+            }
+        }
+    }
+    (report, first_failed)
+}
+
 fn change(
     journal: &Journal,
     records: &mut Records,
@@ -252,11 +292,18 @@ fn change(
         .previous
         .as_ref()
         .ok_or_else(|| io::Error::other("Thiếu trạng thái trước thao tác."))?;
+    let prior = records.get(&path).cloned();
     records.insert(path.clone(), record.clone());
     journal
         .save(records)
         .map_err(|error| io::Error::other(format!("Không lưu và đọc lại được mốc. {error}")))?;
     if read(&path, kind)? != *before {
+        if let Some(prior) = prior {
+            records.insert(path, prior);
+        } else {
+            records.remove(&path);
+        }
+        let _ = journal.save(records);
         return Err(io::Error::other(
             "Mục đã thay đổi trước khi ghi. Mốc vẫn còn.",
         ));

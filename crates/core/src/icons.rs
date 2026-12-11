@@ -3,6 +3,76 @@ use std::path::PathBuf;
 
 pub const MAX_ICON_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_INI_BYTES: usize = 256 * 1024;
+pub const MAX_SHELL_PATH_UNITS: usize = 259;
+
+pub fn check_shell_path_len(len: usize) -> io::Result<()> {
+    if len > MAX_SHELL_PATH_UNITS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Đường dẫn vượt quá giới hạn 259 ký tự của Windows Shell.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn classify_shortcut_extension(extension: Option<&str>) -> Result<(), &'static str> {
+    match extension {
+        Some(ext) if ext.eq_ignore_ascii_case("lnk") => Ok(()),
+        Some(ext)
+            if [
+                "exe",
+                "dll",
+                "msi",
+                "msix",
+                "appx",
+                "appxbundle",
+                "msixbundle",
+            ]
+            .iter()
+            .any(|blocked| ext.eq_ignore_ascii_case(blocked)) =>
+        {
+            Err(
+                "Không sửa biểu tượng bên trong tệp thực thi hoặc gói ứng dụng Store/MSIX. Hãy chọn hoặc tạo shortcut .lnk riêng của tài khoản.",
+            )
+        }
+        _ => Err("Chọn tệp shortcut .lnk. Ứng dụng và gói MSIX có thể dùng shortcut riêng."),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoreReport {
+    pub attempted: usize,
+    pub restored: usize,
+    pub failures: Vec<(PathBuf, String)>,
+}
+
+impl RestoreReport {
+    pub fn summary(&self) -> String {
+        if self.attempted == 0 {
+            return "Chưa có mục nào có thể khôi phục.".into();
+        }
+        if self.failures.is_empty() {
+            return format!(
+                "Đã khôi phục tất cả {} mục về biểu tượng gốc.",
+                self.restored
+            );
+        }
+        format!(
+            "Đã khôi phục {}/{} mục. {} mục lỗi (bấm Chi tiết để xem và thử lại).",
+            self.restored,
+            self.attempted,
+            self.failures.len()
+        )
+    }
+
+    pub fn details(&self) -> String {
+        let mut lines = vec![self.summary()];
+        for (path, reason) in &self.failures {
+            lines.push(format!("- {}: {reason}", path.display()));
+        }
+        lines.join("\n")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -120,11 +190,22 @@ pub fn is_ico(bytes: &[u8]) -> bool {
         };
         let length = number(8);
         let offset = number(12);
-        length != 0
-            && offset >= directory_end
-            && offset
-                .checked_add(length)
-                .is_some_and(|end| end <= bytes.len())
+        if length == 0 || offset < directory_end {
+            return false;
+        }
+        let Some(end) = offset.checked_add(length) else {
+            return false;
+        };
+        let Some(payload) = bytes.get(offset..end) else {
+            return false;
+        };
+        let is_png = payload.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        let is_dib = payload.len() >= 40
+            && matches!(
+                u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]),
+                40 | 52 | 56 | 108 | 124
+            );
+        is_png || is_dib
     })
 }
 
@@ -213,13 +294,76 @@ mod tests {
 
     #[test]
     fn rejects_ico_entries_that_exceed_the_file() {
-        let mut bytes = vec![0; 23];
+        let mut bytes = vec![0; 22 + 40];
         bytes[2] = 1;
         bytes[4] = 1;
-        bytes[14] = 1;
-        bytes[18] = 22;
+        bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&22u32.to_le_bytes());
+        bytes[22..26].copy_from_slice(&40u32.to_le_bytes());
         assert!(is_ico(&bytes));
-        bytes[14] = 2;
+        bytes[14..18].copy_from_slice(&41u32.to_le_bytes());
         assert!(!is_ico(&bytes));
+    }
+
+    #[test]
+    fn accepts_multi_size_dib_and_png_ico_and_rejects_corrupt_payloads() {
+        let mut bytes = Vec::new();
+        // ICONDIR: 2 entries (16x16 DIB + 256x256 PNG)
+        bytes.extend_from_slice(&[0, 0, 1, 0, 2, 0]);
+        let dib_offset = 6u32 + 16 * 2;
+        let dib_len = 40u32;
+        let png_offset = dib_offset + dib_len;
+        let png_payload = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+        // Entry 1: 16x16 DIB
+        bytes.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
+        bytes.extend_from_slice(&dib_len.to_le_bytes());
+        bytes.extend_from_slice(&dib_offset.to_le_bytes());
+        // Entry 2: 256x256 PNG (width=0, height=0)
+        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);
+        bytes.extend_from_slice(&(png_payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&png_offset.to_le_bytes());
+        // Payloads
+        let mut dib = vec![0u8; 40];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        bytes.extend_from_slice(&dib);
+        bytes.extend_from_slice(&png_payload);
+        assert!(is_ico(&bytes));
+
+        // Corrupt PNG payload signature -> rejected
+        let last_png = png_offset as usize;
+        bytes[last_png] = b'X';
+        assert!(!is_ico(&bytes));
+    }
+
+    #[test]
+    fn blocks_executables_and_packages_and_enforces_shell_path_limit() {
+        assert!(classify_shortcut_extension(Some("lnk")).is_ok());
+        assert!(classify_shortcut_extension(Some("LNK")).is_ok());
+        for blocked in ["exe", "DLL", "msix", "appx", "msi"] {
+            assert!(
+                classify_shortcut_extension(Some(blocked))
+                    .unwrap_err()
+                    .contains("shortcut .lnk")
+            );
+        }
+        assert!(check_shell_path_len(MAX_SHELL_PATH_UNITS).is_ok());
+        assert!(check_shell_path_len(MAX_SHELL_PATH_UNITS + 1).is_err());
+    }
+
+    #[test]
+    fn restore_report_summarizes_partial_failures_for_retry() {
+        let report = RestoreReport {
+            attempted: 3,
+            restored: 2,
+            failures: vec![(
+                PathBuf::from(r"C:\Users\demo\Desktop\locked.lnk"),
+                "Shortcut ở chế độ chỉ đọc.".into(),
+            )],
+        };
+        assert!(report.summary().contains("2/3"));
+        assert!(report.summary().contains("1 mục lỗi"));
+        let details = report.details();
+        assert!(details.contains("locked.lnk"));
+        assert!(details.contains("chỉ đọc"));
     }
 }

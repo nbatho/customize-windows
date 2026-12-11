@@ -1527,7 +1527,7 @@ impl Canvas {
         let detail = if panel.busy() {
             "Đang xử lý biểu tượng…"
         } else {
-            &panel.detail
+            panel.detail.lines().next().unwrap_or("")
         };
         self.label(
             Rect(x, footer - 48, width, 30),

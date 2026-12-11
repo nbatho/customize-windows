@@ -31,7 +31,8 @@ pub(super) const REAPPLY: usize = 159;
 pub(super) const RESTORE: usize = 160;
 pub(super) const APPLY: usize = 161;
 pub(super) const DETAILS: usize = 162;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = SHORTCUT..=DETAILS;
+pub(super) const RESTORE_ALL: usize = 163;
+pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = SHORTCUT..=RESTORE_ALL;
 
 pub(super) struct Panel {
     pub supported: bool,
@@ -229,6 +230,10 @@ impl Panel {
                 }
                 Ok(())
             }
+            RESTORE_ALL => {
+                self.start(owner, Job::RestoreAll);
+                Ok(())
+            }
             DETAILS => {
                 let text = wide(&self.detail);
                 // SAFETY: This modal call uses a live owner and a terminated buffer.
@@ -299,7 +304,7 @@ fn popup(owner: HWND, button: HWND, labels: impl Iterator<Item = String>) -> Opt
 }
 
 fn pick_file(owner: HWND, filter: *const u16) -> io::Result<Option<PathBuf>> {
-    let mut path = [0u16; MAX_PATH as usize];
+    let mut path = vec![0u16; 32768];
     let mut options = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -345,7 +350,7 @@ fn pick_folder(owner: HWND, title: *const u16) -> io::Result<Option<PathBuf>> {
     if output.0.is_null() {
         return Ok(None);
     }
-    let mut path = [0u16; MAX_PATH as usize];
+    let mut path = vec![0u16; 32768];
     // SAFETY: The PIDL is live and path has the advertised UTF-16 capacity.
     if unsafe { SHGetPathFromIDListEx(output.0, path.as_mut_ptr(), path.len() as u32, 0) } != 0 {
         Ok(Some(as_path(&path)))

@@ -225,3 +225,59 @@ fn decode(bytes: &[u8]) -> io::Result<Records> {
     }
     Ok(records)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_locks_exclusively_round_trips_pending_records_and_rejects_corruption()
+    -> io::Result<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "customize-windows-icons-store-{}-{nonce}",
+            std::process::id()
+        ));
+        let journal = Journal::at(dir.clone())?;
+        assert!(Journal::at(dir.clone()).is_err());
+
+        let folder = PathBuf::from(r"C:\Users\demo\Documents\Project");
+        let icon = PathBuf::from(r"C:\Users\demo\Icons\custom.ico");
+        let original = Image::Folder {
+            ini: None,
+            read_only: false,
+        };
+        let expected = Image::Folder {
+            ini: Some(Ini {
+                bytes:
+                    b"[.ShellClassInfo]\r\nIconResource=C:\\Users\\demo\\Icons\\custom.ico,0\r\n"
+                        .to_vec(),
+                attributes: INI_FLAGS,
+            }),
+            read_only: true,
+        };
+        let mut records = BTreeMap::new();
+        records.insert(
+            folder.clone(),
+            Record {
+                path: folder,
+                icon,
+                original: original.clone(),
+                expected,
+                previous: Some(original),
+            },
+        );
+        journal.save(&records)?;
+        assert_eq!(journal.read()?, records);
+
+        fs::write(dir.join("icons.bin"), b"CORRUPT")?;
+        assert!(journal.read().is_err());
+
+        drop(journal);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
