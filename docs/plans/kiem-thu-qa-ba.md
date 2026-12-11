@@ -321,6 +321,27 @@ Chạy SN-01 đến SN-04 và EX-16 trên Windows 11 25H2 và 26H2 x64 bằng t�
 | SN-03 | Dùng Tab và Enter để mở cả hai trang cài đặt. Thu gọn rồi mở lại thanh bên, đổi giao diện sang tối và kiểm tra ở DPI 150%. | Điều hướng đúng trang, tiêu điểm nhìn thấy được và đọc được toàn bộ hướng dẫn. Các điều khiển Taskbar và File Explorer vẫn dùng được. |
 | SN-04 | Giả lập Windows từ chối lệnh mở một trong hai trang, đóng hộp báo lỗi rồi dùng nút còn lại. | Hộp thoại nêu đúng trang lỗi và chỉ đường mở thủ công. Nút còn lại vẫn hoạt động. |
 
+### Lối mở Start và Trung tâm thông báo ngày 11/12/2026
+
+Bản dựng: Windows 11 26H2 x64 **26300.9974**.
+
+Commit: trước sửa `8f40f56b6473d7704bce771e3e924586d1e52b0b`. Sau sửa `8bdd66fd873eb49eb86efb89c254fd6d5c56c328` trên `feat/file-explorer`.
+
+Cấu hình: Release x64 MSVC, SDK 10.0.26100.0. Kiểm tra chạy nền và đọc chính sách tại chỗ. Máy có `SettingsPageVisibility` chế độ `hide`, giá trị đọc tại HKLM không chặn hai đích thử. Không có giá trị tương ứng ở HKCU. Chưa chạy trên Windows 11 25H2, chưa đo số màn hình hoặc DPI.
+
+| Ca | Kết quả | Ghi chú |
+|---|---|---|
+| SN-01 | Một phần | Test xác nhận nút Start dùng `ms-settings:personalization-start`. Máy đăng ký giao thức `ms-settings:`. Chưa mở trang Windows Settings và chưa đối chiếu mục ghim trước/sau. |
+| SN-02 | Một phần | Test xác nhận nút Thông báo dùng `ms-settings:notifications`. Chưa mở trang Windows Settings để đối chiếu hai trạng thái Không làm phiền. |
+| SN-03 | Chưa chạy | Chờ xác nhận Tab/Enter, trạng thái thu/mở thanh bên, giao diện tối và DPI 150% trong phiên tương tác. |
+| SN-04 | Đạt phần giả lập | Trước sửa, lỗi Shell đi qua thông báo chung. Chính sách ẩn trang còn có thể làm Windows chuyển hướng về trang chủ Settings. Sau sửa, test giả lập Shell từ chối Start, thiếu trình mở Thông báo và chính sách `hide`/`showonly`, kể cả `hide:quietmomentsgame` cho Thông báo. Kết quả có lý do và đúng đường dẫn thủ công. URI bị chính sách chặn không được gửi cho Shell. Lối kia vẫn gửi đúng URI. Chưa quan sát hộp thoại và thao tác đóng/mở trên desktop. [Hành vi của Windows với trang bị chính sách ẩn](https://learn.microsoft.com/windows/configuration/settings/page-visibility) |
+
+Cổng Registry: rà soát đường gọi chỉ thấy đọc chính sách qua `RegGetValueW`, xử lý hộp thoại và gửi URI qua `ShellExecuteW`. Chưa có trace ghi Registry từ lần mở Windows Settings thật, nên cổng này vẫn chờ. Chưa đo lại RAM và CPU ở khay.
+
+Đã chạy `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`, `cargo test --workspace --locked --target x86_64-pc-windows-msvc` và build Release x64 MSVC. Tất cả đạt. Có 50 test đạt và 2 ca tương tác được đánh dấu bỏ qua. SHA-256 EXE sau sửa là `326724DFD3591267BEC8694D733F7CA2E31DDA6C5C46DB0443CF122D37C9A6BB`.
+
+Trạng thái sau khi khôi phục: không phát sinh thay đổi cài đặt Windows trong lượt kiểm tra chạy nền.
+
 ## Hình nền tĩnh và động
 
 Chạy WP-01 đến WP-05 và WP-13 cho hình nền tĩnh. Chạy WP-06 đến WP-12 riêng khi có bản thử hình nền động. Ghi hình nền gốc, bản dựng Windows, số màn hình, độ phân giải và DPI. Với hình nền động, ghi thêm loại GPU và định dạng nội dung. [Mô-đun A trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-a--hình-nền)
