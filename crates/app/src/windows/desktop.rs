@@ -1096,7 +1096,7 @@ impl Desktop {
                     Style::Secondary,
                     !panel.busy(),
                 );
-                if !panel.message.is_empty() {
+                if panel.has_details() {
                     add(
                         theme::DETAILS,
                         "Chi tiết",
@@ -1826,6 +1826,7 @@ unsafe extern "system" fn window_proc(
         return 0;
     }
     let mut owns_state = false;
+    let mut theme_conflict = None;
     let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
@@ -2060,7 +2061,7 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             THEME_FINISHED => {
-                desktop.theme.finish();
+                let conflict = desktop.theme.finish();
                 desktop.refresh_appearance(window);
                 if desktop.page == Page::Theme {
                     desktop.layout(window);
@@ -2068,6 +2069,8 @@ unsafe extern "system" fn window_proc(
                 if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: Defer destruction until the GUI state borrow ends.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                } else if !desktop.exit_after_operation {
+                    theme_conflict = conflict;
                 }
                 Some(0)
             }
@@ -2365,6 +2368,24 @@ unsafe extern "system" fn window_proc(
                 PostMessageW(window, TASKBAR_CREATED.get(), 0, 0);
             }
         }
+    }
+    if let Some(conflict) =
+        theme_conflict.filter(|&conflict| theme::confirm_conflict(window, conflict))
+    {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation
+                && desktop.theme.continue_conflict(window, conflict)
+                && desktop.page == Page::Theme
+            {
+                desktop.layout(window);
+            }
+        });
     }
     // SAFETY: Unhandled messages keep the original Win32 arguments.
     response.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wparam, lparam) })

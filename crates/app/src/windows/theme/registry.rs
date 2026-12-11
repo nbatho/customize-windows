@@ -1,8 +1,9 @@
+use std::cell::Cell;
 use std::io;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
-use customize_windows_core::theme::{Accent, Setting, Value};
+use customize_windows_core::theme::{Accent, PolicyState, Setting, Value, availability};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows_sys::Win32::System::Registry::*;
@@ -17,7 +18,10 @@ const PERSONALIZE: *const u16 =
 const DESKTOP: *const u16 = w!("Control Panel\\Desktop");
 const DWM: *const u16 = w!("Software\\Microsoft\\Windows\\DWM");
 const SHELL: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent");
-const POLICIES: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+const SYSTEM_POLICIES: *const u16 =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+const EXPLORER_POLICIES: *const u16 =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer");
 const PERSONALIZE_POLICY: *const u16 =
     w!("Software\\Policies\\Microsoft\\Windows\\Personalization");
 const APPS: *const u16 = w!("AppsUseLightTheme");
@@ -31,6 +35,14 @@ const DWORDS: [(*const u16, *const u16); 6] = [
     (SHELL, w!("AccentColorMenu")),
     (SHELL, w!("StartColorMenu")),
 ];
+const THEME_POLICY_FLAGS: [(*const u16, *const u16); 4] = [
+    (SYSTEM_POLICIES, w!("NoDispAppearancePage")),
+    (SYSTEM_POLICIES, w!("NoColorChoice")),
+    (SYSTEM_POLICIES, w!("NoVisualStyleChoice")),
+    (EXPLORER_POLICIES, w!("NoThemesTab")),
+];
+const ACCENT_POLICY_FLAGS: [*const u16; 2] =
+    [w!("NoChangingStartMenuBackground"), w!("NoChangingColor")];
 
 pub(in crate::windows) fn high_contrast() -> io::Result<bool> {
     let size = size_of::<HIGHCONTRASTW>() as u32;
@@ -69,42 +81,61 @@ pub(in crate::windows) fn apps_dark() -> bool {
 }
 
 pub(super) fn available(setting: Setting) -> io::Result<()> {
-    if high_contrast()? {
-        return Err(io::Error::other("Windows đang dùng chủ đề tương phản cao."));
-    }
-    if read_dword(HKEY_CURRENT_USER, POLICIES, w!("NoDispAppearancePage"))?.unwrap_or(0) != 0 {
-        return Err(io::Error::other(
-            "Chính sách Windows khóa tùy chỉnh màu và chủ đề.",
-        ));
-    }
-    if setting == Setting::Accent
-        && (policy_color_exists()?
-            || read_dword(
-                HKEY_LOCAL_MACHINE,
-                PERSONALIZE_POLICY,
-                w!("NoChangingStartMenuBackground"),
-            )?
-            .unwrap_or(0)
-                != 0)
-    {
-        return Err(io::Error::other(
-            "Màu nhấn do chính sách Windows kiểm soát.",
-        ));
-    }
-    Ok(())
+    availability(setting, policy_state()?).map_err(io::Error::other)
 }
 
-fn policy_color_exists() -> io::Result<bool> {
-    let mut size = 0;
-    // SAFETY: Static terminated names with a writable size query. A null
-    // data pointer asks only if the managed accent value exists.
+fn policy_state() -> io::Result<PolicyState> {
+    let high_contrast = high_contrast()?;
+    let mut theme_locked = false;
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for (path, name) in THEME_POLICY_FLAGS {
+            if policy_flag_enabled(root, path, name)? {
+                theme_locked = true;
+                break;
+            }
+        }
+        if theme_locked {
+            break;
+        }
+    }
+    let mut accent_locked = false;
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        if policy_value_present(root, PERSONALIZE_POLICY, w!("PersonalColors_Accent"))? {
+            accent_locked = true;
+            break;
+        }
+        for name in ACCENT_POLICY_FLAGS {
+            if policy_flag_enabled(root, PERSONALIZE_POLICY, name)? {
+                accent_locked = true;
+                break;
+            }
+        }
+        if accent_locked {
+            break;
+        }
+    }
+    Ok(PolicyState {
+        high_contrast,
+        theme_locked,
+        accent_locked,
+    })
+}
+
+fn policy_flag_enabled(root: HKEY, path: *const u16, name: *const u16) -> io::Result<bool> {
+    Ok(read_dword(root, path, name)?.unwrap_or(0) != 0)
+}
+
+fn policy_value_present(root: HKEY, path: *const u16, name: *const u16) -> io::Result<bool> {
+    let (mut kind, mut size) = (0u32, 0u32);
+    // SAFETY: Static terminated names with writable type and size outputs. A
+    // null data pointer queries existence, value kind and byte length only.
     let status = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PERSONALIZE_POLICY,
-            w!("PersonalColors_Accent"),
+            root,
+            path,
+            name,
             RRF_RT_ANY,
-            null_mut(),
+            &mut kind,
             null_mut(),
             &mut size,
         )
@@ -113,6 +144,9 @@ fn policy_color_exists() -> io::Result<bool> {
         return Ok(false);
     }
     registry_result(status)?;
+    if matches!(kind, REG_SZ | REG_EXPAND_SZ) {
+        return Ok(size > size_of::<u16>() as u32);
+    }
     Ok(size != 0)
 }
 
@@ -210,6 +244,7 @@ fn checked_dword(
     name: *const u16,
     old: Option<u32>,
     new: Option<u32>,
+    wrote: &Cell<bool>,
 ) -> io::Result<()> {
     if old == new {
         return Ok(());
@@ -225,6 +260,7 @@ fn checked_dword(
         REG_DWORD,
         new.map(u32::to_le_bytes).as_ref().map(<[u8; 4]>::as_slice),
     )?;
+    wrote.set(true);
     if read_dword(HKEY_CURRENT_USER, path, name)? != new {
         return Err(io::Error::other(
             "Đọc lại Registry không khớp. Mốc vẫn còn.",
@@ -233,32 +269,37 @@ fn checked_dword(
     Ok(())
 }
 
-pub(super) fn write(setting: Setting, current: Value, value: Value) -> io::Result<()> {
+pub(super) fn write(
+    setting: Setting,
+    current: Value,
+    value: Value,
+    wrote: &Cell<bool>,
+) -> io::Result<()> {
     // Recheck after the journal has reached disk. A contrast theme or policy
     // could have taken effect even if the stored theme values did not change.
     available(setting)?;
     match (setting, current, value) {
         (Setting::Apps, Value::Mode(old), Value::Mode(new)) => {
-            checked_dword(PERSONALIZE, APPS, old, new)
+            checked_dword(PERSONALIZE, APPS, old, new, wrote)
         }
         (Setting::System, Value::Mode(old), Value::Mode(new)) => {
-            checked_dword(PERSONALIZE, SYSTEM, old, new)
+            checked_dword(PERSONALIZE, SYSTEM, old, new, wrote)
         }
-        (Setting::Accent, Value::Accent(old), Value::Accent(new)) => write_accent(old, new),
+        (Setting::Accent, Value::Accent(old), Value::Accent(new)) => write_accent(old, new, wrote),
         _ => Err(io::Error::other("Kiểu dữ liệu của mục chủ đề không khớp.")),
     }
 }
 
-fn write_accent(old: Accent, new: Accent) -> io::Result<()> {
+fn write_accent(old: Accent, new: Accent, wrote: &Cell<bool>) -> io::Result<()> {
     let (previous, desired) = (old.words(), new.words());
     let (mode_path, mode_name) = DWORDS[0];
     // Stop automatic derivation before assigning manual colors. On restore,
     // Windows regains automatic control only after all raw colors are verified.
     if new.automatic == Some(0) {
-        checked_dword(mode_path, mode_name, old.automatic, new.automatic)?;
+        checked_dword(mode_path, mode_name, old.automatic, new.automatic, wrote)?;
     }
     for (index, (path, name)) in DWORDS.into_iter().enumerate().skip(1) {
-        checked_dword(path, name, previous[index], desired[index])?;
+        checked_dword(path, name, previous[index], desired[index], wrote)?;
     }
     if old.palette != new.palette {
         if read_palette()? != old.palette {
@@ -272,6 +313,7 @@ fn write_accent(old: Accent, new: Accent) -> io::Result<()> {
             REG_BINARY,
             new.palette.as_ref().map(<[u8; 32]>::as_slice),
         )?;
+        wrote.set(true);
         if read_palette()? != new.palette {
             return Err(io::Error::other(
                 "Đọc lại bảng màu không khớp. Mốc vẫn còn.",
@@ -279,7 +321,7 @@ fn write_accent(old: Accent, new: Accent) -> io::Result<()> {
         }
     }
     if new.automatic != Some(0) {
-        checked_dword(mode_path, mode_name, old.automatic, new.automatic)?;
+        checked_dword(mode_path, mode_name, old.automatic, new.automatic, wrote)?;
     }
     Ok(())
 }
@@ -297,33 +339,68 @@ mod tests {
         }
     }
 
-    #[test]
-    fn windows_registry_round_trips_missing_mode_and_palette_in_a_fixture() -> io::Result<()> {
+    fn unique_key(prefix: &str) -> TestKey {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let key = TestKey(
+        TestKey(
             format!(
-                "Software\\CustomizeWindows.ThemeTest-{}-{nonce}",
+                "Software\\CustomizeWindows.{prefix}-{}-{nonce}",
                 std::process::id()
             )
             .encode_utf16()
             .chain([0])
             .collect(),
-        );
+        )
+    }
+
+    #[test]
+    fn windows_registry_round_trips_missing_mode_and_palette_in_a_fixture() -> io::Result<()> {
+        let key = unique_key("ThemeTest");
         let path = key.0.as_ptr();
+        let wrote = Cell::new(false);
         assert_eq!(read_dword(HKEY_CURRENT_USER, path, APPS)?, None);
         assert_eq!(read_palette_at(path)?, None);
-        checked_dword(path, APPS, None, Some(0))?;
+        checked_dword(path, APPS, None, Some(0), &wrote)?;
+        assert!(wrote.get());
         set(path, PALETTE, REG_BINARY, Some(&[77; 32]))?;
         assert_eq!(read_dword(HKEY_CURRENT_USER, path, APPS)?, Some(0));
         assert_eq!(read_dword(HKEY_CURRENT_USER, path, SYSTEM)?, None);
         assert_eq!(read_palette_at(path)?, Some([77; 32]));
-        checked_dword(path, APPS, Some(0), None)?;
+        checked_dword(path, APPS, Some(0), None, &wrote)?;
         set(path, PALETTE, REG_BINARY, None)?;
         assert_eq!(read_dword(HKEY_CURRENT_USER, path, APPS)?, None);
         assert_eq!(read_palette_at(path)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn policy_readers_detect_flags_and_ignore_empty_string_values() -> io::Result<()> {
+        let key = unique_key("ThemePolicyTest");
+        let path = key.0.as_ptr();
+        let flag = w!("NoColorChoice");
+        let accent = w!("PersonalColors_Accent");
+
+        assert!(!policy_flag_enabled(HKEY_CURRENT_USER, path, flag)?);
+        assert!(!policy_value_present(HKEY_CURRENT_USER, path, accent)?);
+
+        set(path, flag, REG_DWORD, Some(&0u32.to_le_bytes()))?;
+        assert!(!policy_flag_enabled(HKEY_CURRENT_USER, path, flag)?);
+        set(path, flag, REG_DWORD, Some(&1u32.to_le_bytes()))?;
+        assert!(policy_flag_enabled(HKEY_CURRENT_USER, path, flag)?);
+
+        let empty_sz = 0u16.to_le_bytes();
+        set(path, accent, REG_SZ, Some(&empty_sz))?;
+        assert!(!policy_value_present(HKEY_CURRENT_USER, path, accent)?);
+
+        let color_sz: Vec<u8> = "#0078d4"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        set(path, accent, REG_SZ, Some(&color_sz))?;
+        assert!(policy_value_present(HKEY_CURRENT_USER, path, accent)?);
         Ok(())
     }
 }

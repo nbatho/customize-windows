@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +10,34 @@ pub enum Setting {
 
 impl Setting {
     pub const ALL: [Self; 3] = [Self::Apps, Self::System, Self::Accent];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Apps => "Chế độ cho ứng dụng Windows",
+            Self::System => "Chế độ cho hệ thống Windows",
+            Self::Accent => "Màu nhấn Windows",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PolicyState {
+    pub high_contrast: bool,
+    pub theme_locked: bool,
+    pub accent_locked: bool,
+}
+
+pub fn availability(setting: Setting, policy: PolicyState) -> Result<(), &'static str> {
+    if policy.high_contrast {
+        return Err("Windows đang dùng chủ đề tương phản cao.");
+    }
+    if policy.theme_locked {
+        return Err("Chính sách Windows khóa tùy chỉnh màu và chủ đề.");
+    }
+    if setting == Setting::Accent && policy.accent_locked {
+        return Err("Màu nhấn do chính sách Windows kiểm soát.");
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,12 +179,45 @@ pub trait Transaction {
     fn save(&self, records: &Records) -> io::Result<()>;
 }
 
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Conflict(Value),
+    Verification,
+    InvalidChoice,
+    NoRecord,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Conflict(_) => {
+                f.write_str("Cài đặt này đã thay đổi bên ngoài. Giá trị hiện tại và mốc được giữ.")
+            }
+            Self::Verification => {
+                f.write_str("Đọc lại không khớp cài đặt yêu cầu. Mốc vẫn còn để thử lại.")
+            }
+            Self::InvalidChoice => f.write_str("Lựa chọn không phù hợp với mục chủ đề."),
+            Self::NoRecord => f.write_str("Mục này chưa có mốc khôi phục."),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 fn persist(
     backend: &impl Transaction,
     records: &mut Records,
     setting: Setting,
     record: Option<Record>,
-) -> io::Result<()> {
+) -> Result<(), Error> {
     let mut updated = *records;
     updated[setting as usize] = record;
     backend.save(&updated)?;
@@ -163,11 +225,7 @@ fn persist(
     Ok(())
 }
 
-fn conflict() -> io::Error {
-    io::Error::other("Cài đặt này đã thay đổi bên ngoài. Giá trị hiện tại và mốc được giữ.")
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Light(bool),
     Rgb(u32),
@@ -179,11 +237,36 @@ pub fn apply(
     setting: Setting,
     shown: Value,
     choice: Choice,
-) -> io::Result<()> {
+) -> Result<(), Error> {
+    apply_with(backend, records, setting, shown, choice, None)
+}
+
+pub fn apply_confirmed(
+    backend: &impl Transaction,
+    records: &mut Records,
+    setting: Setting,
+    expected: Value,
+    choice: Choice,
+) -> Result<(), Error> {
+    apply_with(backend, records, setting, expected, choice, Some(expected))
+}
+
+fn apply_with(
+    backend: &impl Transaction,
+    records: &mut Records,
+    setting: Setting,
+    shown: Value,
+    choice: Choice,
+    confirmed: Option<Value>,
+) -> Result<(), Error> {
     let current = backend.read(setting)?;
     let prior = records[setting as usize];
-    if !shown.matches(current) || prior.is_some_and(|record| record.conflicts(current)) {
-        return Err(conflict());
+    if let Some(expected) = confirmed {
+        if !expected.matches(current) {
+            return Err(Error::Conflict(current));
+        }
+    } else if !shown.matches(current) || prior.is_some_and(|record| record.conflicts(current)) {
+        return Err(Error::Conflict(current));
     }
     let desired = match (setting, current, choice) {
         (Setting::Apps | Setting::System, Value::Mode(_), Choice::Light(light)) => {
@@ -192,33 +275,60 @@ pub fn apply(
         (Setting::Accent, Value::Accent(current), Choice::Rgb(rgb)) if rgb <= 0xff_ffff => {
             Value::Accent(current.manual(rgb))
         }
-        _ => return Err(io::Error::other("Lựa chọn không phù hợp với mục chủ đề.")),
+        _ => return Err(Error::InvalidChoice),
     };
-    if current == desired && prior.is_none_or(|record| !record.pending) {
-        return Ok(());
-    }
     let original = prior.map_or(current, |record| record.original);
-    change(backend, records, setting, original, current, desired)
+    if current == desired {
+        if prior.is_none_or(|record| !record.pending && !record.conflicts(current)) {
+            return Ok(());
+        }
+        let saved = (original != desired).then_some(Record {
+            original,
+            previous: current,
+            intended: current,
+            pending: false,
+        });
+        return persist(backend, records, setting, saved);
+    }
+    change(backend, records, setting, prior, original, current, desired)
 }
 
 pub fn restore(
     backend: &impl Transaction,
     records: &mut Records,
     setting: Setting,
-) -> io::Result<()> {
-    let record = records[setting as usize]
-        .ok_or_else(|| io::Error::other("Mục này chưa có mốc khôi phục."))?;
+) -> Result<(), Error> {
+    restore_with(backend, records, setting, None)
+}
+
+pub fn restore_confirmed(
+    backend: &impl Transaction,
+    records: &mut Records,
+    setting: Setting,
+    expected: Value,
+) -> Result<(), Error> {
+    restore_with(backend, records, setting, Some(expected))
+}
+
+fn restore_with(
+    backend: &impl Transaction,
+    records: &mut Records,
+    setting: Setting,
+    confirmed: Option<Value>,
+) -> Result<(), Error> {
+    let record = records[setting as usize].ok_or(Error::NoRecord)?;
     let current = backend.read(setting)?;
     if record.original.matches(current) {
         return persist(backend, records, setting, None);
     }
-    if record.conflicts(current) {
-        return Err(conflict());
+    if record.conflicts(current) && confirmed.is_none_or(|expected| !expected.matches(current)) {
+        return Err(Error::Conflict(current));
     }
     change(
         backend,
         records,
         setting,
+        Some(record),
         record.original,
         current,
         record.original,
@@ -229,10 +339,11 @@ fn change(
     backend: &impl Transaction,
     records: &mut Records,
     setting: Setting,
+    prior: Option<Record>,
     original: Value,
     current: Value,
     desired: Value,
-) -> io::Result<()> {
+) -> Result<(), Error> {
     let pending = Record {
         original,
         previous: current,
@@ -241,15 +352,15 @@ fn change(
     };
     persist(backend, records, setting, Some(pending))?;
     // The exact bytes read for the journal are the ones authorized for replacement.
-    if backend.read(setting)? != current {
-        return Err(conflict());
+    let reread = backend.read(setting)?;
+    if reread != current {
+        let _ = persist(backend, records, setting, prior);
+        return Err(Error::Conflict(reread));
     }
     backend.write(setting, current, desired)?;
     let actual = backend.read(setting)?;
     if !desired.matches(actual) {
-        return Err(io::Error::other(
-            "Đọc lại không khớp cài đặt yêu cầu. Mốc vẫn còn để thử lại.",
-        ));
+        return Err(Error::Verification);
     }
     let saved = (original != desired).then_some(Record {
         original,
@@ -279,11 +390,18 @@ mod tests {
         )
     }
 
+    fn all_missing_accent() -> Accent {
+        Accent::from_words([None; 6], None)
+    }
+
     struct Fake {
         actual: Cell<[Value; 3]>,
         saved: Cell<Records>,
         fail_save: Cell<bool>,
+        fail_before_write: Cell<bool>,
+        ignore_write: Cell<bool>,
         interrupt_color: Cell<bool>,
+        mutate_on_save: Cell<Option<(Setting, Value)>>,
     }
 
     impl Fake {
@@ -296,7 +414,10 @@ mod tests {
                 ]),
                 saved: Cell::new([None; 3]),
                 fail_save: Cell::new(false),
+                fail_before_write: Cell::new(false),
+                ignore_write: Cell::new(false),
                 interrupt_color: Cell::new(false),
+                mutate_on_save: Cell::new(None),
             }
         }
 
@@ -315,6 +436,12 @@ mod tests {
         fn write(&self, setting: Setting, current: Value, value: Value) -> io::Result<()> {
             assert!(self.saved.get()[setting as usize].unwrap().pending);
             assert_eq!(self.read(setting)?, current);
+            if self.fail_before_write.get() {
+                return Err(io::Error::other("closed before registry write"));
+            }
+            if self.ignore_write.get() {
+                return Ok(());
+            }
             if let (true, Value::Accent(old), Value::Accent(new)) =
                 (self.interrupt_color.get(), current, value)
             {
@@ -337,6 +464,9 @@ mod tests {
                 return Err(io::Error::other("journal unavailable"));
             }
             self.saved.set(*records);
+            if let Some((setting, value)) = self.mutate_on_save.take() {
+                self.replace(setting, value);
+            }
             Ok(())
         }
     }
@@ -362,7 +492,10 @@ mod tests {
         )
         .unwrap();
         backend.replace(Setting::Apps, Value::Mode(Some(1)));
-        assert!(restore(&backend, &mut records, Setting::Apps).is_err());
+        assert!(matches!(
+            restore(&backend, &mut records, Setting::Apps),
+            Err(Error::Conflict(Value::Mode(Some(1))))
+        ));
         restore(&backend, &mut records, Setting::System).unwrap();
         assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(Some(1)));
         assert_eq!(backend.read(Setting::System).unwrap(), Value::Mode(Some(0)));
@@ -377,16 +510,16 @@ mod tests {
         let backend = Fake::new();
         let mut records = backend.saved.get();
         backend.fail_save.set(true);
-        assert!(
+        assert!(matches!(
             apply(
                 &backend,
                 &mut records,
                 Setting::Apps,
                 Value::Mode(None),
                 Choice::Light(false)
-            )
-            .is_err()
-        );
+            ),
+            Err(Error::Io(_))
+        ));
         assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(None));
         assert_eq!(backend.saved.get(), [None; 3]);
     }
@@ -396,16 +529,16 @@ mod tests {
         let backend = Fake::new();
         let mut records = backend.saved.get();
         backend.interrupt_color.set(true);
-        assert!(
+        assert!(matches!(
             apply(
                 &backend,
                 &mut records,
                 Setting::Accent,
                 Value::Accent(auto()),
                 Choice::Rgb(0x12_32_b9)
-            )
-            .is_err()
-        );
+            ),
+            Err(Error::Io(_))
+        ));
         let mut reopened = backend.saved.get();
         assert!(reopened[Setting::Accent as usize].unwrap().pending);
         backend.interrupt_color.set(false);
@@ -426,5 +559,212 @@ mod tests {
         let palette = manual.palette.unwrap();
         assert_eq!(&palette[12..16], &[0x12, 0x32, 0xb9, 15]);
         assert_eq!(&palette[28..], &[15; 4]);
+    }
+
+    #[test]
+    fn apply_and_restore_missing_mode_and_accent_return_to_missing() {
+        let backend = Fake::new();
+        backend.replace(Setting::Accent, Value::Accent(all_missing_accent()));
+        let mut records = backend.saved.get();
+        apply(
+            &backend,
+            &mut records,
+            Setting::Apps,
+            Value::Mode(None),
+            Choice::Light(true),
+        )
+        .unwrap();
+        apply(
+            &backend,
+            &mut records,
+            Setting::Apps,
+            Value::Mode(Some(1)),
+            Choice::Light(false),
+        )
+        .unwrap();
+        assert_eq!(
+            records[Setting::Apps as usize].unwrap().original,
+            Value::Mode(None)
+        );
+        restore(&backend, &mut records, Setting::Apps).unwrap();
+        assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(None));
+
+        apply(
+            &backend,
+            &mut records,
+            Setting::Accent,
+            Value::Accent(all_missing_accent()),
+            Choice::Rgb(0x33_66_99),
+        )
+        .unwrap();
+        restore(&backend, &mut records, Setting::Accent).unwrap();
+        assert_eq!(
+            backend.read(Setting::Accent).unwrap(),
+            Value::Accent(all_missing_accent())
+        );
+        assert_eq!(records, [None; 3]);
+    }
+
+    #[test]
+    fn external_change_reports_conflict_before_apply_or_restore_overwrite() {
+        let backend = Fake::new();
+        let mut records = backend.saved.get();
+        apply(
+            &backend,
+            &mut records,
+            Setting::Apps,
+            Value::Mode(None),
+            Choice::Light(false),
+        )
+        .unwrap();
+
+        // Windows changes Apps mode externally to Light.
+        backend.replace(Setting::Apps, Value::Mode(Some(1)));
+
+        // Re-applying Dark must report conflict without overwriting.
+        assert!(matches!(
+            apply(
+                &backend,
+                &mut records,
+                Setting::Apps,
+                Value::Mode(Some(1)),
+                Choice::Light(false)
+            ),
+            Err(Error::Conflict(Value::Mode(Some(1))))
+        ));
+        assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(Some(1)));
+
+        // Confirmed apply overwrites while preserving the original missing baseline.
+        apply_confirmed(
+            &backend,
+            &mut records,
+            Setting::Apps,
+            Value::Mode(Some(1)),
+            Choice::Light(false),
+        )
+        .unwrap();
+        assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(Some(0)));
+        assert_eq!(
+            records[Setting::Apps as usize].unwrap().original,
+            Value::Mode(None)
+        );
+
+        // Windows changes Apps mode externally again; restore requires confirmation.
+        backend.replace(Setting::Apps, Value::Mode(Some(1)));
+        assert!(matches!(
+            restore(&backend, &mut records, Setting::Apps),
+            Err(Error::Conflict(Value::Mode(Some(1))))
+        ));
+        // If Windows changed again before confirmation arrived, conflict is raised again.
+        assert!(matches!(
+            restore_confirmed(&backend, &mut records, Setting::Apps, Value::Mode(Some(0))),
+            Err(Error::Conflict(Value::Mode(Some(1))))
+        ));
+        restore_confirmed(&backend, &mut records, Setting::Apps, Value::Mode(Some(1))).unwrap();
+        assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(None));
+        assert_eq!(records[Setting::Apps as usize], None);
+    }
+
+    #[test]
+    fn closed_before_first_write_and_readback_mismatch_remain_recoverable() {
+        let backend = Fake::new();
+        let mut records = backend.saved.get();
+        backend.fail_before_write.set(true);
+        assert!(matches!(
+            apply(
+                &backend,
+                &mut records,
+                Setting::System,
+                Value::Mode(Some(0)),
+                Choice::Light(true)
+            ),
+            Err(Error::Io(_))
+        ));
+        let mut reopened = backend.saved.get();
+        assert!(reopened[Setting::System as usize].unwrap().pending);
+        backend.fail_before_write.set(false);
+        restore(&backend, &mut reopened, Setting::System).unwrap();
+        assert_eq!(backend.read(Setting::System).unwrap(), Value::Mode(Some(0)));
+        assert_eq!(reopened[Setting::System as usize], None);
+
+        backend.ignore_write.set(true);
+        assert!(matches!(
+            apply(
+                &backend,
+                &mut reopened,
+                Setting::System,
+                Value::Mode(Some(0)),
+                Choice::Light(true)
+            ),
+            Err(Error::Verification)
+        ));
+        assert!(reopened[Setting::System as usize].unwrap().pending);
+        backend.ignore_write.set(false);
+        restore(&backend, &mut reopened, Setting::System).unwrap();
+        assert_eq!(backend.read(Setting::System).unwrap(), Value::Mode(Some(0)));
+        assert_eq!(reopened[Setting::System as usize], None);
+    }
+
+    #[test]
+    fn pre_write_race_rolls_back_phantom_pending_record() {
+        let backend = Fake::new();
+        let mut records = backend.saved.get();
+        backend
+            .mutate_on_save
+            .set(Some((Setting::Apps, Value::Mode(Some(1)))));
+        assert!(matches!(
+            apply(
+                &backend,
+                &mut records,
+                Setting::Apps,
+                Value::Mode(None),
+                Choice::Light(false)
+            ),
+            Err(Error::Conflict(Value::Mode(Some(1))))
+        ));
+        assert_eq!(records[Setting::Apps as usize], None);
+        assert_eq!(backend.saved.get()[Setting::Apps as usize], None);
+    }
+
+    #[test]
+    fn policy_and_high_contrast_lock_expected_settings_with_reasons() {
+        assert!(availability(Setting::Apps, PolicyState::default()).is_ok());
+        assert!(availability(Setting::Accent, PolicyState::default()).is_ok());
+
+        let contrast = PolicyState {
+            high_contrast: true,
+            ..PolicyState::default()
+        };
+        for setting in Setting::ALL {
+            assert!(
+                availability(setting, contrast)
+                    .unwrap_err()
+                    .contains("tương phản cao")
+            );
+        }
+
+        let theme_policy = PolicyState {
+            theme_locked: true,
+            ..PolicyState::default()
+        };
+        for setting in Setting::ALL {
+            assert!(
+                availability(setting, theme_policy)
+                    .unwrap_err()
+                    .contains("Chính sách")
+            );
+        }
+
+        let accent_policy = PolicyState {
+            accent_locked: true,
+            ..PolicyState::default()
+        };
+        assert!(availability(Setting::Apps, accent_policy).is_ok());
+        assert!(availability(Setting::System, accent_policy).is_ok());
+        assert!(
+            availability(Setting::Accent, accent_policy)
+                .unwrap_err()
+                .contains("Màu nhấn")
+        );
     }
 }

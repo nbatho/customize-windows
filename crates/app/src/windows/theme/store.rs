@@ -16,7 +16,10 @@ const MAX_BYTES: u64 = 1024;
 
 impl Store {
     pub(super) fn open() -> io::Result<Self> {
-        let dir = directory()?;
+        Self::open_in(directory()?)
+    }
+
+    fn open_in(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         // The exclusive lock covers reading, writing, verifying and saving.
         let lock = OpenOptions::new()
@@ -186,5 +189,36 @@ mod tests {
         );
         bytes.pop();
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn store_locks_exclusively_and_rejects_corrupted_checkpoint() -> io::Result<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "customize-windows-theme-store-{}-{nonce}",
+            std::process::id()
+        ));
+        let store = Store::open_in(dir.clone())?;
+        assert!(Store::open_in(dir.clone()).is_err());
+        let records = [
+            Some(Record {
+                original: Value::Mode(None),
+                previous: Value::Mode(None),
+                intended: Value::Mode(Some(0)),
+                pending: true,
+            }),
+            None,
+            None,
+        ];
+        store.save(&records)?;
+        assert_eq!(store.load()?, records);
+        fs::write(dir.join("theme.bin"), b"BROKEN")?;
+        assert!(store.load().is_err());
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

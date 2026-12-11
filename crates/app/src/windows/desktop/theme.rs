@@ -1,6 +1,5 @@
 use std::io;
 use std::mem::size_of;
-use std::ptr::null;
 use std::thread::{self, JoinHandle};
 
 use customize_windows_core::theme::{Accent, Choice, Setting, Value};
@@ -8,15 +7,15 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MB_ICONINFORMATION, MB_OK, MessageBoxW, PostMessageW, SW_SHOWNORMAL,
+    IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
+    PostMessageW,
 };
 use windows_sys::w;
 
-use crate::windows::theme::{self, Job, Outcome, Row, View};
+use crate::windows::theme::{self, Conflict, Job, Outcome, Row, View};
 
-use super::{THEME_FINISHED, wide};
+use super::{THEME_FINISHED, launch_shell_page, wide};
 
 pub(super) const APPS_LIGHT: usize = 170;
 pub(super) const APPS_DARK: usize = 171;
@@ -38,7 +37,7 @@ pub(super) struct Panel {
     pub draft: Option<u32>,
     pub message: String,
     pub failed: bool,
-    operation: Option<(bool, JoinHandle<Outcome>)>,
+    operation: Option<(bool, bool, JoinHandle<Outcome>)>,
 }
 
 impl Panel {
@@ -87,22 +86,86 @@ impl Panel {
         self.editable(Setting::Accent)
             && self.draft.is_some_and(|rgb| {
                 self.accent().is_some_and(|accent| {
-                    accent.automatic != Some(0) || accent.selected_rgb() != Some(rgb)
+                    accent.automatic != Some(0)
+                        || accent.selected_rgb() != Some(rgb)
+                        || self.row(Setting::Accent).is_some_and(|row| row.pending)
                 })
             })
     }
 
-    pub(super) fn refresh(&mut self, window: HWND) -> bool {
-        self.start(window, Job::Read)
+    pub(super) fn details_text(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.message.is_empty() {
+            lines.push(self.message.clone());
+        }
+        if let Some(view) = &self.view {
+            for setting in Setting::ALL {
+                let row = &view.rows[setting as usize];
+                if let Some(reason) = &row.unavailable {
+                    lines.push(format!("{}: {reason}", setting.label()));
+                } else if row.conflict {
+                    lines.push(format!(
+                        "{}: Đã thay đổi bên ngoài. Mốc vẫn được giữ.",
+                        setting.label()
+                    ));
+                } else if row.pending {
+                    lines.push(format!(
+                        "{}: Lần ghi trước chưa hoàn tất. Có thể thử khôi phục.",
+                        setting.label()
+                    ));
+                }
+            }
+        }
+        lines.join("\n")
     }
 
-    fn start(&mut self, window: HWND, job: Job) -> bool {
+    pub(super) fn has_details(&self) -> bool {
+        !self.details_text().is_empty()
+    }
+
+    pub(super) fn banner_message(&self) -> (String, bool) {
+        if self.busy() {
+            return ("Đang đọc hoặc ghi chủ đề Windows…".into(), false);
+        }
+        if !self.message.is_empty() {
+            return (self.message.clone(), self.failed);
+        }
+        if let Some(view) = &self.view {
+            let locked: Vec<(Setting, &str)> = Setting::ALL
+                .into_iter()
+                .filter_map(|setting| {
+                    view.rows[setting as usize]
+                        .unavailable
+                        .as_deref()
+                        .map(|reason| (setting, reason))
+                })
+                .collect();
+            if let Some(&(setting, reason)) = locked.first() {
+                if locked.len() == Setting::ALL.len()
+                    && locked.iter().all(|(_, item)| *item == reason)
+                {
+                    return (reason.into(), true);
+                }
+                return (format!("{}: {reason}", setting.label()), true);
+            }
+        }
+        (String::new(), false)
+    }
+
+    pub(super) fn refresh(&mut self, window: HWND) -> bool {
+        self.start(window, Job::Read, false)
+    }
+
+    fn start(&mut self, window: HWND, job: Job, clear_message: bool) -> bool {
         if !self.supported || self.busy() {
             return false;
         }
         let reset = matches!(
             &job,
-            Job::Apply(Setting::Accent, ..) | Job::Restore(Setting::Accent)
+            Job::Apply(Setting::Accent, ..)
+                | Job::ApplyConfirmed(Setting::Accent, ..)
+                | Job::Restore(Setting::Accent)
+                | Job::RestoreConfirmed(Setting::Accent, ..)
         );
         let owner = window as usize;
         match thread::Builder::new().spawn(move || {
@@ -111,15 +174,15 @@ impl Panel {
             unsafe { PostMessageW(owner as HWND, THEME_FINISHED, 0, 0) };
             result
         }) {
-            Ok(worker) => self.operation = Some((reset, worker)),
+            Ok(worker) => self.operation = Some((reset, clear_message, worker)),
             Err(error) => self.error(error),
         }
         true
     }
 
-    pub(super) fn finish(&mut self) {
-        let Some((reset, worker)) = self.operation.take() else {
-            return;
+    pub(super) fn finish(&mut self) -> Option<Conflict> {
+        let Some((reset, clear_message, worker)) = self.operation.take() else {
+            return None;
         };
         match worker.join() {
             Ok(result) => {
@@ -127,18 +190,35 @@ impl Panel {
                 if !result.message.is_empty() {
                     self.message = result.message;
                     self.failed = result.failed;
+                } else if clear_message {
+                    self.message.clear();
+                    self.failed = false;
                 }
                 if reset && !result.failed {
                     self.draft = None;
                 }
+                result.conflict
             }
             Err(_) => {
                 self.view = None;
                 self.error(io::Error::other(
                     "Thao tác bị gián đoạn. Làm mới để kiểm tra mốc.",
                 ));
+                None
             }
         }
+    }
+
+    pub(super) fn continue_conflict(&mut self, window: HWND, conflict: Conflict) -> bool {
+        let job = match conflict {
+            Conflict::Apply {
+                setting,
+                observed,
+                choice,
+            } => Job::ApplyConfirmed(setting, observed, choice),
+            Conflict::Restore { setting, observed } => Job::RestoreConfirmed(setting, observed),
+        };
+        self.start(window, job, true)
     }
 
     fn error(&mut self, error: io::Error) {
@@ -148,7 +228,11 @@ impl Panel {
 
     fn set_mode(&mut self, window: HWND, setting: Setting, light: bool) {
         if let Some(current) = self.current(setting) {
-            self.start(window, Job::Apply(setting, current, Choice::Light(light)));
+            self.start(
+                window,
+                Job::Apply(setting, current, Choice::Light(light)),
+                true,
+            );
         }
     }
 
@@ -164,7 +248,7 @@ impl Panel {
                     SYSTEM_RESTORE => Setting::System,
                     _ => Setting::Accent,
                 };
-                self.start(window, Job::Restore(setting));
+                self.start(window, Job::Restore(setting), true);
             }
             COLOR => {
                 let initial = self
@@ -173,7 +257,13 @@ impl Panel {
                     .or_else(|| self.view.as_ref()?.effective_color)
                     .unwrap_or(0x0078d4);
                 match pick(window, initial) {
-                    Ok(Some(color)) => self.draft = Some(color),
+                    Ok(Some(color)) => {
+                        self.draft = Some(color);
+                        if self.failed {
+                            self.message.clear();
+                            self.failed = false;
+                        }
+                    }
                     Ok(None) => {}
                     Err(error) => self.error(error),
                 }
@@ -183,30 +273,22 @@ impl Panel {
                     self.start(
                         window,
                         Job::Apply(Setting::Accent, Value::Accent(accent), Choice::Rgb(rgb)),
+                        true,
                     );
                 }
             }
             REFRESH => {
-                self.refresh(window);
+                self.start(window, Job::Read, true);
             }
             SETTINGS => {
-                // SAFETY: The URI and verb are static strings; the Shell borrows the live HWND.
-                let result = unsafe {
-                    ShellExecuteW(
-                        window,
-                        w!("open"),
-                        w!("ms-settings:colors"),
-                        null(),
-                        null(),
-                        SW_SHOWNORMAL,
-                    )
-                };
-                if result as isize <= 32 {
-                    self.error(io::Error::other("Không mở được cài đặt Màu của Windows."));
+                if launch_shell_page(window, "ms-settings:colors").is_err() {
+                    self.error(io::Error::other(
+                        "Không mở được cài đặt Màu của Windows. Hãy mở Cài đặt > Cá nhân hóa > Màu sắc.",
+                    ));
                 }
             }
             DETAILS => {
-                let text = wide(&self.message);
+                let text = wide(&self.details_text());
                 // SAFETY: The caller owns this window and the strings outlive the modal dialog.
                 unsafe {
                     MessageBoxW(
@@ -219,6 +301,35 @@ impl Panel {
             }
             _ => {}
         }
+    }
+}
+
+pub(super) fn confirm_conflict(window: HWND, conflict: Conflict) -> bool {
+    let (title, body) = match conflict {
+        Conflict::Apply { setting, .. } => (
+            w!("Xác nhận ghi đè chủ đề Windows"),
+            format!(
+                "{} đã thay đổi bên ngoài kể từ lần áp dụng trước. Bạn có muốn ghi đè giá trị hiện tại của Windows không?",
+                setting.label()
+            ),
+        ),
+        Conflict::Restore { setting, .. } => (
+            w!("Xác nhận khôi phục chủ đề Windows"),
+            format!(
+                "{} đã thay đổi bên ngoài kể từ lần áp dụng trước. Bạn có muốn ghi đè giá trị hiện tại của Windows để đưa về mốc gốc không?",
+                setting.label()
+            ),
+        ),
+    };
+    let text = wide(&body);
+    // SAFETY: The UTF-16 message buffer and static title stay live until the modal dialog returns.
+    unsafe {
+        MessageBoxW(
+            window,
+            text.as_ptr(),
+            title,
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+        ) == IDYES
     }
 }
 
@@ -248,5 +359,73 @@ fn pick(window: HWND, initial: u32) -> io::Result<Option<u32>> {
         Err(io::Error::other(format!(
             "Hộp chọn màu gặp lỗi Windows {error:#x}."
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(value: Option<Value>, unavailable: Option<&str>, pending: bool) -> Row {
+        Row {
+            value,
+            unavailable: unavailable.map(str::to_string),
+            restore: pending,
+            pending,
+            conflict: false,
+        }
+    }
+
+    #[test]
+    fn policy_locked_rows_disable_edits_and_surface_reasons() {
+        let mut panel = Panel::new(true);
+        let accent =
+            Accent::from_words([Some(0), Some(0xff_b9_32_12), None, None, None, None], None);
+        panel.view = Some(View {
+            effective_color: Some(0x12_32_b9),
+            rows: [
+                row(Some(Value::Mode(Some(1))), None, false),
+                row(Some(Value::Mode(Some(0))), None, false),
+                row(
+                    Some(Value::Accent(accent)),
+                    Some("Màu nhấn do chính sách Windows kiểm soát."),
+                    false,
+                ),
+            ],
+        });
+        assert!(panel.editable(Setting::Apps));
+        assert!(panel.editable(Setting::System));
+        assert!(!panel.editable(Setting::Accent));
+        assert!(panel.has_details());
+        let (banner, warning) = panel.banner_message();
+        assert!(warning);
+        assert!(banner.contains("Màu nhấn Windows"));
+        assert!(banner.contains("chính sách Windows"));
+    }
+
+    #[test]
+    fn pending_accent_allows_retrying_same_color() {
+        let mut panel = Panel::new(true);
+        let accent = Accent::from_words(
+            [
+                Some(0),
+                Some(0xff_b9_32_12),
+                None,
+                None,
+                Some(0xff_b9_32_12),
+                None,
+            ],
+            None,
+        );
+        panel.draft = Some(0x12_32_b9);
+        panel.view = Some(View {
+            effective_color: Some(0x12_32_b9),
+            rows: [
+                row(Some(Value::Mode(Some(1))), None, false),
+                row(Some(Value::Mode(Some(0))), None, false),
+                row(Some(Value::Accent(accent)), None, true),
+            ],
+        });
+        assert!(panel.applies_color());
     }
 }

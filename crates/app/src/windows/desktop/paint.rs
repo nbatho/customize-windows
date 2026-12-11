@@ -1213,7 +1213,7 @@ impl Canvas {
             };
             let shown = panel.draft.or(current);
             if let Some(rgb) = shown {
-                self.card(Rect(x + 14, 398, 22, 22), rgb, LINE, 4);
+                self.card_color(Rect(x + 14, 398, 22, 22), color(rgb), self.surface(LINE), 4);
             }
             let code =
                 |color: Option<u32>| color.map(|rgb| format!(" #{rgb:06X}")).unwrap_or_default();
@@ -1240,17 +1240,13 @@ impl Canvas {
             ThemeSetting::Accent,
             Rect(x + 378, 432, width - 392, 34),
         );
-        let message = if panel.busy() {
-            "Đang đọc hoặc ghi chủ đề Windows…"
-        } else {
-            &panel.message
-        };
+        let (message, warning) = panel.banner_message();
         self.label(
             Rect(x, footer - 53, width, 30),
-            message,
+            &message,
             14,
             400,
-            if panel.failed { AMBER } else { MUTED },
+            if warning { AMBER } else { MUTED },
         );
     }
 

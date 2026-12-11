@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::io;
 
 use customize_windows_core::taskbar::WindowsBuild;
-use customize_windows_core::theme::{self, Choice, Records, Setting, Transaction, Value};
+use customize_windows_core::theme::{self, Choice, Error, Records, Setting, Transaction, Value};
 use windows_sys::w;
 
 use crate::windows::taskbar_settings::notify_shell;
@@ -28,13 +28,29 @@ pub(super) struct View {
 pub(super) enum Job {
     Read,
     Apply(Setting, Value, Choice),
+    ApplyConfirmed(Setting, Value, Choice),
     Restore(Setting),
+    RestoreConfirmed(Setting, Value),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Conflict {
+    Apply {
+        setting: Setting,
+        observed: Value,
+        choice: Choice,
+    },
+    Restore {
+        setting: Setting,
+        observed: Value,
+    },
 }
 
 pub(super) struct Outcome {
     pub view: Option<View>,
     pub message: String,
     pub failed: bool,
+    pub conflict: Option<Conflict>,
 }
 
 pub(super) fn supported(build: Option<WindowsBuild>) -> bool {
@@ -53,9 +69,7 @@ impl Transaction for Locked {
     }
 
     fn write(&self, setting: Setting, current: Value, value: Value) -> io::Result<()> {
-        registry::write(setting, current, value)?;
-        self.wrote.set(current != value);
-        Ok(())
+        registry::write(setting, current, value, &self.wrote)
     }
 
     fn save(&self, records: &Records) -> io::Result<()> {
@@ -72,14 +86,59 @@ pub(super) fn execute(job: Job) -> Outcome {
             wrote: Cell::new(false),
         };
         let mut records = locked.store.load()?;
-        let result = match job {
+        let mut conflict = None;
+        let result: Result<&'static str, Error> = match job {
             Job::Read => Ok(""),
             Job::Apply(setting, shown, choice) => registry::available(setting)
+                .map_err(Error::from)
                 .and_then(|()| theme::apply(&locked, &mut records, setting, shown, choice))
-                .map(|()| "Đã lưu và đọc lại cài đặt."),
+                .map(|()| "Đã lưu và đọc lại cài đặt.")
+                .map_err(|error| {
+                    if let Error::Conflict(observed) = error {
+                        conflict = Some(Conflict::Apply {
+                            setting,
+                            observed,
+                            choice,
+                        });
+                    }
+                    error
+                }),
+            Job::ApplyConfirmed(setting, expected, choice) => registry::available(setting)
+                .map_err(Error::from)
+                .and_then(|()| {
+                    theme::apply_confirmed(&locked, &mut records, setting, expected, choice)
+                })
+                .map(|()| "Đã lưu và đọc lại cài đặt.")
+                .map_err(|error| {
+                    if let Error::Conflict(observed) = error {
+                        conflict = Some(Conflict::Apply {
+                            setting,
+                            observed,
+                            choice,
+                        });
+                    }
+                    error
+                }),
             Job::Restore(setting) => registry::available(setting)
+                .map_err(Error::from)
                 .and_then(|()| theme::restore(&locked, &mut records, setting))
-                .map(|()| "Đã khôi phục và đọc lại cài đặt."),
+                .map(|()| "Đã khôi phục và đọc lại cài đặt.")
+                .map_err(|error| {
+                    if let Error::Conflict(observed) = error {
+                        conflict = Some(Conflict::Restore { setting, observed });
+                    }
+                    error
+                }),
+            Job::RestoreConfirmed(setting, expected) => registry::available(setting)
+                .map_err(Error::from)
+                .and_then(|()| theme::restore_confirmed(&locked, &mut records, setting, expected))
+                .map(|()| "Đã khôi phục và đọc lại cài đặt.")
+                .map_err(|error| {
+                    if let Error::Conflict(observed) = error {
+                        conflict = Some(Conflict::Restore { setting, observed });
+                    }
+                    error
+                }),
         };
         if locked.wrote.get() {
             notify_shell(w!("ImmersiveColorSet"));
@@ -100,9 +159,9 @@ pub(super) fn execute(job: Job) -> Outcome {
                         .map(|error| error.to_string()),
                     restore: record.is_some(),
                     pending: record.is_some_and(|record| record.pending),
-                    conflict: record.zip(value).is_some_and(|(record, value)| {
-                        !record.original.matches(value) && record.conflicts(value)
-                    }),
+                    conflict: record
+                        .zip(value)
+                        .is_some_and(|(record, value)| record.conflicts(value)),
                 }
             }),
         };
@@ -114,11 +173,13 @@ pub(super) fn execute(job: Job) -> Outcome {
             view: Some(view),
             message,
             failed,
+            conflict,
         })
     };
     run().unwrap_or_else(|error| Outcome {
         view: None,
         message: format!("Không đọc được trạng thái chủ đề. {error}"),
         failed: true,
+        conflict: None,
     })
 }
