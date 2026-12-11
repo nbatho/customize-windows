@@ -534,6 +534,34 @@ Chạy WD-01 đến WD-06 trên Windows 11 25H2 và 26H2 x64. Ghi phiên bản, 
 | WD-05 | Đo RAM và CPU trong 10 phút khi tắt rồi bật widget với ứng dụng ở khay. Sau đó tắt lại, đối chiếu chu kỳ thức dậy và kích thước bản release với bản nền. | Khi bật, chỉ làm mới theo phút và sự kiện. Khi tắt lại, không còn lượt thức dậy do widget. Ghi chênh lệch RAM, CPU và dung lượng theo PF-01, PF-02 và PF-06. |
 | WD-06 | Mở trên bản dựng ngoài phạm vi. Trên bản dựng mục tiêu, giả lập lỗi tạo cửa sổ hoặc bộ hẹn giờ rồi thử bật lại. | Bản ngoài phạm vi khóa nút và nêu điều kiện. Khi khởi tạo lỗi, không để lại cửa sổ hay trạng thái bật và lần thử lại vẫn khả dụng. |
 
+### Widget desktop và đồng hồ ngày 11/12/2026
+
+Bản dựng: Windows 11 26H2 x64 **26300.9974**.
+
+Commit: trước sửa `0b3666e0d40cdac0eb79778e3880f6427e2cfe51`. Bản sửa định dạng và vòng đời `4acbe7763bb953c472e18e5f9f02c8cb7ed82526`. Bản sửa nhịp hẹn giờ `6b487c444ed7c98461c618117944a0bc76e163f1` trên `feat/system-tray`.
+
+Cấu hình: Release x64 MSVC, SDK 10.0.26100.0. Một màn hình, 144 DPI (150%), vùng làm việc đo từ widget 2558 × 1383 px. Vùng `en-US`, Giờ ngắn `h:mm tt`, Ngày ngắn `M/d/yyyy`, múi giờ `SE Asia Standard Time`. Test Win32 chạy trên các desktop cô lập trong cùng phiên Windows, máy người dùng không chuyển desktop. Chưa chạy trên Windows 11 25H2.
+
+| Ca | Kết quả | Ghi chú |
+|---|---|---|
+| WD-01 | Một phần | Test Win32 bật/tắt widget thật hai lần, kiểm tra cửa sổ hiển thị và HWND bị hủy khi tắt. Kiểm tra widget không có cửa sổ sở hữu Win32, nên việc ẩn cửa sổ Cài đặt không áp dụng quy tắc ẩn cửa sổ sở hữu cho widget. Chưa thử bật qua menu khay thật hoặc thoát rồi mở lại ứng dụng qua giao diện. |
+| WD-02 | Một phần | Sau sửa, test định dạng Giờ ngắn 12/24 giờ và đổi ngày tại nửa đêm bằng đầu vào giả lập. Test cửa sổ gửi thông báo đổi giờ và thức dậy trong desktop cô lập. Kiểm tra quy tắc lập lịch với độ trễ tối thiểu 1 giây. Chưa đổi vùng, múi giờ hoặc cho máy ngủ thật. |
+| WD-03 | Một phần | Đọc style của HWND thật và thấy đủ `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, `WS_EX_LAYERED`, `WS_EX_TRANSPARENT`. `WindowFromPoint` tại tâm widget trả về đúng cửa sổ thử xếp bên dưới trong desktop cô lập. Chưa thử bấm, kéo, menu ngữ cảnh, Alt+Tab hoặc Windows+D trên desktop người dùng. |
+| WD-04 | Một phần | Ở 144 DPI, cửa sổ đo được 402 × 167 px, cách cạnh phải và cạnh trên của vùng làm việc 36 px, nằm hoàn toàn trong vùng làm việc. Chưa thử 100%, 200%, đổi màn hình chính hoặc tương phản cao. |
+| WD-05 | Đạt phần đo widget cô lập | Lượt đầu trên `4acbe77` có 12 thông điệp hẹn giờ tới HWND widget khi bật (15,625 ms CPU), vượt ngưỡng test 9–11 lượt. Sau sửa, phép đo 10 phút ghi đúng 10 lượt timer khi bật, cách nhau 59,976–60,029 giây, và 0 lượt khi tắt. Còn đo tiến trình ứng dụng đầy đủ khi ở khay thật. |
+| WD-06 | Đạt phần giả lập lỗi hẹn giờ | Tiêm lỗi khi lập bộ hẹn giờ sau khi đã có HWND. Kiểm tra cửa sổ đã bị hủy và lần bật lại thành công. Chưa chạy trên bản dựng ngoài phạm vi hoặc tiêm lỗi CreateWindowEx. |
+
+WD-05 chạy song song hai mẫu `isolated_clock_cpu_off` và `isolated_clock_cpu_on` trong hai tiến trình kiểm thử Release và hai desktop riêng. Mẫu tắt bắt đầu sau khi tạo rồi hủy widget. CPU là chênh lệch `GetProcessTimes` trong 10 phút. RAM là trung bình 30 lần lấy mẫu mỗi 20 giây. Working set trong bảng gồm cả trang bộ nhớ chia sẻ.
+
+| Trạng thái | Lượt timer | CPU ghi nhận | Bộ nhớ riêng đã cam kết | Working set |
+|---|---:|---:|---:|---:|
+| Tắt | 0 | 0,000 ms | 1.509 KiB | 8.713 KiB |
+| Bật | 10 | 0,000 ms | 1.813 KiB | 9.624 KiB |
+
+Đã chạy `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`, `cargo test --workspace --locked --target x86_64-pc-windows-msvc` và build Release x64 MSVC. Có 52 test đạt trong bộ mặc định, 6 test bỏ qua theo đánh dấu, trong đó bốn test đồng hồ trên desktop cô lập chạy riêng. EXE sau sửa có 1.693.184 byte, giảm 2.048 byte so với bản nền 1.695.232 byte. SHA-256 EXE sau sửa là `FA0C89A34C5C87389E11AB11D4C06CDF9863148744441C7801106F25D77E309D`.
+
+Trạng thái sau khi khôi phục: lượt này dùng cửa sổ thử cô lập và không thay đổi cài đặt Windows.
+
 ## Chế độ Desktop
 
 | Ca | Thao tác | Kết quả mong đợi |

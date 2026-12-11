@@ -447,6 +447,64 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "requires permission to create an isolated Win32 desktop"]
+    fn isolated_clock_hit_test_reaches_window_beneath() -> io::Result<()> {
+        use windows_sys::Win32::Foundation::POINT;
+
+        let _desktop = TestDesktop::attach("hit-test")?;
+        let clock = Clock::show(null_mut())?;
+        // SAFETY: All HWNDs are local to the test thread and its isolated
+        // desktop. The sentinel is destroyed before leaving the test.
+        let (beneath, hit) = unsafe {
+            let mut bounds = RECT::default();
+            if GetWindowRect(clock.handle(), &mut bounds) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let beneath = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("BUTTON"),
+                null(),
+                WS_POPUP,
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if beneath.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let positioned = SetWindowPos(
+                beneath,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
+            let point = POINT {
+                x: (bounds.left + bounds.right) / 2,
+                y: (bounds.top + bounds.bottom) / 2,
+            };
+            let hit = WindowFromPoint(point);
+            let mut next = GetWindow(clock.handle(), GW_HWNDNEXT);
+            while !next.is_null() && next != beneath {
+                next = GetWindow(next, GW_HWNDNEXT);
+            }
+            DestroyWindow(beneath);
+            assert_ne!(positioned, 0);
+            assert_eq!(next, beneath);
+            (beneath, hit)
+        };
+        assert_eq!(beneath, hit);
+        Ok(())
+    }
+
     fn process_cpu_ticks() -> io::Result<u64> {
         let [mut creation, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
         // SAFETY: This queries the current process and writes four FILETIMEs.
