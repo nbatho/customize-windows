@@ -28,6 +28,9 @@ use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows_sys::Win32::UI::HiDpi::*;
@@ -234,38 +237,155 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 
-fn open_shell_page(window: HWND, target: &str, error: &str) {
+enum ShellLaunchError {
+    Com(i32),
+    Shell(u32),
+}
+
+fn launch_shell_page(window: HWND, target: &str) -> Result<(), ShellLaunchError> {
     let target = wide(target);
     // SAFETY: COM is opened and balanced on this GUI thread. The target is
     // NUL terminated and ShellExecuteW borrows it and the parent HWND.
-    let opened = unsafe {
+    unsafe {
         let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-        if CoInitializeEx(null(), flags) < 0 {
-            false
+        let status = CoInitializeEx(null(), flags);
+        if status < 0 {
+            return Err(ShellLaunchError::Com(status));
+        }
+        let result = ShellExecuteW(
+            window,
+            w!("open"),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as isize;
+        CoUninitialize();
+        if result > 32 {
+            Ok(())
         } else {
-            let result = ShellExecuteW(
-                window,
-                w!("open"),
-                target.as_ptr(),
-                null(),
-                null(),
-                SW_SHOWNORMAL,
-            );
-            CoUninitialize();
-            result as isize > 32
+            Err(ShellLaunchError::Shell(result as u32))
+        }
+    }
+}
+
+fn show_shell_error(window: HWND, error: &str) {
+    let message = wide(error);
+    // SAFETY: Both UTF-16 strings are NUL terminated and live until the dialog closes.
+    unsafe {
+        MessageBoxW(
+            window,
+            message.as_ptr(),
+            w!("CustomizeWindows"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
+fn open_shell_page(window: HWND, target: &str, error: &str) {
+    if launch_shell_page(window, target).is_err() {
+        show_shell_error(window, error);
+    }
+}
+
+enum SettingsLink {
+    Start,
+    Notifications,
+}
+
+impl SettingsLink {
+    fn open(self, window: HWND) {
+        let policy = read_settings_visibility(HKEY_LOCAL_MACHINE)
+            .or_else(|| read_settings_visibility(HKEY_CURRENT_USER));
+        if let Err(error) = self.request(policy.as_deref(), |target| {
+            launch_shell_page(window, target)
+        }) {
+            show_shell_error(window, &error);
+        }
+    }
+
+    fn request(
+        self,
+        policy: Option<&str>,
+        launch: impl FnOnce(&str) -> Result<(), ShellLaunchError>,
+    ) -> Result<(), String> {
+        let (page, path, target) = match self {
+            Self::Start => (
+                "Start",
+                "Cá nhân hóa > Start",
+                "ms-settings:personalization-start",
+            ),
+            Self::Notifications => (
+                "Thông báo",
+                "Hệ thống > Thông báo",
+                "ms-settings:notifications",
+            ),
+        };
+        if policy.is_some_and(|value| settings_page_hidden(value, target)) {
+            return Err(format!(
+                "Không thể mở trang {page}. Chính sách Windows đang ẩn mục Cài đặt > {path}."
+            ));
+        }
+        launch(target).map_err(|error| {
+            let reason = match error {
+                ShellLaunchError::Com(code) => {
+                    format!("Không khởi tạo được COM (0x{:08X}).", code as u32)
+                }
+                ShellLaunchError::Shell(SE_ERR_ACCESSDENIED) => "Windows từ chối truy cập.".into(),
+                ShellLaunchError::Shell(
+                    SE_ERR_NOASSOC | SE_ERR_ASSOCINCOMPLETE | SE_ERR_FNF | SE_ERR_PNF,
+                ) => "Windows không tìm thấy trang hoặc trình mở liên kết Cài đặt.".into(),
+                ShellLaunchError::Shell(code) => format!("Windows Shell trả về mã lỗi {code}."),
+            };
+            format!("Không thể mở trang {page}. {reason}\n\nHãy mở Cài đặt > {path}.")
+        })
+    }
+}
+
+fn read_settings_visibility(root: HKEY) -> Option<String> {
+    let read = |data, bytes: &mut u32| {
+        // SAFETY: Names are static and NUL terminated. data is null for the
+        // size query, or points to a writable buffer with the advertised size.
+        unsafe {
+            RegGetValueW(
+                root,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"),
+                w!("SettingsPageVisibility"),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                data,
+                bytes,
+            )
         }
     };
-    if !opened {
-        let message = wide(error);
-        // SAFETY: Both UTF-16 strings are NUL terminated and live until the dialog closes.
-        unsafe {
-            MessageBoxW(
-                window,
-                message.as_ptr(),
-                w!("CustomizeWindows"),
-                MB_OK | MB_ICONWARNING,
-            );
-        }
+    let mut bytes = 0;
+    if read(null_mut(), &mut bytes) != ERROR_SUCCESS {
+        return None;
+    }
+    let mut data = vec![0u16; (bytes as usize).div_ceil(size_of::<u16>())];
+    if read(data.as_mut_ptr().cast(), &mut bytes) != ERROR_SUCCESS {
+        return None;
+    }
+    String::from_utf16(data.split(|unit| *unit == 0).next()?).ok()
+}
+
+fn settings_page_hidden(policy: &str, target: &str) -> bool {
+    let (Some((mode, pages)), Some(identifier)) =
+        (policy.split_once(':'), target.strip_prefix("ms-settings:"))
+    else {
+        return false;
+    };
+    let listed = pages
+        .split(';')
+        .any(|page| page.trim().eq_ignore_ascii_case(identifier));
+    if mode.trim().eq_ignore_ascii_case("showonly") {
+        !listed
+    } else if mode.trim().eq_ignore_ascii_case("hide") {
+        listed
+            || (identifier == "notifications"
+                && pages.to_ascii_lowercase().contains("quietmoments"))
+    } else {
+        false
     }
 }
 
@@ -1546,17 +1666,15 @@ impl Desktop {
                 "ms-settings:taskbar",
                 "Không thể mở trang Taskbar trong Windows Settings.",
             ),
-            OPEN_START_SETTINGS if self.page == Page::StartNotifications => open_shell_page(
-                window,
-                "ms-settings:personalization-start",
-                "Không thể mở trang Start. Hãy mở Cài đặt > Cá nhân hóa > Start.",
-            ),
-            OPEN_NOTIFICATION_SETTINGS if self.page == Page::StartNotifications => {
-                open_shell_page(
-                    window,
-                    "ms-settings:notifications",
-                    "Không thể mở trang Thông báo. Hãy mở Cài đặt > Hệ thống > Thông báo.",
-                );
+            OPEN_START_SETTINGS | OPEN_NOTIFICATION_SETTINGS
+                if self.page == Page::StartNotifications =>
+            {
+                let link = if id == OPEN_START_SETTINGS {
+                    SettingsLink::Start
+                } else {
+                    SettingsLink::Notifications
+                };
+                link.open(window);
             }
             OPEN_EXPLORER if self.page == Page::Explorer => open_shell_page(
                 window,
@@ -2447,7 +2565,83 @@ fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Instance, io};
+    use super::{
+        Instance, SE_ERR_ACCESSDENIED, SE_ERR_NOASSOC, SettingsLink, ShellLaunchError, io,
+    };
+
+    #[test]
+    fn start_link_reports_denial_and_notifications_can_still_open() {
+        let error = SettingsLink::Start
+            .request(None, |target| {
+                assert_eq!(target, "ms-settings:personalization-start");
+                Err(ShellLaunchError::Shell(SE_ERR_ACCESSDENIED))
+            })
+            .unwrap_err();
+        assert!(error.contains("Windows từ chối truy cập."));
+        assert!(error.contains("Cài đặt > Cá nhân hóa > Start"));
+        assert!(
+            SettingsLink::Notifications
+                .request(None, |target| {
+                    assert_eq!(target, "ms-settings:notifications");
+                    Ok(())
+                })
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn notifications_link_reports_missing_handler_and_start_can_still_open() {
+        let error = SettingsLink::Notifications
+            .request(None, |target| {
+                assert_eq!(target, "ms-settings:notifications");
+                Err(ShellLaunchError::Shell(SE_ERR_NOASSOC))
+            })
+            .unwrap_err();
+        assert!(error.contains("Windows không tìm thấy trang hoặc trình mở liên kết Cài đặt."));
+        assert!(error.contains("Cài đặt > Hệ thống > Thông báo"));
+        assert!(
+            SettingsLink::Start
+                .request(None, |target| {
+                    assert_eq!(target, "ms-settings:personalization-start");
+                    Ok(())
+                })
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn settings_visibility_blocks_only_the_hidden_link_before_shell_launch() {
+        for policy in ["Hide:Personalization-Start", "showonly:notifications"] {
+            let message = SettingsLink::Start
+                .request(Some(policy), |_| {
+                    panic!("Windows would redirect to Settings Home")
+                })
+                .unwrap_err();
+            assert!(
+                message.contains("Chính sách Windows đang ẩn mục Cài đặt > Cá nhân hóa > Start")
+            );
+            assert!(
+                SettingsLink::Notifications
+                    .request(Some(policy), |_| Ok(()))
+                    .is_ok()
+            );
+        }
+        for policy in ["hide:notifications", "hide:quietmomentsgame"] {
+            let message = SettingsLink::Notifications
+                .request(Some(policy), |_| {
+                    panic!("Windows would redirect to Settings Home")
+                })
+                .unwrap_err();
+            assert!(
+                message.contains("Chính sách Windows đang ẩn mục Cài đặt > Hệ thống > Thông báo")
+            );
+            assert!(
+                SettingsLink::Start
+                    .request(Some(policy), |_| Ok(()))
+                    .is_ok()
+            );
+        }
+    }
 
     #[test]
     fn session_mutex_detects_second_open_and_is_released_on_exit() -> io::Result<()> {
