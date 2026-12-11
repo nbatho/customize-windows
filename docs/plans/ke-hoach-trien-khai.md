@@ -137,7 +137,7 @@ Sau khi thêm năm mục Taskbar, EXE release chuẩn là 712.704 byte. Bản th
 
 ## Các bước triển khai và nghiệm thu
 
-Phần taskbar của bản đầu được chia thành các giai đoạn nhỏ kèm prompt dùng được ngay ở [kế hoạch prompt theo từng giai đoạn](./prompt-theo-giai-doan.md). Các ca cần máy ảo có snapshot và phần phủ bản 25H2 dùng [prompt kiểm thử trên máy ảo](./prompt-kiem-thu-may-ao.md).
+Phần taskbar của bản đầu được chia thành các giai đoạn nhỏ kèm prompt dùng được ngay ở [kế hoạch prompt theo từng giai đoạn](./prompt-theo-giai-doan.md). Các ca cần máy ảo có snapshot và phần phủ bản 25H2 dùng [prompt kiểm thử trên máy ảo](./prompt-kiem-thu-may-ao.md). Phần phản hồi khi rê chuột và tooltip dùng [kế hoạch prompt cho hover và tooltip](./prompt-hover-giao-dien.md). Thứ tự chạy và nghiệm thu từng chức năng đang có ở [kế hoạch chạy tuần tự](./ke-hoach-chay-tung-chuc-nang.md).
 
 ### 1. Kiểm chứng chế độ Hiện nhanh và preset File Explorer
 
