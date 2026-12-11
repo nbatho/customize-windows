@@ -233,16 +233,27 @@ fn apply(
             &before.state.source,
             before.fallback,
             targets.as_ref(),
+            false,
         )
         .map_err(|error| context("Không thể lưu trạng thái hiện tại để khôi phục", error))?;
     }
-    validate_target(before, &target, scope)?;
+    validate_target(before, &target, scope, true)?;
+    let prior_record = previous.clone().map(|checkpoint| Record {
+        fallback: before.fallback,
+        checkpoint,
+    });
     let mut record = Record {
         fallback: before.fallback,
         checkpoint: Checkpoint::before_write(previous, &before.state, pending_scope, targets),
     };
     save(journal, &record)?;
-    ensure_unchanged(backend, before)?;
+    if let Err(error) = ensure_unchanged(backend, before) {
+        let _ = match &prior_record {
+            Some(prior) => journal.save(prior),
+            None => journal.clear(),
+        };
+        return Err(error);
+    }
     backend.write(&before.monitors, &before.state, &target, scope, false)?;
     let actual = verify(backend, &before.monitors, &target, false)?;
     record.checkpoint.scope = prior_scope.includes(Scope {
@@ -266,7 +277,7 @@ fn restore(
     target: &State,
 ) -> io::Result<&'static str> {
     let scope = record.checkpoint.scope;
-    validate_target(before, target, scope)?;
+    validate_target(before, target, scope, false)?;
     if !matches!(&before.state.source, Source::Pictures(_)) {
         record.checkpoint.picture_targets = None;
     }
@@ -341,7 +352,12 @@ fn matches_target(actual: &State, target: &State, raw_layout: bool) -> bool {
         && (!raw_layout || actual.layout == target.layout)
 }
 
-fn validate_target(before: &View, target: &State, scope: Scope) -> io::Result<()> {
+fn validate_target(
+    before: &View,
+    target: &State,
+    scope: Scope,
+    strict_target: bool,
+) -> io::Result<()> {
     if before.fallback
         && (target.layout != before.state.layout || target.color != before.state.color)
     {
@@ -354,6 +370,7 @@ fn validate_target(before: &View, target: &State, scope: Scope) -> io::Result<()
             &target.source,
             before.fallback,
             changed.as_ref(),
+            strict_target,
         )?;
     }
     if target.layout.position == Position::Span && (scope.source || scope.layout) {
@@ -390,6 +407,7 @@ fn validate_source(
     source: &Source,
     fallback: bool,
     pictures_to_write: Option<&BTreeSet<OsString>>,
+    strict_target: bool,
 ) -> io::Result<()> {
     let missing = |path: &Path| {
         io::Error::new(
@@ -412,12 +430,7 @@ fn validate_source(
                 if pictures_to_write.is_some_and(|ids| !ids.contains(id)) {
                     continue;
                 }
-                if !path.is_absolute() || !path.is_file() {
-                    return Err(missing(path));
-                }
-                if fallback {
-                    backend::validate_bmp(path)?;
-                }
+                backend::validate_picture_file(path, fallback, strict_target)?;
             }
         }
         Source::Slideshow(slide) if !fallback => {

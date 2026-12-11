@@ -3,6 +3,132 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub const MAX_WALLPAPER_PATH_UNITS: usize = 259;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Com,
+    SpiFallback,
+}
+
+pub fn select_backend(
+    saved_fallback: Option<bool>,
+    com_available: bool,
+    monitor_count: usize,
+) -> io::Result<Mode> {
+    if saved_fallback == Some(true) {
+        return if monitor_count == 1 {
+            Ok(Mode::SpiFallback)
+        } else {
+            Err(io::Error::other(
+                "COM không khả dụng. SPI yêu cầu đúng một màn hình.",
+            ))
+        };
+    }
+    if com_available {
+        return if monitor_count > 0 {
+            Ok(Mode::Com)
+        } else {
+            Err(io::Error::other("Windows chưa báo màn hình đang kết nối."))
+        };
+    }
+    if saved_fallback == Some(false) {
+        return Err(io::Error::other("Không mở được COM để dùng mốc khôi phục."));
+    }
+    if monitor_count == 1 {
+        Ok(Mode::SpiFallback)
+    } else {
+        Err(io::Error::other(
+            "COM không khả dụng. SPI yêu cầu đúng một màn hình.",
+        ))
+    }
+}
+
+pub fn is_unc_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw
+        .strip_prefix("\\\\?\\")
+        .or_else(|| raw.strip_prefix("\\\\.\\"))
+    {
+        return rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("UNC\\");
+    }
+    raw.starts_with("\\\\") || raw.starts_with("//")
+}
+
+pub fn path_utf16_len(path: &Path) -> usize {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().count()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().encode_utf16().count()
+    }
+}
+
+pub fn validate_picture_path(path: &Path, fallback: bool, remote_drive: bool) -> io::Result<()> {
+    if is_unc_path(path) || remote_drive {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Ảnh trên ổ mạng hoặc đường dẫn UNC không được hỗ trợ cho hình nền tĩnh. Hãy chép ảnh về ổ cục bộ.",
+        ));
+    }
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Không tìm thấy ảnh hoặc thư mục: {}", path.display()),
+        ));
+    }
+    if path_utf16_len(path) > MAX_WALLPAPER_PATH_UNITS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            if fallback {
+                "Đường dẫn ảnh BMP vượt quá giới hạn 259 ký tự của SPI."
+            } else {
+                "Đường dẫn ảnh vượt quá giới hạn 259 ký tự của Windows cho hình nền."
+            },
+        ));
+    }
+    if fallback && !bmp(path) {
+        return Err(io::Error::other(
+            "SPI yêu cầu ảnh gốc và ảnh mới là tệp BMP còn tồn tại.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_image_header(path: &Path, header: &[u8]) -> io::Result<()> {
+    if header.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Tệp ảnh trống hoặc không đọc được: {}", path.display()),
+        ));
+    }
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    let valid = match ext.as_deref() {
+        Some("bmp") => header.len() >= 18 && header.starts_with(b"BM"),
+        Some("png") => header.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        Some("jpg" | "jpeg") => header.starts_with(&[0xff, 0xd8, 0xff]),
+        Some("gif") => header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a"),
+        Some("tif" | "tiff") => header.starts_with(b"II*\0") || header.starts_with(b"MM\0*"),
+        _ => false,
+    };
+    if !valid {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Tệp ảnh không đúng định dạng hoặc bị hỏng: {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Position {
@@ -331,6 +457,143 @@ mod tests {
         assert_eq!(
             checkpoint.restore_target(&current),
             with_pictures("original", "external")
+        );
+    }
+
+    #[test]
+    fn backend_selection_covers_com_single_spi_and_multi_monitor_spi_rejection() {
+        // Path 1: COM available for single and multiple monitors.
+        assert_eq!(select_backend(None, true, 1).unwrap(), Mode::Com);
+        assert_eq!(select_backend(None, true, 2).unwrap(), Mode::Com);
+        assert_eq!(select_backend(Some(false), true, 2).unwrap(), Mode::Com);
+        assert!(select_backend(None, true, 0).is_err());
+
+        // Path 2: COM unavailable -> SPI fallback permitted only with exactly 1 monitor.
+        assert_eq!(select_backend(None, false, 1).unwrap(), Mode::SpiFallback);
+        assert_eq!(
+            select_backend(Some(true), false, 1).unwrap(),
+            Mode::SpiFallback
+        );
+
+        // Path 3: COM unavailable with 2+ monitors -> SPI rejected with explicit reason.
+        let err = select_backend(None, false, 2).unwrap_err();
+        assert!(err.to_string().contains("đúng một màn hình"));
+        let err_saved = select_backend(Some(true), true, 2).unwrap_err();
+        assert!(err_saved.to_string().contains("đúng một màn hình"));
+
+        // COM checkpoint cannot downgrade to SPI when COM is unavailable.
+        let err_com_checkpoint = select_backend(Some(false), false, 1).unwrap_err();
+        assert!(err_com_checkpoint.to_string().contains("COM"));
+    }
+
+    #[test]
+    fn rejects_network_paths_long_paths_and_corrupt_or_empty_images() {
+        // UNC and mapped network drives.
+        let unc = Path::new(r"\\fileserver\share\wall.jpg");
+        assert!(is_unc_path(unc));
+        assert!(
+            validate_picture_path(unc, false, false)
+                .unwrap_err()
+                .to_string()
+                .contains("ổ mạng")
+        );
+        assert!(is_unc_path(Path::new(r"\\?\UNC\fileserver\share\wall.bmp")));
+        assert!(
+            validate_picture_path(Path::new(r"Z:\wall.jpg"), false, true)
+                .unwrap_err()
+                .to_string()
+                .contains("ổ mạng")
+        );
+
+        // Long paths exceeding MAX_WALLPAPER_PATH_UNITS (259).
+        let long = PathBuf::from(format!(r"C:\{}\wall.bmp", "a".repeat(260)));
+        assert!(path_utf16_len(&long) > MAX_WALLPAPER_PATH_UNITS);
+        assert!(
+            validate_picture_path(&long, false, false)
+                .unwrap_err()
+                .to_string()
+                .contains("259")
+        );
+        assert!(
+            validate_picture_path(&long, true, false)
+                .unwrap_err()
+                .to_string()
+                .contains("SPI")
+        );
+
+        // SPI requires BMP extension.
+        assert!(validate_picture_path(Path::new(r"C:\wall.png"), true, false).is_err());
+        assert!(validate_picture_path(Path::new(r"C:\wall.bmp"), true, false).is_ok());
+        assert!(validate_picture_path(Path::new(r"C:\wall.png"), false, false).is_ok());
+
+        // Header checks for empty, corrupt, and valid images.
+        assert!(validate_image_header(Path::new("a.jpg"), &[]).is_err());
+        assert!(validate_image_header(Path::new("a.jpg"), b"NOT_A_JPEG").is_err());
+        assert!(validate_image_header(Path::new("a.bmp"), b"BMshort").is_err());
+        assert!(
+            validate_image_header(
+                Path::new("a.bmp"),
+                &[b'B', b'M', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_image_header(
+                Path::new("a.png"),
+                &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+            )
+            .is_ok()
+        );
+        assert!(validate_image_header(Path::new("a.jpeg"), &[0xff, 0xd8, 0xff, 0xe0]).is_ok());
+        assert!(validate_image_header(Path::new("a.gif"), b"GIF89a").is_ok());
+        assert!(validate_image_header(Path::new("a.tif"), b"II*\0").is_ok());
+    }
+
+    #[test]
+    fn span_position_rejects_per_monitor_selection_and_all_six_positions_are_tracked() {
+        assert_eq!(Position::ALL.len(), 6);
+        let monitors = vec![
+            Monitor {
+                id: "m1".into(),
+                bounds: [0, 0, 1920, 1080],
+            },
+            Monitor {
+                id: "m2".into(),
+                bounds: [1920, 0, 3840, 1080],
+            },
+        ];
+        let mut span_state = state(0x112233, Position::Span);
+        span_state.source = Source::Pictures(BTreeMap::from([
+            ("m1".into(), PathBuf::from(r"C:\shared.jpg")),
+            ("m2".into(), PathBuf::from(r"C:\shared.jpg")),
+        ]));
+        assert!(
+            selected_source(
+                &span_state,
+                &monitors,
+                SourceChoice::Picture {
+                    monitor: Some("m1".into()),
+                    path: PathBuf::from(r"C:\other.jpg"),
+                }
+            )
+            .is_err()
+        );
+        // Shared selection (monitor: None) updates every monitor.
+        let shared = selected_source(
+            &span_state,
+            &monitors,
+            SourceChoice::Picture {
+                monitor: None,
+                path: PathBuf::from(r"C:\other.jpg"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            shared,
+            Source::Pictures(BTreeMap::from([
+                ("m1".into(), PathBuf::from(r"C:\other.jpg")),
+                ("m2".into(), PathBuf::from(r"C:\other.jpg")),
+            ]))
         );
     }
 }

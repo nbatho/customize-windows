@@ -30,7 +30,10 @@ pub(super) struct Record {
 
 impl Journal {
     pub(super) fn open() -> io::Result<Self> {
-        let directory = directory()?;
+        Self::open_in(directory()?)
+    }
+
+    fn open_in(directory: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
         let lock = OpenOptions::new()
             .write(true)
@@ -349,5 +352,54 @@ mod tests {
         let bytes = record.encode();
         assert_eq!(Record::decode(&bytes).unwrap(), record);
         assert!(Record::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn journal_locks_exclusively_and_rejects_corrupted_checkpoint() -> io::Result<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "customize-windows-wallpaper-store-{}-{nonce}",
+            std::process::id()
+        ));
+        let journal = Journal::open_in(dir.clone())?;
+        assert!(Journal::open_in(dir.clone()).is_err());
+        let state = State {
+            source: Source::Pictures(BTreeMap::from([(
+                "display".into(),
+                PathBuf::from(r"C:\wall.bmp"),
+            )])),
+            color: 0x0011_2233,
+            layout: Layout {
+                position: Position::Fill,
+                style: None,
+                tile: None,
+            },
+        };
+        let record = Record {
+            fallback: true,
+            checkpoint: Checkpoint {
+                original: state.clone(),
+                last: state,
+                pending: true,
+                picture_targets: Some(BTreeSet::from(["display".into()])),
+                scope: Scope {
+                    source: true,
+                    layout: false,
+                    color: false,
+                },
+            },
+        };
+        journal.save(&record)?;
+        assert_eq!(journal.read()?, Some(record));
+        fs::write(dir.join("wallpaper.bin"), b"CORRUPT")?;
+        assert!(journal.read().is_err());
+        journal.clear()?;
+        assert_eq!(journal.read()?, None);
+        drop(journal);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

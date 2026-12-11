@@ -1137,7 +1137,7 @@ impl Canvas {
         }
         if let Some(color) = panel.selected_color() {
             let rgb = ((color & 0xff) << 16) | (color & 0xff00) | (color >> 16);
-            self.card(Rect(x + 174, 359, 24, 24), rgb, LINE, 4);
+            self.card_color(Rect(x + 174, 359, 24, 24), color, self.surface(LINE), 4);
             self.label(
                 Rect(x + 209, 354, width - 209, 34),
                 &format!("#{rgb:06X}"),

@@ -1,20 +1,24 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 
-use customize_windows_core::wallpaper::{Layout, Monitor, Position, Scope, Source, State, bmp};
+use customize_windows_core::wallpaper::{
+    Layout, Monitor, Position, Scope, Source, State, validate_image_header, validate_picture_path,
+};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, MAX_PATH,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, MAX_PATH,
 };
 use windows_sys::Win32::Graphics::Gdi::COLOR_DESKTOP;
 use windows_sys::Win32::Graphics::Gdi::{
     DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW, EnumDisplayDevicesW,
     GetSysColor,
 };
+use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Shell::{DSS_DISABLED_BY_REMOTE_SESSION, DSS_ENABLED, DSS_SLIDESHOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -25,6 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::w;
 
 use super::com::{self, Desktop};
+
+const DRIVE_REMOTE: u32 = 4;
 
 const DESKTOP: *const u16 = w!("Control Panel\\Desktop");
 const WALLPAPERS: *const u16 =
@@ -130,10 +136,14 @@ impl Backend {
                     ));
                 }
                 let path = spi_picture()?;
-                validate_bmp(&path)?;
+                validate_picture_file(&path, true, false)?;
                 let registered = desktop_text(w!("Wallpaper"), MAX_PATH as usize)?
                     .map(|text| PathBuf::from(OsString::from_wide(&text)));
-                if registered.as_deref() != Some(&path) || hosted_cache(&path)? {
+                if !registered
+                    .as_deref()
+                    .is_some_and(|registered| same_path(registered, &path))
+                    || hosted_cache(&path)?
+                {
                     return Err(io::Error::other(
                         "SPI không xác nhận được đường dẫn ảnh BMP gốc ngoài bộ nhớ đệm của Windows.",
                     ));
@@ -305,6 +315,9 @@ fn background_type() -> io::Result<Option<u32>> {
     match result {
         ERROR_SUCCESS => Ok(Some(value)),
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        ERROR_MORE_DATA => Err(io::Error::other(
+            "Đường dẫn hoặc giá trị hình nền hiện tại dài hơn giới hạn đọc của SPI.",
+        )),
         result => Err(io::Error::from_raw_os_error(result as i32)),
     }
 }
@@ -343,6 +356,9 @@ fn desktop_text(name: *const u16, capacity: usize) -> io::Result<Option<Vec<u16>
             Ok(Some(value))
         }
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        ERROR_MORE_DATA => Err(io::Error::other(
+            "Đường dẫn hoặc giá trị hình nền hiện tại dài hơn giới hạn đọc của SPI.",
+        )),
         result => Err(io::Error::from_raw_os_error(result as i32)),
     }
 }
@@ -365,7 +381,11 @@ fn restore_layout_value(name: *const u16, value: Option<&[u16]>) -> io::Result<(
                 (text.len() * size_of::<u16>()) as u32,
             )
         } else {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, DESKTOP, name)
+            let status = RegDeleteKeyValueW(HKEY_CURRENT_USER, DESKTOP, name);
+            if matches!(status, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+                return Ok(());
+            }
+            status
         }
     };
     if status != ERROR_SUCCESS {
@@ -441,13 +461,77 @@ fn spi_picture() -> io::Result<PathBuf> {
     Ok(OsString::from_wide(&text[..end]).into())
 }
 
-pub(super) fn validate_bmp(path: &Path) -> io::Result<()> {
-    if !path.is_absolute() || !bmp(path) || !path.is_file() {
-        return Err(io::Error::other(
-            "SPI yêu cầu ảnh gốc và ảnh mới là tệp BMP còn tồn tại.",
+pub(super) fn is_remote_drive(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let letter = match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return true,
+        _ => return false,
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a live 4-unit NUL-terminated UTF-16 drive root ("X:\").
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+pub(super) fn validate_picture_file(
+    path: &Path,
+    fallback: bool,
+    strict_target: bool,
+) -> io::Result<()> {
+    if strict_target {
+        validate_picture_path(path, fallback, is_remote_drive(path))?;
+    } else if fallback {
+        validate_picture_path(path, true, false)?;
+    } else if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Không tìm thấy ảnh hoặc thư mục: {}", path.display()),
         ));
     }
+    let file = File::open(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Không tìm thấy ảnh hoặc thư mục: {}", path.display()),
+        ),
+        io::ErrorKind::PermissionDenied => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Không có quyền đọc tệp ảnh: {}", path.display()),
+        ),
+        _ => context(
+            &format!("Không đọc được tệp ảnh: {}", path.display()),
+            error,
+        ),
+    })?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Không tìm thấy ảnh hoặc thư mục: {}", path.display()),
+        ));
+    }
+    let mut header = Vec::with_capacity(18);
+    file.take(18).read_to_end(&mut header)?;
+    if strict_target || fallback {
+        validate_image_header(path, &header)?;
+    }
     Ok(())
+}
+
+pub(super) fn validate_bmp(path: &Path) -> io::Result<()> {
+    validate_picture_file(path, true, false)
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy()),
+    }
 }
 
 fn hosted_cache(path: &Path) -> io::Result<bool> {
@@ -467,21 +551,70 @@ fn hosted_cache(path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-#[test]
-#[ignore = "requires an interactive Windows 11 desktop with an identified background mode"]
-fn reads_the_real_desktop_without_changing_settings() -> io::Result<()> {
-    let backend = Backend::open(Some(false))?;
-    let monitors = backend.monitors()?;
-    let state = backend.read(&monitors)?;
-    let mode = match state.source {
-        Source::Pictures(_) => "picture",
-        Source::Solid => "solid",
-        Source::Slideshow(_) => "slideshow",
-    };
-    println!(
-        "mode={mode} displays={} position={:?}",
-        monitors.len(),
-        state.layout.position
-    );
-    Ok(())
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    #[ignore = "requires an interactive Windows 11 desktop with an identified background mode"]
+    fn reads_the_real_desktop_without_changing_settings() -> io::Result<()> {
+        let backend = Backend::open(Some(false))?;
+        let monitors = backend.monitors()?;
+        let state = backend.read(&monitors)?;
+        let mode = match state.source {
+            Source::Pictures(_) => "picture",
+            Source::Solid => "solid",
+            Source::Slideshow(_) => "slideshow",
+        };
+        println!(
+            "mode={mode} displays={} position={:?}",
+            monitors.len(),
+            state.layout.position
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validates_local_images_and_rejects_corrupt_empty_long_and_unc_paths() -> io::Result<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "customize-windows-wallpaper-file-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let valid_bmp = dir.join("ok.bmp");
+        let mut bmp_bytes = vec![0u8; 54];
+        bmp_bytes[0..2].copy_from_slice(b"BM");
+        fs::write(&valid_bmp, bmp_bytes)?;
+        validate_picture_file(&valid_bmp, false, true)?;
+        validate_picture_file(&valid_bmp, true, true)?;
+
+        let valid_png = dir.join("ok.png");
+        fs::write(&valid_png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])?;
+        validate_picture_file(&valid_png, false, true)?;
+        assert!(validate_picture_file(&valid_png, true, true).is_err());
+
+        let empty = dir.join("empty.jpg");
+        fs::write(&empty, b"")?;
+        assert!(validate_picture_file(&empty, false, true).is_err());
+
+        let corrupt = dir.join("corrupt.jpg");
+        fs::write(&corrupt, b"not-a-valid-jpeg-header")?;
+        assert!(validate_picture_file(&corrupt, false, true).is_err());
+
+        let missing = dir.join("missing.jpg");
+        assert!(validate_picture_file(&missing, false, false).is_err());
+
+        assert!(validate_picture_file(Path::new(r"\\server\share\wall.jpg"), false, true).is_err());
+        let long = PathBuf::from(format!(r"C:\{}\wall.bmp", "x".repeat(260)));
+        assert!(validate_picture_file(&long, false, true).is_err());
+        assert!(validate_picture_file(&long, true, true).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

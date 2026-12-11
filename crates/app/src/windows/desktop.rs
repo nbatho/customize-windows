@@ -1826,6 +1826,7 @@ unsafe extern "system" fn window_proc(
         return 0;
     }
     let mut owns_state = false;
+    let mut wallpaper_conflict = None;
     let mut theme_conflict = None;
     let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
@@ -2034,9 +2035,7 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WALLPAPER_FINISHED => {
-                desktop
-                    .wallpaper
-                    .finish(window, desktop.exit_after_operation);
+                let conflict = desktop.wallpaper.finish();
                 if let Some(mode) = &desktop.desktop_mode {
                     mode.refresh_palette();
                 }
@@ -2046,6 +2045,8 @@ unsafe extern "system" fn window_proc(
                 if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: Defer destruction until the state borrow ends.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                } else if !desktop.exit_after_operation {
+                    wallpaper_conflict = conflict;
                 }
                 Some(0)
             }
@@ -2368,6 +2369,22 @@ unsafe extern "system" fn window_proc(
                 PostMessageW(window, TASKBAR_CREATED.get(), 0, 0);
             }
         }
+    }
+    if let Some(conflict) = wallpaper_conflict.filter(|_| wallpaper::confirm_restore(window)) {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation {
+                desktop.wallpaper.restore(window, Some(conflict));
+                if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper) {
+                    desktop.layout(window);
+                }
+            }
+        });
     }
     if let Some(conflict) =
         theme_conflict.filter(|&conflict| theme::confirm_conflict(window, conflict))

@@ -120,37 +120,34 @@ impl Panel {
         }
     }
 
-    pub(super) fn finish(&mut self, window: HWND, exiting: bool) {
-        let Some(worker) = self.worker.take() else {
-            return;
-        };
+    pub(super) fn finish(&mut self) -> Option<State> {
+        let worker = self.worker.take()?;
         let Ok(outcome) = worker.join() else {
             self.status = "Xử lý hình nền bị gián đoạn. Hãy làm mới để kiểm tra mốc.".into();
-            return;
+            return None;
         };
         self.status = outcome.status;
         if outcome.succeeded && !self.status.is_empty() {
             self.changes = Changes::default();
         }
-        if let (Some(previous), Some(next)) = (&self.view, &outcome.view) {
-            if previous.monitors != next.monitors {
-                self.monitor = None;
-                // This image was staged before the topology changed. Ask the
-                // user to select it again instead of silently retargeting it.
-                if matches!(self.changes.source, Some(SourceChoice::Picture { .. })) {
-                    self.changes.source = None;
-                }
+        if self
+            .view
+            .as_ref()
+            .zip(outcome.view.as_ref())
+            .is_some_and(|(previous, next)| previous.monitors != next.monitors)
+        {
+            self.monitor = None;
+            // This image was staged before the topology changed. Ask the
+            // user to select it again instead of silently retargeting it.
+            if matches!(self.changes.source, Some(SourceChoice::Picture { .. })) {
+                self.changes.source = None;
             }
         }
         self.view = outcome.view;
-        if let Some(conflict) = outcome.conflict {
-            if !exiting && confirm_restore(window) {
-                self.restore(window, Some(conflict));
-            }
-        }
+        outcome.conflict
     }
 
-    fn restore(&mut self, window: HWND, observed: Option<State>) {
+    pub(super) fn restore(&mut self, window: HWND, observed: Option<State>) {
         if let Some(view) = &self.view {
             self.start(
                 window,
@@ -279,6 +276,7 @@ impl Panel {
                             monitor: self.monitor.clone(),
                             path,
                         });
+                        self.status.clear();
                     }
                 }),
             FOLDER => pick_folder(window).map(|folder| {
@@ -288,6 +286,7 @@ impl Panel {
                         interval: self.slide().map_or(INTERVALS[0].0, |slide| slide.interval),
                         shuffle: self.slide().is_some_and(|slide| slide.shuffle),
                     }));
+                    self.status.clear();
                 }
             }),
             POSITION => {
@@ -299,6 +298,7 @@ impl Panel {
                     selected,
                 ) {
                     self.changes.position = Position::ALL.get(item).copied();
+                    self.status.clear();
                 }
                 Ok(())
             }
@@ -315,6 +315,7 @@ impl Panel {
                     ) {
                         slide.interval = INTERVALS[item].0;
                         self.changes.source = Some(SourceChoice::Slideshow(slide));
+                        self.status.clear();
                     }
                 }
                 Ok(())
@@ -323,12 +324,14 @@ impl Panel {
                 if let Some(mut slide) = self.slide().cloned() {
                     slide.shuffle = !slide.shuffle;
                     self.changes.source = Some(SourceChoice::Slideshow(slide));
+                    self.status.clear();
                 }
                 Ok(())
             }
             COLOR => pick_color(window, self.selected_color().unwrap_or(0)).map(|color| {
                 if let Some(color) = color {
                     self.changes.color = Some(color);
+                    self.status.clear();
                 }
             }),
             _ => Ok(()),
@@ -495,7 +498,7 @@ fn pick_color(window: HWND, initial: u32) -> io::Result<Option<u32>> {
     .then_some(options.rgbResult))
 }
 
-fn confirm_restore(window: HWND) -> bool {
+pub(super) fn confirm_restore(window: HWND) -> bool {
     // SAFETY: This modal dialog uses static, terminated strings and a live owner.
     unsafe {
         MessageBoxW(
