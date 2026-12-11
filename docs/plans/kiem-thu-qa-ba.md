@@ -407,6 +407,26 @@ Chạy TH-01, TH-02 và TH-06 đến TH-08 cho chủ đề cơ bản. TH-03 đ�
 
 Ngày 08/12/2026, trên Windows 11 26H2 x64 **26300.9974**, bản Release mở được trang Chủ đề Windows và đọc ba mục từ tài khoản đang chạy, gồm màu nhấn tự động. Chọn **Theo Windows** trong hồ sơ LocalAppData riêng giữ lại độ mờ đã lưu. Kiểm thử x64 đọc, ghi và xóa DWORD và bảng màu nhị phân trong khóa Registry thử. Bộ ca giả lập xác nhận hai chế độ khôi phục độc lập, mốc không ghi được chặn lần ghi đầu tiên và có thể phục hồi sau khi chỉ một phần màu nhấn được lưu. BA-16 và TH-01, TH-02, TH-06 đến TH-08 còn cần đối chiếu áp dụng và khôi phục trên Settings và các bề mặt Windows thật của 25H2/26H2.
 
+### Chủ đề Windows ngày 11/12/2026
+
+Bản dựng: Windows 11 26H2 x64 **26300.10248**
+Commit: trước sửa `67f01cc2d9ba93fe9480cabf1ae1e81efa8742a1`. Bản sửa `fbdfc4edab31dcf45611b7c1d21691f36c0a63ef` trên nhánh `feat/windows-themes` (đã chạy `cargo fmt --all -- --check` và `cargo clippy -p customize-windows-core --all-targets --locked --offline --target x86_64-pc-windows-msvc -- -D warnings`; phần chạy `cargo test`, `clippy` toàn workspace cần `rc.exe` và kiểm thử tương tác thực thi sau theo yêu cầu).
+Cấu hình: kiểm tra mã nguồn và đọc chỉ-đọc khóa Registry hiện hành (`AppsUseLightTheme=0`, `SystemUsesLightTheme=0`, `AutoColorization=1`, `AccentColorMenu=#607698`, `StartColorMenu=#4B5C7E`, `DWM\AccentColor`/`ColorizationColor`/`ColorizationAfterglow` chưa thiết lập). Chưa chạy trên Windows 11 25H2 và chưa chạy kiểm thử tự động/tương tác trong lượt này.
+
+| Ca | Kết quả | Ghi chú |
+|---|---|---|
+| TH-01 | Chưa chạy (đã rà soát và bổ sung test) | Đã bổ sung unit test giữ và trả về trạng thái khóa chưa thiết lập (`None`), hoàn tác mốc `pending` giả nếu giá trị đổi trước khi ghi, và kiểm tra COM khi mở `ms-settings:colors`. Chờ chạy `cargo test` và đối chiếu Settings/bề mặt Windows thật. |
+| TH-02 | Chưa chạy (đã sửa lỗi và bổ sung test) | Sửa lỗi ô xem trước màu nhấn bị ánh xạ lại sang bảng M3 Dark trong chế độ tối (`paint.rs`), cho phép thử lại cùng màu nhấn khi mốc đang `pending`, và gửi `ImmersiveColorSet` kể cả khi ghi màu nhấn bị dừng giữa chừng. Chờ chạy `cargo test` và đối chiếu Windows thật, gồm xóa khóa trước lần áp dụng đầu. |
+| TH-03 | Chưa chạy (phần mở rộng) | Trang Chủ đề Windows hiện đọc màu Windows chọn qua `DwmGetColorizationColor` khi `AutoColorization=1` và làm mới theo thông báo hệ thống; chưa có nút bật màu tự động trong bản đầu. Chờ đối chiếu khi đổi hình nền thật. |
+| TH-04 | Không áp dụng | Con trỏ chuột và bộ âm thanh ngoài phạm vi bản đầu theo kế hoạch triển khai. |
+| TH-05 | Không áp dụng | Gói chủ đề `.theme` ngoài phạm vi bản đầu theo kế hoạch triển khai. |
+| TH-06 | Chưa chạy (đã sửa lỗi và bổ sung test) | Trước sửa, khi Windows đổi cài đặt bên ngoài thì cả áp dụng lại lẫn khôi phục đều bị chặn cứng không có lựa chọn ghi đè và cờ xung đột trên hàng bị bỏ sót khi Windows đổi về đúng giá trị gốc. Đã thêm `Error::Conflict(Value)`, hộp thoại xác nhận `MB_YESNO | MB_DEFBUTTON2` chạy ngoài vùng mượn `RefCell` cho cả áp dụng lại và khôi phục, kèm kiểm tra lại giá trị trước khi ghi đè. Chờ chạy test và đối chiếu trên Windows thật. |
+| TH-07 | Chưa chạy (đã sửa lỗi chính sách và bổ sung test) | Mở rộng kiểm tra chính sách trên cả HKCU và HKLM cho `NoDispAppearancePage`, `NoColorChoice`, `NoVisualStyleChoice`, `NoThemesTab`, `PersonalColors_Accent` (bỏ qua chuỗi rỗng `REG_SZ`), `NoChangingStartMenuBackground`, `NoChangingColor`, đồng thời hiện lý do bị khóa ở băng thông báo và nút **Chi tiết** ngay khi đọc mà không thử ghi. Chờ chạy test và đối chiếu tương phản cao/chính sách trên Windows thật. |
+| TH-08 | Chưa chạy | Xác nhận qua rà soát mã rằng mô-đun không sửa tệp `.theme` đã lưu hay `CurrentTheme`. Chờ kiểm chứng với chủ đề người dùng tự lưu trên Windows thật. |
+| TH-09 | Không áp dụng | Tùy chọn `ColorPrevalence` trên taskbar, Start và thanh tiêu đề thuộc phần mở rộng sau bản đầu. |
+
+Trạng thái sau khi khôi phục: lượt này chỉ rà soát, sửa mã và bổ sung unit test; chưa ghi thay đổi vào Registry của máy thử nên mọi khóa chủ đề giữ nguyên trạng thái ban đầu. Cần chạy `cargo fmt`, `cargo clippy`, `cargo test` (cần `rc.exe` từ Windows SDK cho `crates/app`) và lượt kiểm thử tương tác TH-01, TH-02, TH-06 đến TH-08, RV-06, RV-15 trên 26H2 và 25H2 ở bước chạy test sau.
+
 ## Hiệu ứng nền Taskbar nâng cao
 
 Chạy trên Explorer thật và ghi bằng chứng theo từng bản dựng. Kết quả trả về của lời gọi chỉ dùng để chẩn đoán. Kết quả đạt cần ảnh đối chiếu và xác nhận khả năng thao tác. [Mô-đun D trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-d--taskbar-nâng-cao)
