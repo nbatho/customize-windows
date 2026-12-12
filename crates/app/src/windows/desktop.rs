@@ -2,6 +2,7 @@
 mod advanced;
 mod appearance;
 mod clock;
+mod cursors;
 mod desktop_mode;
 mod fast;
 mod frame;
@@ -70,6 +71,7 @@ pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
 pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
 pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const CLOCK_TIMER_FAILED: u32 = WM_APP + 15;
+const CURSORS_FINISHED: u32 = WM_APP + 16;
 const WIDTH: i32 = 1200;
 const HEIGHT: i32 = 620;
 const CAPTION_HEIGHT: i32 = 48;
@@ -117,6 +119,7 @@ const WALLPAPER_NAV: usize = 129;
 const TASKBAR_OPTION: usize = 130;
 const ICONS_NAV: usize = 137;
 const THEME_NAV: usize = 138;
+const CURSORS_NAV: usize = 140;
 const FOLLOW_WINDOWS: usize = 139;
 const TASKBAR_OPTIONS: [Setting; 6] = [
     Setting::Alignment,
@@ -146,6 +149,7 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
     (ICONS_NAV, "Biểu tượng", Page::Icons),
     (THEME_NAV, "Chủ đề Windows", Page::Theme),
+    (CURSORS_NAV, "Con trỏ chuột", Page::Cursors),
     (LIVE_NAV, "Hình nền động", Page::LiveWallpaper),
     (WIDGETS, "Widget desktop", Page::Widgets),
     (NAV + 2, "Chạy nền", Page::Background),
@@ -160,6 +164,7 @@ enum Page {
     Wallpaper,
     Icons,
     Theme,
+    Cursors,
     LiveWallpaper,
     Widgets,
     Restore,
@@ -204,6 +209,7 @@ struct Desktop {
     wallpaper: wallpaper::Panel,
     icons: icons::Panel,
     theme: theme::Panel,
+    cursors: cursors::Panel,
     live: LiveController,
     advanced: advanced::Advanced,
     fast: FastReveal,
@@ -222,6 +228,7 @@ thread_local! {
     static ICONS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static START_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static CURSORS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
@@ -292,6 +299,7 @@ impl Desktop {
             || self.wallpaper.busy()
             || self.icons.busy()
             || self.theme.busy()
+            || self.cursors.busy()
             || self.live.active()
     }
 
@@ -1067,6 +1075,64 @@ impl Desktop {
                     );
                 }
             }
+            Page::Cursors => {
+                let panel = &self.cursors;
+                let editable = panel.editable(false);
+                add(
+                    cursors::PICK_SCHEME,
+                    "Chọn bộ",
+                    Rect(left + width - 110, 132, 94, 32),
+                    Style::Tonal(Surface::Card),
+                    editable,
+                );
+                add(
+                    cursors::PICK_ROLE,
+                    "Chọn vai trò",
+                    Rect(left + width - 314, 198, 108, 32),
+                    Style::Tonal(Surface::Card),
+                    editable,
+                );
+                add(
+                    cursors::PICK_FILE,
+                    "Chọn tệp",
+                    Rect(left + width - 198, 198, 92, 32),
+                    Style::Tonal(Surface::Card),
+                    editable,
+                );
+                add(
+                    cursors::CLEAR_ROLE,
+                    "Mặc định",
+                    Rect(left + width - 98, 198, 82, 32),
+                    Style::Text(Surface::Card),
+                    editable,
+                );
+                let mut cursor = right_edge - 82;
+                add(
+                    cursors::APPLY,
+                    "Áp dụng",
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
+                    panel.can_apply(false),
+                );
+                cursor -= 100;
+                add(
+                    cursors::RESTORE,
+                    "Khôi phục",
+                    Rect(cursor, btn_y, 92, 32),
+                    Style::Outlined(Surface::Card),
+                    panel.can_restore(false),
+                );
+                if panel.has_details() {
+                    cursor -= 86;
+                    add(
+                        cursors::DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 78, 32),
+                        Style::Text(Surface::Card),
+                        !panel.busy(),
+                    );
+                }
+            }
             Page::LiveWallpaper => {
                 let live = &self.live;
                 let editable = live.supported && !live.active() && !live.stale;
@@ -1376,6 +1442,9 @@ impl Desktop {
             if page == Page::Theme && self.theme.refresh(window) {
                 self.layout(window);
             }
+            if page == Page::Cursors && self.cursors.refresh(window) {
+                self.layout(window);
+            }
             let focused_id = if self.collapsed {
                 SIDEBAR
             } else {
@@ -1500,6 +1569,12 @@ impl Desktop {
             id if self.page == Page::Theme && theme::COMMANDS.contains(&id) => {
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
                     self.theme.command(window, button.window, id);
+                    self.layout(window);
+                }
+            }
+            id if self.page == Page::Cursors && cursors::COMMANDS.contains(&id) => {
+                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
+                    self.cursors.command(window, button.window, id, false);
                     self.layout(window);
                 }
             }
@@ -1873,6 +1948,7 @@ unsafe extern "system" fn window_proc(
     let mut wallpaper_conflict = None;
     let mut theme_conflict = None;
     let mut start_conflict = None;
+    let mut cursors_conflict = None;
     let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
@@ -1899,6 +1975,10 @@ unsafe extern "system" fn window_proc(
             }
             if msg == START_FINISHED {
                 START_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == CURSORS_FINISHED {
+                CURSORS_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
             if msg == LIVE_EVENT {
@@ -2056,6 +2136,9 @@ unsafe extern "system" fn window_proc(
                 if desktop.page == Page::Theme && visible && desktop.theme.refresh(window) {
                     desktop.layout(window);
                 }
+                if desktop.page == Page::Cursors && visible && desktop.cursors.refresh(window) {
+                    desktop.layout(window);
+                }
                 if !desktop.taskbar.busy()
                     && (desktop.fast.running()
                         || desktop.switch_event.is_some()
@@ -2137,6 +2220,19 @@ unsafe extern "system" fn window_proc(
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 } else if !desktop.exit_after_operation {
                     start_conflict = conflict;
+                }
+                Some(0)
+            }
+            CURSORS_FINISHED => {
+                let conflict = desktop.cursors.finish();
+                if desktop.page == Page::Cursors {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the GUI state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                } else if !desktop.exit_after_operation {
+                    cursors_conflict = conflict;
                 }
                 Some(0)
             }
@@ -2410,6 +2506,10 @@ unsafe extern "system" fn window_proc(
         // SAFETY: The outer dispatcher released the borrow and owns the window.
         unsafe { PostMessageW(window, START_FINISHED, 0, 0) };
     }
+    if owns_state && CURSORS_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the borrow and owns the window.
+        unsafe { PostMessageW(window, CURSORS_FINISHED, 0, 0) };
+    }
     if owns_state {
         // SAFETY: The outer callback released the GUI state after modal reentry.
         unsafe {
@@ -2486,6 +2586,24 @@ unsafe extern "system" fn window_proc(
             if !desktop.exit_after_operation
                 && desktop.start.continue_conflict(window, conflict)
                 && desktop.page == Page::Start
+            {
+                desktop.layout(window);
+            }
+        });
+    }
+    if let Some(conflict) =
+        cursors_conflict.filter(|conflict| cursors::confirm_conflict(window, conflict))
+    {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation
+                && desktop.cursors.continue_conflict(window, conflict)
+                && desktop.page == Page::Cursors
             {
                 desktop.layout(window);
             }
@@ -2613,6 +2731,7 @@ pub(super) fn run() -> io::Result<()> {
                 wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
                 icons: icons::Panel::new(super::icons::supported(build)),
                 theme: theme::Panel::new(super::theme::supported(build)),
+                cursors: cursors::Panel::new(super::cursors::supported(build)),
                 live: LiveController::new(build),
                 advanced: advanced::Advanced::new(build),
                 fast: FastReveal::new(build),

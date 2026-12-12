@@ -24,7 +24,7 @@ Mỗi mục xong thì cập nhật mục liên quan trong kế hoạch triển k
 ## Nhóm 3 — Viết mới
 
 - [x] **Trang Start tự ghi cài đặt.** Đã triển khai `crates/core/src/start_settings.rs`, `crates/app/src/windows/start_settings.rs`, `crates/app/src/windows/desktop/start.rs` và `Page::Start` cho 4 khóa `HKCU\...\Explorer\Advanced` (`Start_Layout`, `Start_TrackProgs`, `Start_TrackDocs`, `Start_ShowRecentList`), mốc `start-restore-v1.bin` có khóa riêng, giữ trạng thái chưa thiết lập, phát hiện/xác nhận xung đột và ghi chú rõ `start2.bin` nằm ngoài phạm vi.
-- [ ] **Trang Con trỏ chuột.** Mục làm đẹp duy nhất còn lại vừa rẻ vừa khôi phục được sạch: 17 giá trị string trong `HKCU\Control Panel\Cursors` rồi `SystemParametersInfo(SPI_SETCURSORS)`. Theo khuôn `desktop/theme.rs`. Lưu ý QA: đổi con trỏ không cần khởi động lại nhưng vài ứng dụng giữ cache con trỏ tới khi mở lại, dễ bị báo "không ăn" oan.
+- [x] **Trang Con trỏ chuột.** Đã triển khai `crates/core/src/cursors.rs`, `crates/app/src/windows/cursors.rs`, `crates/app/src/windows/desktop/cursors.rs` và `Page::Cursors` đọc/ghi đủ 17 giá trị trong `HKCU\Control Panel\Cursors` + `SystemParametersInfo(SPI_SETCURSORS)`, kiểm tra `.cur`/`.ani`, chọn bộ Windows hoặc từng vai trò, mốc `cursors-restore-v1.bin` có khóa, xác nhận xung đột và ghi rõ lưu ý cache con trỏ ứng dụng.
 
 ## Nằm ngoài phạm vi, không làm
 

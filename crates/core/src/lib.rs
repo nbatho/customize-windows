@@ -1,3 +1,4 @@
+pub mod cursors;
 pub mod icons;
 pub mod live_wallpaper;
 pub mod start_settings;

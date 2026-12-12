@@ -393,8 +393,8 @@ Trang Chủ đề Windows chỉ đọc và ghi trên luồng công việc theo y
 Phần mở rộng gồm các cài đặt sau. Mỗi nhóm có điều kiện nghiệm thu riêng.
 
 - **Màu nhấn mở rộng** gồm đọc màu Windows chọn theo hình nền và kiểm tra riêng `ColorPrevalence` trên taskbar, Start và thanh tiêu đề.
-- **Con trỏ chuột**: `HKCU\Control Panel\Cursors` rồi `SystemParametersInfo(SPI_SETCURSORS)`.
-- **Bộ âm thanh**: `HKCU\AppEvents\Schemes`.
+- **Con trỏ chuột**: đã triển khai trang **Con trỏ chuột** ghi đủ 17 giá trị string trong `HKCU\Control Panel\Cursors` (`Arrow`..`Person` cùng tên bộ ở giá trị mặc định) rồi gọi `SystemParametersInfo(SPI_SETCURSORS, 0, null, SPIF_SENDCHANGE)`. Trang cho chọn bộ con trỏ Windows sẵn có hoặc tệp `.cur`/`.ani` cục bộ từng vai trò (kiểm tra định dạng đầu tệp, đường dẫn <= 259 ký tự, chặn UNC/ổ mạng), lưu mốc độc lập `cursors-restore-v1.bin` (`CWC1`) có khóa `cursors-restore.lock` giữ cả trạng thái chưa thiết lập và phát hiện/xác nhận xung đột. Lưu ý trên giao diện: đổi con trỏ không cần khởi động lại nhưng một số ứng dụng giữ cache con trỏ tới khi mở lại.
+- **Bộ âm thanh**: nằm ngoài phạm vi làm đẹp (không triển khai).
 - **Gói chủ đề `.theme`** do ứng dụng tạo và để Windows áp dụng. Đọc lại chủ đề đang dùng và các thành phần mà gói thay đổi. [Định dạng tệp chủ đề Windows](https://learn.microsoft.com/en-us/windows/win32/controls/themesfileformat-overview)
 
 Giao diện nói rõ một gói chủ đề thay đổi đồng thời hình nền, màu, âm thanh và con trỏ, trước khi người dùng áp dụng. Chủ đề của chính cửa sổ ứng dụng được bổ sung lựa chọn **Theo Windows** bên cạnh **Sáng** và **Tối** đã có.

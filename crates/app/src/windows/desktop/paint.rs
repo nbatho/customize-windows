@@ -759,6 +759,7 @@ impl Canvas {
                     Page::Wallpaper => asset!("wallpaper"),
                     Page::Icons => asset!("file"),
                     Page::Theme => asset!("command_panel"),
+                    Page::Cursors => asset!("fast"),
                     Page::LiveWallpaper => asset!("switch_apps"),
                     Page::Widgets => asset!("command_plus"),
                     Page::Background => asset!("shield"),
@@ -1345,6 +1346,86 @@ impl Canvas {
         }
     }
 
+    fn cursors(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+        let panel = &desktop.cursors;
+
+        // Row 1: Bộ con trỏ (y = 118, h = 60)
+        let row1 = Rect(x, 118, width, 60);
+        self.surface_card(row1);
+        let scheme = panel.scheme_label();
+        self.draw_setting_row_text(
+            row1,
+            "Bộ con trỏ (Scheme)",
+            Some(&scheme),
+            124,
+            panel.supported,
+        );
+
+        // Row 2: Vai trò con trỏ (y = 182, h = 64)
+        let row2 = Rect(x, 182, width, 64);
+        self.surface_card(row2);
+        let role_desc = format!(
+            "{} · {}",
+            panel.selected_role.label(),
+            panel.selected_role_path()
+        );
+        self.draw_setting_row_text(
+            row2,
+            "Vai trò con trỏ",
+            Some(&role_desc),
+            324,
+            panel.supported,
+        );
+
+        // Row 3: Tóm tắt 17 vai trò trong HKCU\Control Panel\Cursors (y = 250, h = 92)
+        let row3 = Rect(x, 250, width, 92);
+        self.surface_card(row3);
+        let custom = panel.shown().map_or(0, |snap| snap.custom_count());
+        let summary_title = format!("Đang cấu hình {custom}/17 vai trò có tệp con trỏ riêng");
+        let summary_desc = if panel.draft.is_some() {
+            "Có thay đổi chờ áp dụng. Bấm Áp dụng để ghi Registry và nạp lại con trỏ Windows."
+        } else if panel.view.as_ref().is_some_and(|view| view.restore) {
+            "Đã lưu mốc khôi phục 17 khóa con trỏ gốc trong cursors-restore-v1.bin."
+        } else {
+            "Hỗ trợ chọn bộ có sẵn của Windows hoặc tệp .cur / .ani cục bộ cho từng vai trò."
+        };
+        self.draw_setting_row_text(
+            row3,
+            &summary_title,
+            Some(summary_desc),
+            16,
+            panel.supported,
+        );
+
+        // QA cache notice (y = 354, h = 20)
+        self.label(
+            Rect(x, 354, width, 20),
+            "Lưu ý: đổi con trỏ không cần khởi động lại, nhưng vài ứng dụng giữ cache con trỏ tới khi mở lại.",
+            12,
+            400,
+            p.quiet,
+        );
+
+        // Status / feedback line (y = 380, h = 20)
+        let (status, warning) = if panel.busy() {
+            ("Đang đọc hoặc ghi con trỏ chuột…", false)
+        } else if !panel.message.is_empty() {
+            (panel.message.lines().next().unwrap_or(""), panel.failed)
+        } else {
+            ("", false)
+        };
+        if !status.is_empty() {
+            self.label(
+                Rect(x, 380, width, 20),
+                status,
+                12,
+                400,
+                if warning { p.amber } else { p.quiet },
+            );
+        }
+    }
+
     fn live_wallpaper(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
         let live = &desktop.live;
@@ -1683,6 +1764,7 @@ fn page_header(page: Page) -> (&'static str, &'static str) {
         Page::Wallpaper => ("CÁ NHÂN HÓA", "Hình nền"),
         Page::Icons => ("CÁ NHÂN HÓA", "Biểu tượng"),
         Page::Theme => ("CÁ NHÂN HÓA", "Chủ đề Windows"),
+        Page::Cursors => ("CÁ NHÂN HÓA", "Con trỏ chuột"),
         Page::LiveWallpaper => ("THỬ NGHIỆM · HIỂN THỊ", "Hình nền động"),
         Page::Widgets => ("KHÔNG GIAN LÀM VIỆC", "Widget desktop"),
         Page::Background => ("VÒNG ĐỜI ỨNG DỤNG", "Chạy nền"),
@@ -1722,6 +1804,21 @@ fn footer_caption(desktop: &Desktop) -> String {
                     .into()
             } else if desktop.start.can_apply() {
                 "Có thay đổi Start chờ áp dụng".into()
+            } else {
+                "CustomizeWindows".into()
+            }
+        }
+        Page::Cursors => {
+            if !desktop.cursors.message.is_empty() {
+                desktop
+                    .cursors
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or("CustomizeWindows")
+                    .into()
+            } else if desktop.cursors.can_apply(false) {
+                "Có thay đổi con trỏ chờ áp dụng".into()
             } else {
                 "CustomizeWindows".into()
             }
@@ -1799,6 +1896,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Wallpaper => canvas.wallpaper(desktop, x, width),
         Page::Icons => canvas.icons(desktop, x, width),
         Page::Theme => canvas.theme(desktop, x, width),
+        Page::Cursors => canvas.cursors(desktop, x, width),
         Page::LiveWallpaper => canvas.live_wallpaper(desktop, x, width),
         Page::Widgets => canvas.widgets(desktop, x, width),
         Page::Background => canvas.background(desktop, x, width),
