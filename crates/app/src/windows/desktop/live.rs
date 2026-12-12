@@ -3,15 +3,13 @@ use std::io;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::ptr::null;
 
 use windows_sys::Win32::Foundation::{HWND, MAX_PATH};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Shell::{
     BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
-    SHGetPathFromIDListEx, ShellExecuteW,
+    SHGetPathFromIDListEx,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_sys::w;
 
 use crate::windows::live_wallpaper::dialog_com;
@@ -21,7 +19,7 @@ pub(super) const FOLDER: usize = 191;
 pub(super) const START: usize = 192;
 pub(super) const STOP: usize = 193;
 pub(super) const RECOVER: usize = 194;
-pub(super) const SETTINGS: usize = 195;
+pub(super) const STATIC_WALLPAPER: usize = 195;
 pub(super) const FIRST_RULE: usize = 196;
 
 pub(super) fn pick_file(owner: HWND) -> io::Result<Option<PathBuf>> {
@@ -79,22 +77,4 @@ fn as_path(path: &[u16]) -> PathBuf {
         .position(|&unit| unit == 0)
         .unwrap_or(path.len());
     PathBuf::from(OsString::from_wide(&path[..end]))
-}
-
-pub(super) fn open_settings(owner: HWND) -> io::Result<()> {
-    // SAFETY: URI and verb are static strings. The Shell borrows the owner HWND.
-    let result = unsafe {
-        ShellExecuteW(
-            owner,
-            w!("open"),
-            w!("ms-settings:personalization-background"),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
-        return Err(io::Error::other("Không mở được cài đặt hình nền Windows."));
-    }
-    Ok(())
 }

@@ -1,9 +1,9 @@
 use crate::taskbar::WindowsBuild;
 
-pub const EXPERIMENTAL_BUILD: WindowsBuild = WindowsBuild {
-    build: 26300,
-    revision: 9974,
-};
+pub fn supports_build(build: Option<WindowsBuild>) -> bool {
+    build.is_some_and(WindowsBuild::is_lab_target)
+}
+
 pub const PROTOCOL: u8 = 1;
 pub const MAX_PIXELS: u64 = 4096 * 2304;
 
@@ -144,5 +144,22 @@ mod tests {
             Some(Rule::Battery)
         );
         assert_eq!(rules.pause_reason(|rule| rule == Rule::Fullscreen), None);
+    }
+
+    #[test]
+    fn supports_target_build_families_and_rejects_unknown_builds() {
+        assert!(supports_build(Some(WindowsBuild {
+            build: 26200,
+            revision: 7000,
+        })));
+        assert!(supports_build(Some(WindowsBuild {
+            build: 26300,
+            revision: 10248,
+        })));
+        assert!(!supports_build(Some(WindowsBuild {
+            build: 22631,
+            revision: 4000,
+        })));
+        assert!(!supports_build(None));
     }
 }

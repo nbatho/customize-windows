@@ -1062,6 +1062,14 @@ impl Desktop {
                         Style::Outlined(Surface::Card),
                         true,
                     );
+                } else if !live.supported {
+                    add(
+                        live::STATIC_WALLPAPER,
+                        "Mở Hình nền tĩnh",
+                        Rect(right_edge - 148, btn_y, 148, 32),
+                        Style::Tonal(Surface::Card),
+                        true,
+                    );
                 } else {
                     add(
                         live::START,
@@ -1447,10 +1455,9 @@ impl Desktop {
                     }
                     live::STOP => self.live.stop(window, "Đã tắt hình nền động."),
                     live::RECOVER => self.live.recover(),
-                    live::SETTINGS => {
-                        if let Err(error) = live::open_settings(window) {
-                            self.live.message = error.to_string();
-                        }
+                    live::STATIC_WALLPAPER => {
+                        self.navigate(window, Page::Wallpaper);
+                        return;
                     }
                     live::FIRST_RULE..=LAST_RULE => {
                         if let Some(rule) = Rule::ALL

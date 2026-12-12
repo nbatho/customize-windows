@@ -1314,12 +1314,20 @@ impl Canvas {
             "Đang xử lý hình nền tĩnh. Chờ thao tác hoàn tất."
         } else if !live.message.is_empty() {
             &live.message
+        } else if !live.supported {
+            "Thử nghiệm chỉ hỗ trợ Windows 11 25H2 và 26H2 x64. Dùng trang Hình nền tĩnh trong ứng dụng."
         } else if live.stale {
             "Phiên trước chưa tắt sạch. Dọn mốc trước khi bật lại."
         } else {
-            "Thử nghiệm trên Windows 11 26H2 x64, bản dựng 26300.9974."
+            "Thử nghiệm trên Windows 11 25H2 và 26H2 x64 (WorkerW). Tự về hình nền tĩnh nếu gắn thất bại."
         };
-        self.label(Rect(x, 450, width, 18), status, 12, 400, p.quiet);
+        self.label(
+            Rect(x, 450, width, 18),
+            status,
+            12,
+            400,
+            if !live.supported { p.amber } else { p.quiet },
+        );
     }
 
     fn widgets(&self, desktop: &Desktop, x: i32, width: i32) {
@@ -1621,7 +1629,7 @@ fn page_header(page: Page) -> (&'static str, &'static str) {
         Page::Wallpaper => ("CÁ NHÂN HÓA", "Hình nền"),
         Page::Icons => ("CÁ NHÂN HÓA", "Biểu tượng"),
         Page::Theme => ("CÁ NHÂN HÓA", "Chủ đề Windows"),
-        Page::LiveWallpaper => ("HIỂN THỊ", "Hình nền động"),
+        Page::LiveWallpaper => ("THỬ NGHIỆM · HIỂN THỊ", "Hình nền động"),
         Page::Widgets => ("KHÔNG GIAN LÀM VIỆC", "Widget desktop"),
         Page::Background => ("VÒNG ĐỜI ỨNG DỤNG", "Chạy nền"),
         Page::Appearance => ("ỨNG DỤNG", "Cài đặt"),

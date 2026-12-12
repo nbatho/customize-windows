@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use customize_windows_core::live_wallpaper::{EXPERIMENTAL_BUILD, PROTOCOL, Rules};
+use customize_windows_core::live_wallpaper::{PROTOCOL, Rules, supports_build};
 use customize_windows_core::taskbar::WindowsBuild;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -71,6 +71,7 @@ struct Session {
 
 pub(super) struct Controller {
     pub supported: bool,
+    build: Option<WindowsBuild>,
     pub source: Option<PathBuf>,
     pub rules: Rules,
     pub stale: bool,
@@ -84,9 +85,10 @@ pub(super) struct Controller {
 
 impl Controller {
     pub(super) fn new(build: Option<WindowsBuild>) -> Self {
-        let supported = build == Some(EXPERIMENTAL_BUILD) && super::native_x64().unwrap_or(false);
+        let supported = supports_build(build) && super::native_x64().unwrap_or(false);
         Self {
             supported,
+            build,
             source: None,
             rules: Rules::default(),
             stale: false,
@@ -144,9 +146,12 @@ impl Controller {
                 .clone()
                 .ok_or_else(|| io::Error::other("Chọn nội dung trước khi bật."))?;
             process::executable()?;
+            let build = self
+                .build
+                .ok_or_else(|| io::Error::other("Không xác định được bản dựng Windows."))?;
             let shell = shell_window()?;
             let journal = Checkpoint::open()?;
-            journal.save(&source, EXPERIMENTAL_BUILD)?;
+            journal.save(&source, build)?;
             let signals = match signals::Signals::start(window) {
                 Ok(signals) => signals,
                 Err(error) => {

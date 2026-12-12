@@ -907,6 +907,9 @@ impl State {
         let move_bar =
             matches!(self.view, PanelView::Drawer(_)) != matches!(view, PanelView::Drawer(_));
         self.view = view;
+        if view == PanelView::Drawer(Tab::Workspaces) {
+            self.refresh_windows();
+        }
         if move_bar {
             let _ = self.update_bar_layout();
         }
@@ -1547,7 +1550,9 @@ impl State {
         let Some(app) = app else { return };
         let area = item.rcItem;
         let px = |value| scale(item.hwndItem, value);
-        let focus = (item.itemState & ODS_FOCUS != 0).then_some(p.focus);
+        let focus = (item.itemState & ODS_FOCUS != 0)
+            .then_some(p.focus)
+            .or_else(|| (!bar && app.active).then_some(p.accent));
         let surface = if bar { p.island } else { p.surface };
         rounded(
             item.hDC,
@@ -1593,6 +1598,25 @@ impl State {
                 &app.caption,
                 (14, FW_SEMIBOLD),
                 p.ink,
+                LabelPlacement::Text(DT_CENTER),
+            );
+            let mut status = RECT {
+                left: area.left + px(10),
+                right: area.right - px(10),
+                top: area.top + px(108),
+                bottom: area.top + px(130),
+            };
+            label(
+                item.hwndItem,
+                item.hDC,
+                &mut status,
+                if app.active {
+                    "Đang trước mặt"
+                } else {
+                    "Bấm để chuyển tới"
+                },
+                (12, FW_NORMAL),
+                if app.active { p.accent } else { p.quiet },
                 LabelPlacement::Text(DT_CENTER),
             );
         }

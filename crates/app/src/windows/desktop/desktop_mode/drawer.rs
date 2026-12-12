@@ -370,17 +370,46 @@ pub(super) fn paint(state: &State, dc: HDC, tab: Tab) {
         Tab::Media => surface.media(),
         Tab::Performance => surface.performance(),
         Tab::Workspaces => {
-            surface.caption(
-                Rect(MARGIN, 253, surface.width - 2 * MARGIN, 22),
-                if state.windows.is_empty() {
-                    "Chưa có cửa sổ đang mở"
-                } else {
-                    "Cửa sổ đang mở"
-                },
-                12,
-                false,
-                DT_LEFT,
-            );
+            if state.windows.is_empty() {
+                let empty = Rect(MARGIN, BODY_TOP, surface.width - 2 * MARGIN, CARD_HEIGHT);
+                surface.card(empty);
+                surface.caption(
+                    Rect(
+                        MARGIN + 16,
+                        BODY_TOP + 76,
+                        surface.width - 2 * MARGIN - 32,
+                        24,
+                    ),
+                    "Chưa có cửa sổ đang mở",
+                    14,
+                    true,
+                    DT_CENTER,
+                );
+                surface.caption(
+                    Rect(
+                        MARGIN + 16,
+                        BODY_TOP + 102,
+                        surface.width - 2 * MARGIN - 32,
+                        20,
+                    ),
+                    "Mở một ứng dụng trên desktop để chuyển tiêu điểm nhanh tại đây.",
+                    12,
+                    false,
+                    DT_CENTER,
+                );
+            } else {
+                let summary = format!(
+                    "Bấm cửa sổ để chuyển tiêu điểm · {} cửa sổ đang mở",
+                    state.windows.len()
+                );
+                surface.caption(
+                    Rect(MARGIN, 253, surface.width - 2 * MARGIN, 22),
+                    &summary,
+                    12,
+                    false,
+                    DT_LEFT,
+                );
+            }
         }
     }
 }

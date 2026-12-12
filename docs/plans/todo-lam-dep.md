@@ -17,9 +17,9 @@ Mỗi mục xong thì cập nhật mục liên quan trong kế hoạch triển k
 
 ## Nhóm 2 — Sửa rẻ, đổi vài dòng
 
-- [ ] **Fallback hình nền động trỏ về trang Hình nền của app**, không mở `ms-settings:personalization-background`. App đã có trang Hình nền đầy đủ; hiện đang đẩy người dùng ra ngoài trong khi tính năng nằm ngay bên trong. Bỏ `open_settings` trong `crates/app/src/windows/desktop/live.rs` và chuyển `Page::Wallpaper`.
-- [ ] **Vẽ danh sách cửa sổ ở tab Bàn làm việc** hoặc xóa tab. `state.windows` đã có dữ liệu thật và `BAR_WINDOW` đã có ID nút, nhưng `paint` chỉ in một dòng chữ. Đây là vỏ rỗng chứ không phải tính năng chưa xong.
-- [ ] **Xem lại điều kiện hỗ trợ hình nền động.** `supported` hiện yêu cầu bản dựng **đúng bằng** một con số duy nhất, nên trang luôn khóa trên gần như mọi máy, kể cả 26300 mới. Hoặc nới theo nhóm bản dựng đã có bằng chứng, hoặc nêu rõ đây là nhánh thử nghiệm ngay trên trang.
+- [x] **Fallback hình nền động trỏ về trang Hình nền của app**, không mở `ms-settings:personalization-background`. Đã bỏ `open_settings` trong `crates/app/src/windows/desktop/live.rs`, đổi thành nút **Mở Hình nền tĩnh** chuyển `Page::Wallpaper`.
+- [x] **Vẽ danh sách cửa sổ ở tab Bàn làm việc**. Các nút thẻ cửa sổ (`drawer::WINDOWS`) đã được làm mới danh sách ngay khi mở tab, bổ sung viền nhấn + trạng thái **Đang trước mặt** và thẻ trạng thái trống rõ ràng khi không có cửa sổ.
+- [x] **Xem lại điều kiện hỗ trợ hình nền động.** Đã nới từ bản dựng cố định `26300.9974` sang nhóm bản dựng mục tiêu Windows 11 25H2/26H2 x64 (`26200 | 26300`), ghi đúng build/revision thực vào mốc `live-wallpaper.bin`, gắn nhãn **THỬ NGHIỆM · HIỂN THỊ** và giữ cơ chế tự về hình nền tĩnh khi gắn `WorkerW` thất bại.
 
 ## Nhóm 3 — Viết mới
 
