@@ -38,4 +38,4 @@ Ghi lại để khỏi bàn lại:
 
 ## Gói chủ đề `.theme` — làm sau cùng
 
-Không phải tính năng mới mà là một nút áp dụng cả hình nền, màu, con trỏ trong một lần. Chỉ làm sau khi trang Con trỏ xong, vì mốc khôi phục của nó là tổng mốc của các mô-đun kia. Hai mô-đun phải khóa lẫn nhau giống cách hình nền tĩnh đang khóa với hình nền động.
+- [x] **Gói chủ đề `.theme`.** Đã triển khai `crates/core/src/theme_pack.rs`, `crates/app/src/windows/theme_pack.rs`, `crates/app/src/windows/desktop/theme_pack.rs` và tích hợp vào trang **Chủ đề Windows** (chọn tệp `.theme` hoặc áp gói từ cấu hình hiện tại, cảnh báo phạm vi trước khi áp dụng, không đụng bộ âm thanh, mốc tổng hợp `theme-pack-v1.bin` có khóa độc quyền, khóa chéo với Hình nền tĩnh / Hình nền động / Màu lẻ / Con trỏ chuột, khôi phục chủ đề gốc + các khóa còn lệch và xác nhận xung đột).

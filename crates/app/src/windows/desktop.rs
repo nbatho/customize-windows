@@ -12,6 +12,7 @@ mod paint;
 mod start;
 mod taskbar;
 mod theme;
+mod theme_pack;
 mod wallpaper;
 
 use std::cell::{Cell, RefCell};
@@ -25,6 +26,7 @@ use customize_windows_core::start_settings::Setting as StartSetting;
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
 use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
+use customize_windows_core::theme_pack::{ModuleLocks, module_locks};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -72,6 +74,7 @@ pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
 pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const CLOCK_TIMER_FAILED: u32 = WM_APP + 15;
 const CURSORS_FINISHED: u32 = WM_APP + 16;
+const THEME_PACK_FINISHED: u32 = WM_APP + 17;
 const WIDTH: i32 = 1200;
 const HEIGHT: i32 = 620;
 const CAPTION_HEIGHT: i32 = 48;
@@ -209,6 +212,8 @@ struct Desktop {
     wallpaper: wallpaper::Panel,
     icons: icons::Panel,
     theme: theme::Panel,
+    theme_pack: theme_pack::Panel,
+    pending_pack_apply: Option<(String, Option<std::path::PathBuf>, Option<u32>)>,
     cursors: cursors::Panel,
     live: LiveController,
     advanced: advanced::Advanced,
@@ -229,6 +234,7 @@ thread_local! {
     static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static START_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static CURSORS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static THEME_PACK_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
@@ -299,8 +305,18 @@ impl Desktop {
             || self.wallpaper.busy()
             || self.icons.busy()
             || self.theme.busy()
+            || self.theme_pack.busy()
             || self.cursors.busy()
             || self.live.active()
+    }
+
+    pub(super) fn locks(&self) -> ModuleLocks {
+        module_locks(
+            self.theme_pack.active(),
+            self.theme_pack.busy(),
+            self.wallpaper.busy() || self.theme.busy() || self.cursors.busy(),
+            self.live.active(),
+        )
     }
 
     fn clock_available(&self) -> bool {
@@ -833,12 +849,13 @@ impl Desktop {
                         .is_some_and(|view| view.monitors.len() > 1),
                 );
                 let mut row_x = left + width - 112;
+                let locked_by_pack = self.locks().lock_individuals;
                 add(
                     WALLPAPER_PICK_FILE,
                     "Chọn ảnh…",
                     Rect(row_x, 470, 96, 32),
                     Style::Text(Surface::Card),
-                    panel.enabled(),
+                    panel.enabled() && !locked_by_pack,
                 );
                 if slide {
                     row_x -= 76;
@@ -847,7 +864,7 @@ impl Desktop {
                         "Chu kỳ",
                         Rect(row_x, 470, 68, 32),
                         Style::Text(Surface::Card),
-                        true,
+                        !locked_by_pack,
                     );
                     row_x -= 76;
                     add(
@@ -855,7 +872,7 @@ impl Desktop {
                         "Thứ tự",
                         Rect(row_x, 470, 68, 32),
                         Style::Text(Surface::Card),
-                        true,
+                        !locked_by_pack,
                     );
                 }
                 let mut cursor = right_edge - 82;
@@ -864,7 +881,10 @@ impl Desktop {
                     "Áp dụng",
                     Rect(cursor, btn_y, 82, 32),
                     Style::Filled(Surface::Card),
-                    panel.enabled() && !panel.changes.is_empty() && !self.live.active(),
+                    panel.enabled()
+                        && !panel.changes.is_empty()
+                        && !self.live.active()
+                        && !locked_by_pack,
                 );
                 cursor -= 100;
                 add(
@@ -872,7 +892,7 @@ impl Desktop {
                     "Khôi phục",
                     Rect(cursor, btn_y, 92, 32),
                     Style::Outlined(Surface::Card),
-                    panel.restore_available() && !self.live.active(),
+                    panel.restore_available() && !self.live.active() && !locked_by_pack,
                 );
                 if !panel.status.is_empty() {
                     cursor -= 86;
@@ -1004,6 +1024,8 @@ impl Desktop {
             }
             Page::Theme => {
                 let panel = &self.theme;
+                let locks = self.locks();
+                let individual_unlocked = !locks.lock_individuals;
                 for (setting, y, light_id, dark_id) in [
                     (ThemeSetting::Apps, 125, theme::APPS_LIGHT, theme::APPS_DARK),
                     (
@@ -1014,7 +1036,7 @@ impl Desktop {
                     ),
                 ] {
                     let current = panel.current(setting);
-                    let editable = panel.editable(setting);
+                    let editable = panel.editable(setting) && individual_unlocked;
                     let is_light = current == Some(ThemeValue::Mode(Some(1)));
                     let is_dark = current == Some(ThemeValue::Mode(Some(0)));
                     let pending = panel.row(setting).is_some_and(|row| row.pending);
@@ -1046,7 +1068,30 @@ impl Desktop {
                     "Chọn",
                     Rect(left + width - 74, 232, 62, 32),
                     Style::Tonal(Surface::Card),
-                    panel.editable(ThemeSetting::Accent),
+                    panel.editable(ThemeSetting::Accent) && individual_unlocked,
+                );
+                let pack = &self.theme_pack;
+                let pack_ready = pack.supported && !pack.busy() && !locks.lock_pack;
+                add(
+                    theme_pack::PICK_FILE,
+                    "Chọn .theme",
+                    Rect(left + width - 344, 304, 102, 32),
+                    Style::Tonal(Surface::Card),
+                    pack_ready,
+                );
+                add(
+                    theme_pack::APPLY,
+                    "Áp dụng gói",
+                    Rect(left + width - 234, 304, 102, 32),
+                    Style::Filled(Surface::Card),
+                    pack_ready,
+                );
+                add(
+                    theme_pack::RESTORE,
+                    "Khôi phục gói",
+                    Rect(left + width - 124, 304, 108, 32),
+                    Style::Outlined(Surface::Card),
+                    pack_ready && pack.active(),
                 );
                 let mut cursor = right_edge - 82;
                 add(
@@ -1054,7 +1099,7 @@ impl Desktop {
                     "Áp dụng",
                     Rect(cursor, btn_y, 82, 32),
                     Style::Filled(Surface::Card),
-                    panel.applies_color(),
+                    panel.applies_color() && individual_unlocked,
                 );
                 cursor -= 100;
                 add(
@@ -1062,7 +1107,7 @@ impl Desktop {
                     "Khôi phục",
                     Rect(cursor, btn_y, 92, 32),
                     Style::Outlined(Surface::Card),
-                    panel.can_restore_any(),
+                    panel.can_restore_any() && individual_unlocked,
                 );
                 if panel.has_details() {
                     cursor -= 86;
@@ -1077,7 +1122,8 @@ impl Desktop {
             }
             Page::Cursors => {
                 let panel = &self.cursors;
-                let editable = panel.editable(false);
+                let locked_by_pack = self.locks().lock_individuals;
+                let editable = panel.editable(locked_by_pack);
                 add(
                     cursors::PICK_SCHEME,
                     "Chọn bộ",
@@ -1112,7 +1158,7 @@ impl Desktop {
                     "Áp dụng",
                     Rect(cursor, btn_y, 82, 32),
                     Style::Filled(Surface::Card),
-                    panel.can_apply(false),
+                    panel.can_apply(locked_by_pack),
                 );
                 cursor -= 100;
                 add(
@@ -1120,7 +1166,7 @@ impl Desktop {
                     "Khôi phục",
                     Rect(cursor, btn_y, 92, 32),
                     Style::Outlined(Surface::Card),
-                    panel.can_restore(false),
+                    panel.can_restore(locked_by_pack),
                 );
                 if panel.has_details() {
                     cursor -= 86;
@@ -1203,7 +1249,10 @@ impl Desktop {
                         "Bật hình nền động",
                         Rect(right_edge - 143, btn_y, 143, 32),
                         Style::Filled(Surface::Card),
-                        editable && live.source.is_some() && !self.wallpaper.busy(),
+                        editable
+                            && live.source.is_some()
+                            && !self.wallpaper.busy()
+                            && !self.theme_pack.busy(),
                     );
                 }
             }
@@ -1431,6 +1480,11 @@ impl Desktop {
             if page == Page::Start && self.start.refresh(window) {
                 self.layout(window);
             }
+            if matches!(page, Page::Wallpaper | Page::Theme | Page::Cursors)
+                && self.theme_pack.refresh(window)
+            {
+                self.layout(window);
+            }
             if page == Page::Wallpaper {
                 self.wallpaper.refresh(window);
                 self.layout(window);
@@ -1544,8 +1598,10 @@ impl Desktop {
                 } else {
                     id
                 };
-                if self.live.active()
-                    && matches!(effective_id, wallpaper::APPLY | wallpaper::RESTORE)
+                if (self.live.active() || self.locks().lock_individuals)
+                    && effective_id != wallpaper::DETAILS
+                    && (self.locks().lock_individuals
+                        || matches!(effective_id, wallpaper::APPLY | wallpaper::RESTORE))
                 {
                     return;
                 }
@@ -1567,14 +1623,41 @@ impl Desktop {
                 }
             }
             id if self.page == Page::Theme && theme::COMMANDS.contains(&id) => {
+                if self.locks().lock_individuals && id != theme::DETAILS {
+                    return;
+                }
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
                     self.theme.command(window, button.window, id);
                     self.layout(window);
                 }
             }
+            id if self.page == Page::Theme && theme_pack::COMMANDS.contains(&id) => {
+                if self.locks().lock_pack || self.theme_pack.busy() {
+                    return;
+                }
+                match id {
+                    theme_pack::PICK_FILE => self.theme_pack.pick_file(window),
+                    theme_pack::APPLY => {
+                        let selected = self.theme_pack.selected_file.clone();
+                        let name = selected
+                            .as_ref()
+                            .and_then(|path| path.file_stem())
+                            .map(|stem| stem.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "CustomizeWindows".into());
+                        self.pending_pack_apply = Some((name, selected, self.theme.draft));
+                    }
+                    theme_pack::RESTORE => {
+                        self.theme_pack.restore(window);
+                    }
+                    _ => {}
+                }
+                self.layout(window);
+            }
             id if self.page == Page::Cursors && cursors::COMMANDS.contains(&id) => {
+                let locked_by_pack = self.locks().lock_individuals;
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.cursors.command(window, button.window, id, false);
+                    self.cursors
+                        .command(window, button.window, id, locked_by_pack);
                     self.layout(window);
                 }
             }
@@ -1595,7 +1678,11 @@ impl Desktop {
                             Err(error) => self.live.message = error.to_string(),
                         }
                     }
-                    live::START if !self.wallpaper.busy() && !self.exit_after_operation => {
+                    live::START
+                        if !self.wallpaper.busy()
+                            && !self.theme_pack.busy()
+                            && !self.exit_after_operation =>
+                    {
                         self.live.start(window);
                     }
                     live::STOP => self.live.stop(window, "Đã tắt hình nền động."),
@@ -1949,6 +2036,8 @@ unsafe extern "system" fn window_proc(
     let mut theme_conflict = None;
     let mut start_conflict = None;
     let mut cursors_conflict = None;
+    let mut theme_pack_conflict = None;
+    let mut pack_apply_prompt = None;
     let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
@@ -1979,6 +2068,10 @@ unsafe extern "system" fn window_proc(
             }
             if msg == CURSORS_FINISHED {
                 CURSORS_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == THEME_PACK_FINISHED {
+                THEME_PACK_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
             if msg == LIVE_EVENT {
@@ -2026,6 +2119,7 @@ unsafe extern "system" fn window_proc(
             WM_CREATE => {
                 desktop.tray_icon(window, true);
                 desktop.taskbar.refresh();
+                desktop.theme_pack.refresh(window);
                 Some(if desktop.layout(window) { 0 } else { -1 })
             }
             WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
@@ -2236,6 +2330,29 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
+            THEME_PACK_FINISHED => {
+                let conflict = desktop.theme_pack.finish();
+                desktop.refresh_appearance(window);
+                if let Some(mode) = &desktop.desktop_mode {
+                    mode.refresh_palette();
+                }
+                if matches!(
+                    desktop.page,
+                    Page::Theme | Page::Wallpaper | Page::Cursors | Page::LiveWallpaper
+                ) {
+                    if desktop.page == Page::Theme {
+                        desktop.theme.refresh(window);
+                    }
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the GUI state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                } else if !desktop.exit_after_operation {
+                    theme_pack_conflict = conflict;
+                }
+                Some(0)
+            }
             LIVE_EVENT => {
                 desktop.live.event(window);
                 if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper) {
@@ -2419,6 +2536,7 @@ unsafe extern "system" fn window_proc(
                         && button.visible
                 }) {
                     desktop.command(window, id);
+                    pack_apply_prompt = desktop.pending_pack_apply.take();
                 }
                 Some(0)
             }
@@ -2509,6 +2627,10 @@ unsafe extern "system" fn window_proc(
     if owns_state && CURSORS_COMPLETION_DEFERRED.replace(false) {
         // SAFETY: The outer dispatcher released the borrow and owns the window.
         unsafe { PostMessageW(window, CURSORS_FINISHED, 0, 0) };
+    }
+    if owns_state && THEME_PACK_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the borrow and owns the window.
+        unsafe { PostMessageW(window, THEME_PACK_FINISHED, 0, 0) };
     }
     if owns_state {
         // SAFETY: The outer callback released the GUI state after modal reentry.
@@ -2604,6 +2726,45 @@ unsafe extern "system" fn window_proc(
             if !desktop.exit_after_operation
                 && desktop.cursors.continue_conflict(window, conflict)
                 && desktop.page == Page::Cursors
+            {
+                desktop.layout(window);
+            }
+        });
+    }
+    if let Some((_name, file, accent_draft)) =
+        pack_apply_prompt.filter(|(name, _, _)| theme_pack::confirm_apply_scope(window, name))
+    {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation && !desktop.locks().lock_pack {
+                let started = match file {
+                    Some(path) => desktop.theme_pack.apply_file(window, path),
+                    None => desktop.theme_pack.apply_current(window, accent_draft),
+                };
+                if started && desktop.page == Page::Theme {
+                    desktop.layout(window);
+                }
+            }
+        });
+    }
+    if let Some(conflict) =
+        theme_pack_conflict.filter(|_| theme_pack::confirm_restore_conflict(window))
+    {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation
+                && desktop.theme_pack.continue_conflict(window, conflict)
+                && desktop.page == Page::Theme
             {
                 desktop.layout(window);
             }
@@ -2731,6 +2892,8 @@ pub(super) fn run() -> io::Result<()> {
                 wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
                 icons: icons::Panel::new(super::icons::supported(build)),
                 theme: theme::Panel::new(super::theme::supported(build)),
+                theme_pack: theme_pack::Panel::new(super::theme::supported(build)),
+                pending_pack_apply: None,
                 cursors: cursors::Panel::new(super::cursors::supported(build)),
                 live: LiveController::new(build),
                 advanced: advanced::Advanced::new(build),

@@ -5,4 +5,5 @@ pub mod start_settings;
 pub mod taskbar;
 pub mod taskbar_settings;
 pub mod theme;
+pub mod theme_pack;
 pub mod wallpaper;

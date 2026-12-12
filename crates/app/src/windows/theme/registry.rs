@@ -80,7 +80,7 @@ pub(in crate::windows) fn apps_dark() -> bool {
         == Some(0)
 }
 
-pub(super) fn available(setting: Setting) -> io::Result<()> {
+pub(in crate::windows) fn available(setting: Setting) -> io::Result<()> {
     availability(setting, policy_state()?).map_err(io::Error::other)
 }
 
@@ -154,7 +154,7 @@ fn missing(status: u32) -> bool {
     matches!(status, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
 }
 
-pub(super) fn read(setting: Setting) -> io::Result<Value> {
+pub(in crate::windows) fn read(setting: Setting) -> io::Result<Value> {
     match setting {
         Setting::Apps => read_mode(APPS),
         Setting::System => read_mode(SYSTEM),
@@ -269,7 +269,7 @@ fn checked_dword(
     Ok(())
 }
 
-pub(super) fn write(
+pub(in crate::windows) fn write(
     setting: Setting,
     current: Value,
     value: Value,

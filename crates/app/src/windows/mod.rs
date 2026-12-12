@@ -9,6 +9,7 @@ mod start_settings;
 mod switch_event;
 mod taskbar_settings;
 mod theme;
+mod theme_pack;
 mod wallpaper;
 
 use std::cell::RefCell;

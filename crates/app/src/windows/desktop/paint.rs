@@ -1181,6 +1181,8 @@ impl Canvas {
 
         let note = if panel.busy() {
             "Đang xử lý hình nền…"
+        } else if desktop.locks().lock_individuals {
+            "Đang dùng gói chủ đề .theme. Khôi phục gói ở trang Chủ đề Windows trước khi sửa hình nền."
         } else if desktop.live.active() {
             "Tắt hình nền động trước khi áp dụng hoặc khôi phục hình nền tĩnh."
         } else if !panel.status.is_empty() {
@@ -1334,10 +1336,41 @@ impl Canvas {
             8,
         );
 
-        let (message, warning) = panel.banner_message();
+        // Row 4: Gói chủ đề .theme (y = 286, h = 72)
+        let pack_row = Rect(x, 286, width, 72);
+        self.surface_card(pack_row);
+        let pack_status = desktop.theme_pack.status_line();
+        self.draw_setting_row_text(
+            pack_row,
+            "Gói chủ đề (.theme)",
+            Some(&pack_status),
+            356,
+            desktop.theme_pack.supported && !desktop.locks().lock_pack,
+        );
+
+        let (message, warning) = if desktop.locks().lock_individuals {
+            (
+                "Đang dùng gói chủ đề .theme. Bấm Khôi phục gói trước khi sửa riêng từng mục màu."
+                    .into(),
+                true,
+            )
+        } else if !desktop.theme_pack.message.is_empty() {
+            (
+                desktop
+                    .theme_pack
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .into(),
+                desktop.theme_pack.failed,
+            )
+        } else {
+            panel.banner_message()
+        };
         if !message.is_empty() {
             self.label(
-                Rect(x, 286, width, 20),
+                Rect(x, 366, width, 20),
                 &message,
                 12,
                 400,
@@ -1410,6 +1443,11 @@ impl Canvas {
         // Status / feedback line (y = 380, h = 20)
         let (status, warning) = if panel.busy() {
             ("Đang đọc hoặc ghi con trỏ chuột…", false)
+        } else if desktop.locks().lock_individuals {
+            (
+                "Đang dùng gói chủ đề .theme. Khôi phục gói ở trang Chủ đề Windows trước khi sửa con trỏ.",
+                true,
+            )
         } else if !panel.message.is_empty() {
             (panel.message.lines().next().unwrap_or(""), panel.failed)
         } else {
