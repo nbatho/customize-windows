@@ -1,7 +1,9 @@
 //! Optional AppBar and audio flyout. Resources are created on the first tray toggle.
 mod audio;
+mod drawer;
 mod media;
 mod palette;
+mod system;
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -27,6 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 use self::audio::{Change, Volume};
+use self::drawer::Tab;
 use self::media::{Action, Track};
 use self::palette::Palette;
 use super::open_shell_page;
@@ -42,24 +45,20 @@ macro_rules! figma_icon {
 const APPBAR: u32 = WM_APP + 1;
 const REFLOW: u32 = WM_APP + 2;
 const PALETTE_CHANGED: u32 = WM_APP + 3;
+const DRAWER_POINTER_LEFT: u32 = WM_APP + 4;
 const CLOCK: usize = 1;
 const AUDIO_REFRESH: usize = 2;
 const COLLECT: usize = 3;
 const BAR_HEIGHT: i32 = 48;
 const BAR_PADDING: i32 = 16;
-const ISLAND_HEIGHT: i32 = 40;
+const ISLAND_HEIGHT: i32 = 34;
 const BUTTON_HEIGHT: i32 = 30;
-const ISLAND_INSET: i32 = 8;
 const ISLAND_BUTTON_Y: i32 = (BAR_HEIGHT - BUTTON_HEIGHT) / 2;
-const BRAND_MARK_SIZE: i32 = 24;
-const LEFT_ISLAND_WIDTH: i32 = 80;
-const CENTER_ISLAND_WIDTH: i32 = 84;
-const CLOCK_WIDTH: i32 = 144;
-const STATUS_BUTTONS_WIDTH: i32 = 64;
-const STATUS_ICON_STEP: i32 = 34;
-const STATUS_DIVIDER_GAP: i32 = 9;
-const SYSTEM_SHORTCUTS_WIDTH: i32 = 3 * STATUS_ICON_STEP + 2 * STATUS_DIVIDER_GAP;
-const RIGHT_ISLAND_WIDTH: i32 = 2 * ISLAND_INSET + CLOCK_WIDTH + STATUS_BUTTONS_WIDTH;
+const LEFT_BASE_WIDTH: i32 = 124;
+const APP_BUTTON_WIDTH: i32 = 28;
+const CLOCK_WIDTH: i32 = 78;
+const NOW_PLAYING_WIDTH: i32 = 138;
+const STATUS_WIDTH: i32 = 94;
 const PANEL_WIDTH: i32 = 419;
 const PANEL_PADDING: i32 = 20;
 const PANEL_RADIUS: i32 = 28;
@@ -106,11 +105,10 @@ const FIND: i32 = 116;
 const QUERY: i32 = 117;
 const SUBMIT_QUERY: i32 = 118;
 const QUERY_HINT: &str = "Nhập tên hoặc nội dung tệp…";
-const BAR_APPS: i32 = 119;
-const BAR_FILES: i32 = 120;
-const BAR_WIFI: i32 = 121;
-const BAR_VOLUME: i32 = 122;
-const BAR_POWER: i32 = 123;
+const BAR_START: i32 = 119;
+const BAR_CLOCK: i32 = 120;
+const BAR_MEDIA: i32 = 121;
+const BAR_WINDOW: [i32; system::WINDOW_LIMIT] = [122, 123, 124];
 const SEARCH_LINKS: [(i32, *const u16, &str); 2] = [
     (APPS, w!("Ứng dụng"), "shell:AppsFolder"),
     (FILES, w!("Tài liệu"), "shell:Personal"),
@@ -234,21 +232,26 @@ impl Mode {
             palette_dirty: false,
             media_pending: false,
             command_pending: false,
-            search_open: false,
+            view: PanelView::Quick,
             volume: None,
             track: None,
             media_status: "Đang tìm trình phát…",
             volume_error: false,
             time: time_text(),
+            windows: system::app_windows(),
+            battery: system::battery(),
+            usage: system::Usage::default(),
             clock_ticks: 0,
         };
         state.create_controls()?;
+        state.label_window_buttons();
         state.register()?;
         state.dock()?;
         std::thread::Builder::new()
             .name("desktop-mode".into())
             .spawn(move || worker(input, output))?;
         state.request_palette();
+        state.request_media(None);
         // SAFETY: The bar is owned by this GUI thread and its clock timer is scoped to it.
         if unsafe { SetTimer(bar, CLOCK, 5_000, None) } == 0 {
             return Err(io::Error::last_os_error());
@@ -339,12 +342,15 @@ struct State {
     palette_dirty: bool,
     media_pending: bool,
     command_pending: bool,
-    search_open: bool,
+    view: PanelView,
     volume: Option<Volume>,
     track: Option<Track>,
     media_status: &'static str,
     volume_error: bool,
     time: String,
+    windows: Vec<system::AppWindow>,
+    battery: Option<u8>,
+    usage: system::Usage,
     clock_ticks: u8,
 }
 
@@ -352,12 +358,21 @@ struct State {
 struct BarLayout {
     left: Option<RECT>,
     center: Option<RECT>,
+    media: Option<RECT>,
     right: RECT,
-    system_shortcuts: bool,
+    windows: usize,
+    compact_status: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelView {
+    Quick,
+    Search,
+    Drawer(Tab),
 }
 
 impl BarLayout {
-    fn new(window: HWND, width: i32, height: i32) -> Self {
+    fn new(window: HWND, width: i32, height: i32, windows: usize, drawer_open: bool) -> Self {
         let px = |units| scale(window, units);
         let padding = px(BAR_PADDING);
         let top = (height - px(ISLAND_HEIGHT)) / 2;
@@ -367,30 +382,34 @@ impl BarLayout {
             top,
             bottom: height - top,
         };
-        let right_edge = width - padding;
-        let system_shortcuts = width >= px(840);
-        let right_width = RIGHT_ISLAND_WIDTH
-            + if system_shortcuts {
-                SYSTEM_SHORTCUTS_WIDTH
-            } else {
-                0
-            };
-        let right_start = (right_edge - px(right_width)).max(padding);
-        let center_start = (width - px(CENTER_ISLAND_WIDTH)) / 2;
-        let center_end = center_start + px(CENTER_ISLAND_WIDTH);
-        let left_end = padding + px(LEFT_ISLAND_WIDTH);
+        let right_edge = (width - padding).max(1);
+        let compact_status = width < px(320);
+        let right_start = (right_edge - px(if compact_status { 36 } else { STATUS_WIDTH })).max(0);
+        let center_start = (width - px(CLOCK_WIDTH)) / 2;
+        let center_end = center_start + px(CLOCK_WIDTH);
+        let gap = px(CHIP_GAP);
+        let center =
+            (!drawer_open && center_start >= padding + gap && center_end + gap <= right_start)
+                .then(|| island(center_start, center_end));
+        let left_limit = center.map_or(right_start, |rect| rect.left) - gap;
+        let left_end = padding + px(LEFT_BASE_WIDTH);
+        let windows = windows.min(((left_limit - left_end) / px(APP_BUTTON_WIDTH)).max(0) as usize);
+        let left_end = left_end + px(APP_BUTTON_WIDTH * windows as i32);
+        let media_start = left_end + gap;
+        let media_end = media_start + px(NOW_PLAYING_WIDTH);
         Self {
-            left: (left_end + px(CHIP_GAP) <= right_start).then(|| island(padding, left_end)),
-            center: (center_start >= left_end + px(CHIP_GAP)
-                && center_end + px(CHIP_GAP) <= right_start)
-                .then(|| island(center_start, center_end)),
+            left: (left_end <= left_limit).then(|| island(padding, left_end)),
+            center,
+            media: (!drawer_open && media_end <= left_limit)
+                .then(|| island(media_start, media_end)),
             right: island(right_start, right_edge),
-            system_shortcuts,
+            windows,
+            compact_status,
         }
     }
 
     fn islands(&self) -> impl Iterator<Item = RECT> {
-        [self.left, self.center, Some(self.right)]
+        [self.left, self.media, self.center, Some(self.right)]
             .into_iter()
             .flatten()
     }
@@ -524,13 +543,11 @@ impl State {
                     "Không xác minh được vị trí thanh desktop.",
                 ));
             }
-            let width = data.rc.right - data.rc.left;
-            let layout = BarLayout::new(self.bar, width, height);
-            set_bar_region(self.bar, &layout)?;
-            self.bar_layout = layout;
             self.docked = Some(data.rc);
-            self.place_bar_buttons();
-            InvalidateRect(self.bar, null(), 0);
+            if let Err(error) = self.update_bar_layout() {
+                self.docked = None;
+                return Err(error);
+            }
             if IsWindowVisible(self.panel) != 0 {
                 self.position_panel();
             }
@@ -538,47 +555,65 @@ impl State {
         Ok(())
     }
 
+    fn update_bar_layout(&mut self) -> io::Result<()> {
+        let Some(rect) = self.docked else {
+            return Ok(());
+        };
+        let layout = BarLayout::new(
+            self.bar,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            self.windows.len(),
+            matches!(self.view, PanelView::Drawer(_)),
+        );
+        set_bar_region(self.bar, &layout)?;
+        self.bar_layout = layout;
+        self.place_bar_buttons();
+        // SAFETY: The bar and its children are owned by this thread.
+        unsafe {
+            RedrawWindow(
+                self.bar,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            )
+        };
+        Ok(())
+    }
+
     fn place_bar_buttons(&self) {
         let px = |units| scale(self.bar, units);
         let layout = &self.bar_layout;
         let left = layout.left.map(|rect| rect.left);
-        let center = layout.center.map(|rect| rect.left);
-        let right = layout.right.right;
-        let first_shortcut = right
-            - px(ISLAND_INSET + STATUS_BUTTONS_WIDTH + SYSTEM_SHORTCUTS_WIDTH - STATUS_DIVIDER_GAP);
-        for (id, x) in [
-            (FIND, left.map(|x| x + px(42))),
-            (BAR_FILES, center.map(|x| x + px(ISLAND_INSET))),
-            (BAR_APPS, center.map(|x| x + px(46))),
-            (BAR_WIFI, layout.system_shortcuts.then_some(first_shortcut)),
+        let status_width = if layout.compact_status {
+            32
+        } else {
+            STATUS_WIDTH - 6
+        };
+        let static_buttons = [
+            (BAR_START, left.map(|x| x + px(4)), 30),
+            (FIND, left.map(|x| x + px(34)), 80),
             (
-                BAR_VOLUME,
-                layout
-                    .system_shortcuts
-                    .then_some(first_shortcut + px(STATUS_ICON_STEP)),
+                BAR_CLOCK,
+                layout.center.map(|r| r.left + px(3)),
+                CLOCK_WIDTH - 6,
             ),
             (
-                BAR_POWER,
-                layout
-                    .system_shortcuts
-                    .then_some(first_shortcut + px(2 * STATUS_ICON_STEP)),
+                BAR_MEDIA,
+                layout.media.map(|r| r.left + px(3)),
+                NOW_PLAYING_WIDTH - 6,
             ),
-            (
-                NOTIFICATIONS,
-                (right - layout.right.left >= px(94))
-                    .then(|| right - px(ISLAND_INSET + STATUS_BUTTONS_WIDTH)),
-            ),
-            (SOUND, Some(right - px(ISLAND_INSET + BUTTON_HEIGHT))),
-        ] {
+            (SOUND, Some(layout.right.left + px(3)), status_width),
+        ];
+        let windows = BAR_WINDOW.into_iter().enumerate().map(|(index, id)| {
+            let x = left
+                .filter(|_| index < layout.windows)
+                .map(|x| x + px(LEFT_BASE_WIDTH - 7 + APP_BUTTON_WIDTH * index as i32));
+            (id, x, APP_BUTTON_WIDTH)
+        });
+        for (id, x, width) in static_buttons.into_iter().chain(windows) {
             if let Some(x) = x {
-                Self::place(
-                    self.bar,
-                    id,
-                    x,
-                    ISLAND_BUTTON_Y,
-                    BUTTON_HEIGHT,
-                    BUTTON_HEIGHT,
-                );
+                Self::place(self.bar, id, x, ISLAND_BUTTON_Y, width, BUTTON_HEIGHT);
             }
             // SAFETY: The control belongs to this thread's AppBar.
             unsafe {
@@ -595,12 +630,9 @@ impl State {
         // Each numeric HMENU is a child control ID, not a menu handle.
         let controls = [
             (self.bar, FIND, w!("Tìm kiếm")),
-            (self.bar, BAR_FILES, w!("Tài liệu")),
-            (self.bar, BAR_APPS, w!("Ứng dụng")),
-            (self.bar, BAR_WIFI, w!("Cài đặt Wi-Fi")),
-            (self.bar, BAR_VOLUME, w!("Điều khiển âm lượng")),
-            (self.bar, BAR_POWER, w!("Cài đặt nguồn")),
-            (self.bar, NOTIFICATIONS, w!("Cài đặt thông báo")),
+            (self.bar, BAR_START, w!("Ứng dụng Windows")),
+            (self.bar, BAR_CLOCK, w!("Tổng quan")),
+            (self.bar, BAR_MEDIA, w!("Phiên phát · Tổng quan")),
             (self.bar, SOUND, w!("Điều khiển nhanh")),
             (self.panel, SUBMIT_QUERY, w!("Tìm tệp")),
             (self.panel, DOWN, w!("−5%")),
@@ -609,14 +641,23 @@ impl State {
             (self.panel, PREVIOUS, w!("Bài trước")),
             (self.panel, PLAY, w!("Phát / Dừng")),
             (self.panel, NEXT, w!("Bài sau")),
+            (self.panel, NOTIFICATIONS, w!("Thông báo")),
         ];
+        let desktop_buttons = BAR_WINDOW
+            .into_iter()
+            .map(|id| (self.bar, id, w!("Ứng dụng đang mở")))
+            .chain(drawer::controls().map(|(id, name)| (self.panel, id, name)));
         let tiles = PANEL_LINKS
             .into_iter()
             .map(|(id, label, _)| (self.panel, id, label));
         let search_links = SEARCH_LINKS
             .into_iter()
             .map(|(id, label, _)| (self.panel, id, label));
-        for (parent, id, label) in tiles.chain(controls).chain(search_links) {
+        for (parent, id, label) in tiles
+            .chain(controls)
+            .chain(search_links)
+            .chain(desktop_buttons)
+        {
             let control = unsafe {
                 CreateWindowExW(
                     0,
@@ -697,34 +738,44 @@ impl State {
 
     fn position_panel(&self) {
         let Some(bar) = self.docked else { return };
-        let (width, height) = if self.search_open {
-            (SEARCH_PANEL_WIDTH, SEARCH_PANEL_HEIGHT)
-        } else {
-            (PANEL_WIDTH, PANEL_HEIGHT)
+        let radius = match self.view {
+            PanelView::Search => SEARCH_RADIUS,
+            PanelView::Quick => PANEL_RADIUS,
+            PanelView::Drawer(_) => drawer::RADIUS,
         };
-        let width = scale(self.bar, width);
+        let (width, height) = match self.view {
+            PanelView::Search => (SEARCH_PANEL_WIDTH, SEARCH_PANEL_HEIGHT),
+            PanelView::Quick => (PANEL_WIDTH, PANEL_HEIGHT),
+            PanelView::Drawer(_) => (self.drawer_width(), drawer::HEIGHT),
+        };
+        let width = scale(self.bar, width).min(bar.right - bar.left);
         let height = scale(self.bar, height);
+        let margin = scale(self.bar, BAR_PADDING);
+        let x = match self.view {
+            PanelView::Search => (bar.left + margin).min(bar.right - width),
+            PanelView::Quick => (bar.right - width - margin).max(bar.left),
+            PanelView::Drawer(_) => bar.left + (bar.right - bar.left - width) / 2,
+        };
         // SAFETY: The popup and controls are owned by this thread.
         unsafe {
             if SetWindowPos(
                 self.panel,
                 HWND_TOPMOST,
-                if self.search_open {
-                    bar.left + scale(self.bar, 16)
-                } else {
-                    bar.right - width - scale(self.bar, BAR_PADDING)
-                },
-                bar.bottom + scale(self.bar, 12),
+                x,
+                bar.bottom
+                    + scale(
+                        self.bar,
+                        if matches!(self.view, PanelView::Drawer(_)) {
+                            0
+                        } else {
+                            7
+                        },
+                    ),
                 width,
                 height,
                 SWP_NOACTIVATE,
             ) != 0
             {
-                let radius = if self.search_open {
-                    SEARCH_RADIUS
-                } else {
-                    PANEL_RADIUS
-                };
                 let diameter = scale(self.panel, radius * 2);
                 let region = CreateRoundRectRgn(0, 0, width, height, diameter, diameter);
                 if !region.is_null() && SetWindowRgn(self.panel, region, 1) == 0 {
@@ -735,6 +786,13 @@ impl State {
         }
         let media_right = PANEL_WIDTH - PANEL_PADDING;
         for (id, x, y, width, height) in [
+            (
+                NOTIFICATIONS,
+                PANEL_WIDTH - PANEL_PADDING - BUTTON_HEIGHT,
+                16,
+                BUTTON_HEIGHT,
+                BUTTON_HEIGHT,
+            ),
             (WIFI, PANEL_PADDING, CONNECTIONS_Y, TILE_WIDTH, TILE_HEIGHT),
             (
                 BLUETOOTH,
@@ -819,7 +877,11 @@ impl State {
             unsafe {
                 ShowWindow(
                     GetDlgItem(self.panel, id),
-                    if self.search_open { SW_HIDE } else { SW_SHOWNA },
+                    if self.view == PanelView::Quick {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
                 );
             }
         }
@@ -852,46 +914,101 @@ impl State {
             unsafe {
                 ShowWindow(
                     GetDlgItem(self.panel, id),
-                    if self.search_open { SW_SHOWNA } else { SW_HIDE },
+                    if self.view == PanelView::Search {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
                 )
             };
         }
+        self.position_drawer_controls();
     }
 
-    fn show_panel(&mut self) {
-        self.search_open = false;
-        self.position_panel();
-        self.refresh_volume(None);
-        self.track = None;
-        self.media_status = "Đang tìm trình phát…";
-        self.request_media(None);
-        self.refresh_controls();
-        // SAFETY: The popup is shown because the user activated the bar button.
-        unsafe {
-            SetWindowTextW(self.panel, w!("Điều khiển nhanh"));
-            ShowWindow(self.panel, SW_SHOW);
-            SetForegroundWindow(self.panel);
-            SetFocus(GetDlgItem(self.panel, WIFI));
-            SetTimer(self.panel, AUDIO_REFRESH, 2_000, None);
+    fn drawer_width(&self) -> i32 {
+        let dpi = scale(self.bar, 96);
+        self.docked.map_or(drawer::WIDTH, |bar| {
+            let available = (bar.right - bar.left) * 96 / dpi;
+            drawer::WIDTH.min(available.max(1))
+        })
+    }
+
+    fn position_drawer_controls(&self) {
+        let tab = match self.view {
+            PanelView::Drawer(tab) => Some(tab),
+            _ => None,
+        };
+        let width = self.drawer_width();
+        let place = |id, rect: Option<Rect>| {
+            if let Some(Rect(x, y, w, h)) = rect {
+                Self::place(self.panel, id, scale(self.panel, x), y, w, h);
+            }
+            // SAFETY: The control was created as a child of this panel.
+            unsafe {
+                ShowWindow(
+                    GetDlgItem(self.panel, id),
+                    if rect.is_some() { SW_SHOWNA } else { SW_HIDE },
+                )
+            };
+        };
+        for (id, _) in drawer::controls() {
+            place(
+                id,
+                tab.and_then(|tab| drawer::control_rect(tab, id, width, self.windows.len())),
+            );
+        }
+        if let Some(tab) = tab {
+            for id in [PREVIOUS, PLAY, NEXT] {
+                place(id, drawer::control_rect(tab, id, width, self.windows.len()));
+            }
+            for (id, x) in [(APPS, width - 236), (FILES, width - 130)] {
+                place(
+                    id,
+                    (tab == Tab::Workspaces && width >= 420).then_some(Rect(x, 251, 100, 26)),
+                );
+            }
         }
     }
 
-    fn show_search(&mut self) {
-        self.search_open = true;
+    fn show_view(&mut self, view: PanelView, focus: i32) {
+        let move_bar =
+            matches!(self.view, PanelView::Drawer(_)) != matches!(view, PanelView::Drawer(_));
+        self.view = view;
+        if move_bar {
+            let _ = self.update_bar_layout();
+        }
         self.position_panel();
-        // SAFETY: The action originates from the top bar. Refresh only audio while its view is open.
+        if view != PanelView::Search {
+            self.refresh_volume(None);
+            self.request_media(None);
+        }
+        if view == PanelView::Drawer(Tab::Performance) {
+            self.usage = system::Usage::default();
+            self.usage.refresh();
+        }
+        // SAFETY: The popup and its controls belong to the current GUI thread.
         unsafe {
             KillTimer(self.panel, AUDIO_REFRESH);
-            SetWindowTextW(self.panel, w!("Tìm kiếm"));
+            SetWindowTextW(
+                self.panel,
+                match view {
+                    PanelView::Search => w!("Tìm kiếm"),
+                    PanelView::Quick => w!("Điều khiển nhanh"),
+                    PanelView::Drawer(_) => w!("Tổng quan Desktop"),
+                },
+            );
             InvalidateRect(self.panel, null(), 0);
             ShowWindow(self.panel, SW_SHOW);
             SetForegroundWindow(self.panel);
-            SetFocus(GetDlgItem(self.panel, QUERY));
+            SetFocus(GetDlgItem(self.panel, focus));
+            if view != PanelView::Search {
+                SetTimer(self.panel, AUDIO_REFRESH, 2_000, None);
+            }
         }
     }
 
-    fn search_files(&self) {
-        if !self.search_open {
+    fn search_files(&mut self) {
+        if self.view != PanelView::Search {
             return;
         }
         let mut buffer = [0u16; 513];
@@ -921,11 +1038,15 @@ impl State {
         open_shell_page(self.bar, &uri, "Windows không mở được kết quả tìm tệp.");
     }
 
-    fn hide_panel(&self) {
+    fn hide_panel(&mut self) {
         // SAFETY: The panel remains owned by this thread and its refresh timer stops while hidden.
         unsafe {
             KillTimer(self.panel, AUDIO_REFRESH);
             ShowWindow(self.panel, SW_HIDE);
+        }
+        if matches!(self.view, PanelView::Drawer(_)) {
+            self.view = PanelView::Quick;
+            let _ = self.update_bar_layout();
         }
     }
 
@@ -975,6 +1096,78 @@ impl State {
                 },
             );
             InvalidateRect(self.panel, null(), 0);
+            InvalidateRect(GetDlgItem(self.bar, BAR_MEDIA), null(), 0);
+            InvalidateRect(GetDlgItem(self.bar, SOUND), null(), 0);
+        }
+    }
+
+    fn refresh_windows(&mut self) {
+        let mut windows = system::app_windows();
+        windows.sort_by_key(|app| {
+            self.windows
+                .iter()
+                .position(|previous| previous.window == app.window)
+                .unwrap_or(usize::MAX)
+        });
+        let battery = system::battery();
+        if self.battery != battery {
+            self.battery = battery;
+            // SAFETY: The status button belongs to the AppBar.
+            unsafe { InvalidateRect(GetDlgItem(self.bar, SOUND), null(), 0) };
+        }
+        if self.windows != windows {
+            let changed_count = self.windows.len() != windows.len();
+            self.windows = windows;
+            self.label_window_buttons();
+            if changed_count {
+                let _ = self.update_bar_layout();
+                if self.view == PanelView::Drawer(Tab::Workspaces) {
+                    self.position_drawer_controls();
+                }
+            }
+        }
+    }
+
+    fn label_window_buttons(&self) {
+        for (index, id) in BAR_WINDOW.iter().copied().enumerate() {
+            let caption = self
+                .windows
+                .get(index)
+                .map_or("Ứng dụng đang mở", |app| app.caption.as_str());
+            let caption: Vec<u16> = caption.encode_utf16().chain([0]).collect();
+            // SAFETY: Both controls belong to this thread and the caption is NUL-terminated.
+            unsafe {
+                for (parent, id) in [(self.bar, id), (self.panel, drawer::WINDOWS[index])] {
+                    let button = GetDlgItem(parent, id);
+                    SetWindowTextW(button, caption.as_ptr());
+                    InvalidateRect(button, null(), 0);
+                }
+            }
+        }
+    }
+
+    fn track_text(&self) -> (&str, &str) {
+        match self.track.as_ref() {
+            Some(track) if !track.title.is_empty() => (track.title.as_str(), track.artist.as_str()),
+            Some(_) => ("Trình phát hiện tại", ""),
+            None => (self.media_status, ""),
+        }
+    }
+
+    fn close_drawer_outside(&mut self) {
+        if !matches!(self.view, PanelView::Drawer(_)) {
+            return;
+        }
+        let mut cursor = POINT::default();
+        let mut window = RECT::default();
+        // SAFETY: Both out buffers are sized, and coordinates are in screen pixels.
+        let outside = unsafe {
+            GetCursorPos(&mut cursor) != 0
+                && GetWindowRect(self.panel, &mut window) != 0
+                && PtInRect(&window, cursor) == 0
+        };
+        if outside {
+            self.hide_panel();
         }
     }
 
@@ -1067,20 +1260,23 @@ impl State {
             if window == self.bar {
                 self.paint_bar(dc);
             } else {
-                fill(dc, &area, self.palette.background);
-                let radius = if self.search_open {
-                    SEARCH_RADIUS
-                } else {
-                    PANEL_RADIUS
+                let (palette, radius) = match self.view {
+                    PanelView::Quick => (self.palette, PANEL_RADIUS),
+                    PanelView::Search => (self.palette, SEARCH_RADIUS),
+                    PanelView::Drawer(_) => (Palette::DRAWER, drawer::RADIUS),
                 };
+                fill(dc, &area, palette.background);
                 rounded(
                     dc,
                     &area,
                     scale(window, radius * 2),
-                    self.palette.panel,
-                    Some(self.palette.border),
+                    palette.panel,
+                    Some(palette.border),
                 );
-                self.paint_panel(dc, area.right);
+                match self.view {
+                    PanelView::Drawer(tab) => drawer::paint(self, dc, tab),
+                    _ => self.paint_panel(dc, area.right),
+                }
             }
             EndPaint(window, &paint);
         }
@@ -1100,52 +1296,23 @@ impl State {
                 Some(palette.border),
             );
         }
-        if let Some(left) = self.bar_layout.left {
-            let x = left.left + px(ISLAND_INSET);
-            let y = left.top + px((ISLAND_HEIGHT - BRAND_MARK_SIZE) / 2);
-            let mark = RECT {
-                left: x,
-                top: y,
-                right: x + px(BRAND_MARK_SIZE),
-                bottom: y + px(BRAND_MARK_SIZE),
-            };
-            rounded(dc, &mark, px(16), palette.accent, None);
-            draw_icon(
+        if let Some(left) = self
+            .bar_layout
+            .left
+            .filter(|_| self.bar_layout.windows != 0)
+        {
+            let x = left.left + px(LEFT_BASE_WIDTH - 9);
+            fill(
                 dc,
-                self.bar,
-                mark,
-                12,
-                figma_icon!("logo"),
-                palette.on_accent,
+                &RECT {
+                    left: x,
+                    top: left.top + px(10),
+                    right: x + px(1),
+                    bottom: left.bottom - px(10),
+                },
+                palette.border,
             );
         }
-        let mut clock = self.bar_layout.right;
-        clock.left += px(12);
-        clock.right -= px(ISLAND_INSET + STATUS_BUTTONS_WIDTH);
-        if self.bar_layout.system_shortcuts {
-            clock.right -= px(SYSTEM_SHORTCUTS_WIDTH);
-            for x in [
-                clock.right + px(3),
-                self.bar_layout.right.right - px(ISLAND_INSET + STATUS_BUTTONS_WIDTH + 5),
-            ] {
-                let separator = RECT {
-                    left: x,
-                    top: self.bar_layout.right.top + px(11),
-                    right: x + px(1),
-                    bottom: self.bar_layout.right.bottom - px(11),
-                };
-                fill(dc, &separator, palette.border);
-            }
-        }
-        label(
-            self.bar,
-            dc,
-            &mut clock,
-            &self.time,
-            (12, FW_MEDIUM),
-            palette.ink,
-            LabelPlacement::Text(DT_LEFT),
-        );
     }
 
     fn paint_panel(&self, dc: HDC, width: i32) {
@@ -1158,7 +1325,7 @@ impl State {
             right: width - px(inset),
             bottom: px(bottom),
         };
-        let title = if self.search_open {
+        let title = if self.view == PanelView::Search {
             "Tìm kiếm bằng Windows"
         } else {
             "Điều khiển nhanh"
@@ -1169,14 +1336,18 @@ impl State {
             &mut rect(
                 PANEL_PADDING,
                 PANEL_PADDING,
-                if self.search_open { 44 } else { 50 },
+                if self.view == PanelView::Search {
+                    44
+                } else {
+                    50
+                },
             ),
             title,
             (16, FW_SEMIBOLD),
             palette.ink,
             LabelPlacement::Text(DT_LEFT),
         );
-        if self.search_open {
+        if self.view == PanelView::Search {
             let mut query = rect(PANEL_PADDING, SEARCH_Y, SEARCH_Y + BUTTON_HEIGHT);
             query.right = query.left + px(SEARCH_WIDTH);
             rounded(dc, &query, px(24), palette.raised, Some(palette.border));
@@ -1236,11 +1407,7 @@ impl State {
         art.right = art.left + px(MEDIA_HEIGHT);
         rounded(dc, &art, px(24), palette.tonal, None);
         draw_icon(dc, window, art, 15, figma_icon!("music"), palette.quiet);
-        let (title, detail) = match self.track.as_ref() {
-            Some(track) if !track.title.is_empty() => (track.title.as_str(), track.artist.as_str()),
-            Some(_) => ("Trình phát hiện tại", ""),
-            None => (self.media_status, ""),
-        };
+        let (title, detail) = self.track_text();
         let mut title_row = rect(
             PANEL_PADDING + MEDIA_HEIGHT + GROUP_GAP,
             MEDIA_Y,
@@ -1279,28 +1446,52 @@ impl State {
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) {
         let mut area = item.rcItem;
-        let palette = self.palette;
+        let id = item.CtlID as i32;
+        let bar = matches!(id, FIND | BAR_START | BAR_CLOCK | BAR_MEDIA | SOUND)
+            || BAR_WINDOW.contains(&id);
+        let drawer = match self.view {
+            PanelView::Drawer(tab) if !bar => Some(tab),
+            _ => None,
+        };
+        let palette = if drawer.is_some() {
+            Palette::DRAWER
+        } else {
+            self.palette
+        };
         let pressed = item.itemState & ODS_SELECTED != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
         let hot = !disabled && HOT_BUTTON.with(|button| button.get() == item.hwndItem);
-        let id = item.CtlID as i32;
-        let bar = matches!(
-            id,
-            FIND | BAR_FILES | BAR_APPS | BAR_WIFI | BAR_VOLUME | BAR_POWER | NOTIFICATIONS | SOUND
-        );
         let media = matches!(id, PREVIOUS | PLAY | NEXT);
         let tile = matches!(id, WIFI | BLUETOOTH | VPN | NIGHT_LIGHT | POWER | DISPLAY);
         let behind = if bar { palette.island } else { palette.panel };
         // WS_CLIPCHILDREN leaves the control's corners for the owner-draw path.
         fill(item.hDC, &area, behind);
+        if let Some(active) = drawer {
+            if let Some(tab) = Tab::from_id(id) {
+                self.draw_drawer_tab(item, tab == active, hot || pressed);
+                return;
+            }
+            if id == drawer::VOLUME || id == drawer::TRACK {
+                self.draw_drawer_tile(item, hot || pressed);
+                return;
+            }
+        }
+        let window_index = BAR_WINDOW
+            .iter()
+            .position(|button| *button == id)
+            .or_else(|| drawer::WINDOWS.iter().position(|button| *button == id));
+        if let Some(index) = window_index {
+            self.draw_window_button(item, self.windows.get(index), bar, hot || pressed, palette);
+            return;
+        }
         let primary = !disabled
-            && (matches!(id, SOUND | PLAY | SUBMIT_QUERY)
+            && (matches!(id, PLAY | SUBMIT_QUERY)
                 || (id == MUTE && self.volume.is_some_and(|v| v.muted)));
         let (background, color) = if disabled {
             (palette.surface, palette.faint)
         } else if primary {
             (palette.accent, palette.on_accent)
-        } else if bar && id != BAR_FILES {
+        } else if bar {
             (palette.island, palette.quiet)
         } else if media {
             (palette.tonal, palette.ink)
@@ -1324,8 +1515,38 @@ impl State {
             background,
             stroke,
         );
+        if id == SOUND {
+            self.draw_status(item, color);
+            return;
+        }
+        if matches!(id, BAR_CLOCK | BAR_MEDIA) {
+            let (value, placement) = if id == BAR_CLOCK {
+                (self.time.as_str(), LabelPlacement::Text(DT_CENTER))
+            } else {
+                (
+                    self.track.as_ref().map_or("Trình phát", |track| {
+                        if track.title.is_empty() {
+                            "Trình phát"
+                        } else {
+                            track.title.as_str()
+                        }
+                    }),
+                    LabelPlacement::WithSymbol(figma_icon!("music")),
+                )
+            };
+            label(
+                item.hwndItem,
+                item.hDC,
+                &mut area,
+                value,
+                (12, FW_MEDIUM),
+                color,
+                placement,
+            );
+            return;
+        }
         let icon = self.button_symbol(id);
-        if let Some(icon) = icon.filter(|_| bar || media) {
+        if let Some(icon) = icon.filter(|_| matches!(id, BAR_START | NOTIFICATIONS) || media) {
             let size = match id {
                 PLAY => 18,
                 PREVIOUS | NEXT => 16,
@@ -1362,6 +1583,111 @@ impl State {
         );
     }
 
+    fn draw_status(&self, item: &DRAWITEMSTRUCT, color: COLORREF) {
+        let window = item.hwndItem;
+        let area = item.rcItem;
+        if self.bar_layout.compact_status {
+            draw_icon(item.hDC, window, area, 16, figma_icon!("quick"), color);
+            return;
+        }
+        let step = (area.right - area.left) / 3;
+        let muted = self.volume.is_some_and(|volume| volume.muted);
+        let volume = if muted {
+            include_bytes!("../../../assets/desktop/material-symbols/volume_off.bgra").as_slice()
+        } else {
+            figma_icon!("bar-volume")
+        };
+        for (index, icon) in [
+            figma_icon!("bar-wifi").as_slice(),
+            volume,
+            figma_icon!("bar-power"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let left = area.left + index as i32 * step;
+            let color = if index == 2 && self.battery.is_none() {
+                self.palette.faint
+            } else {
+                color
+            };
+            draw_icon(
+                item.hDC,
+                window,
+                RECT {
+                    left,
+                    right: left + step,
+                    ..area
+                },
+                16,
+                icon,
+                color,
+            );
+        }
+    }
+
+    fn draw_window_button(
+        &self,
+        item: &DRAWITEMSTRUCT,
+        app: Option<&system::AppWindow>,
+        bar: bool,
+        hot: bool,
+        p: Palette,
+    ) {
+        let Some(app) = app else { return };
+        let area = item.rcItem;
+        let px = |value| scale(item.hwndItem, value);
+        let focus = (item.itemState & ODS_FOCUS != 0).then_some(p.focus);
+        let surface = if bar { p.island } else { p.surface };
+        rounded(
+            item.hDC,
+            &area,
+            px(if bar { 12 } else { 30 }),
+            p.button_state(surface, p.ink, hot, false),
+            focus,
+        );
+        let size = px(if bar { 16 } else { 32 });
+        let x = (area.left + area.right - size) / 2;
+        let y = if bar {
+            area.top + px(4)
+        } else {
+            area.top + px(28)
+        };
+        app.draw_icon(item.hDC, x, y, size);
+        if bar {
+            let center = (area.left + area.right) / 2;
+            let half = if app.active { px(5) } else { px(2) };
+            rounded(
+                item.hDC,
+                &RECT {
+                    left: center - half,
+                    right: center + half,
+                    top: area.bottom - px(5),
+                    bottom: area.bottom - px(3),
+                },
+                px(2),
+                if app.active { p.accent } else { p.border },
+                None,
+            );
+        } else {
+            let mut caption = RECT {
+                left: area.left + px(10),
+                right: area.right - px(10),
+                top: area.top + px(76),
+                bottom: area.top + px(102),
+            };
+            label(
+                item.hwndItem,
+                item.hDC,
+                &mut caption,
+                &app.caption,
+                (14, FW_SEMIBOLD),
+                p.ink,
+                LabelPlacement::Text(DT_CENTER),
+            );
+        }
+    }
+
     fn button_symbol(&self, id: i32) -> Option<&'static [u8]> {
         macro_rules! symbol {
             ($name:literal) => {
@@ -1375,13 +1701,8 @@ impl State {
 
         Some(match id {
             FIND => figma_icon!("search"),
-            BAR_FILES => figma_icon!("folder"),
-            BAR_APPS => figma_icon!("apps"),
-            BAR_WIFI => figma_icon!("bar-wifi"),
-            BAR_VOLUME => figma_icon!("bar-volume"),
-            BAR_POWER => figma_icon!("bar-power"),
+            BAR_START => figma_icon!("apps"),
             NOTIFICATIONS => figma_icon!("notifications"),
-            SOUND => figma_icon!("quick"),
             WIFI => figma_icon!("wifi"),
             BLUETOOTH => figma_icon!("bluetooth"),
             VPN => figma_icon!("vpn"),
@@ -1442,9 +1763,14 @@ unsafe extern "system" fn button_hover(
                         InvalidateRect(window, null(), 0);
                     }
                 }
-                WM_MOUSELEAVE | WM_SHOWWINDOW if hot.get() == window => {
-                    hot.set(null_mut());
-                    InvalidateRect(window, null(), 0);
+                WM_MOUSELEAVE | WM_SHOWWINDOW => {
+                    if hot.get() == window {
+                        hot.set(null_mut());
+                        InvalidateRect(window, null(), 0);
+                    }
+                    if message == WM_MOUSELEAVE {
+                        PostMessageW(GetParent(window), DRAWER_POINTER_LEFT, 0, 0);
+                    }
                 }
                 WM_NCDESTROY => {
                     if hot.get() == window {
@@ -1509,7 +1835,6 @@ unsafe extern "system" fn paint_query_hint(
 
 fn time_text() -> String {
     let mut text = [0u16; 64];
-    let mut date = [0u16; 64];
     // SAFETY: Null locale and time use the current user's format and local time.
     let len = unsafe {
         GetTimeFormatEx(
@@ -1521,7 +1846,11 @@ fn time_text() -> String {
             text.len() as i32,
         )
     };
-    let time = String::from_utf16_lossy(&text[..len.saturating_sub(1).max(0) as usize]);
+    String::from_utf16_lossy(&text[..len.saturating_sub(1).max(0) as usize])
+}
+
+fn date_text() -> String {
+    let mut date = [0u16; 64];
     // SAFETY: Null locale and date use the user's locale and current date.
     // The format is a terminated UTF-16 literal and date is a writable buffer.
     let len = unsafe {
@@ -1535,13 +1864,7 @@ fn time_text() -> String {
             null(),
         )
     };
-    if len <= 1 {
-        return time;
-    }
-    format!(
-        "{time}  ·  {}",
-        String::from_utf16_lossy(&date[..len as usize - 1])
-    )
+    String::from_utf16_lossy(&date[..len.saturating_sub(1).max(0) as usize])
 }
 
 fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
@@ -1728,6 +2051,19 @@ unsafe extern "system" fn window_proc(
             WM_ACTIVATE if window == state.panel && wparam & 0xffff == WA_INACTIVE as usize => {
                 state.hide_panel();
             }
+            WM_MOUSEMOVE if window == state.panel && matches!(state.view, PanelView::Drawer(_)) => {
+                let mut tracking = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: The correctly sized tracking request belongs to the live panel HWND.
+                unsafe { TrackMouseEvent(&mut tracking) };
+            }
+            WM_MOUSELEAVE | DRAWER_POINTER_LEFT if window == state.panel => {
+                state.close_drawer_outside();
+            }
             WM_COMMAND
                 if window == state.panel
                     && wparam & 0xffff == QUERY as usize
@@ -1738,14 +2074,25 @@ unsafe extern "system" fn window_proc(
                 unsafe { InvalidateRect(lparam as HWND, null(), 1) };
             }
             WM_COMMAND if wparam >> 16 == BN_CLICKED as usize => match (wparam & 0xffff) as i32 {
-                SOUND | BAR_VOLUME if !state.fullscreen => state.show_panel(),
-                FIND if !state.fullscreen => state.show_search(),
+                SOUND | drawer::VOLUME if !state.fullscreen => {
+                    state.show_view(PanelView::Quick, WIFI)
+                }
+                FIND if !state.fullscreen => state.show_view(PanelView::Search, QUERY),
+                BAR_CLOCK | BAR_MEDIA if !state.fullscreen => {
+                    state.show_view(PanelView::Drawer(Tab::Overview), Tab::Overview.id());
+                }
+                drawer::TRACK if window == state.panel => {
+                    state.show_view(PanelView::Drawer(Tab::Media), Tab::Media.id());
+                }
                 SUBMIT_QUERY => state.search_files(),
-                NOTIFICATIONS => open_shell_page(
-                    state.bar,
-                    "ms-settings:notifications",
-                    "Windows không mở được Cài đặt thông báo.",
-                ),
+                NOTIFICATIONS => {
+                    state.hide_panel();
+                    open_shell_page(
+                        state.bar,
+                        "ms-settings:notifications",
+                        "Windows không mở được Cài đặt thông báo.",
+                    );
+                }
                 DOWN => state.refresh_volume(Some(Change::Step(-5))),
                 UP => state.refresh_volume(Some(Change::Step(5))),
                 MUTE => state.refresh_volume(Some(Change::Mute)),
@@ -1753,13 +2100,22 @@ unsafe extern "system" fn window_proc(
                 PLAY => state.request_media(Some(Action::Toggle)),
                 NEXT => state.request_media(Some(Action::Next)),
                 id => {
-                    let id = match id {
-                        BAR_FILES => FILES,
-                        BAR_APPS => APPS,
-                        BAR_WIFI => WIFI,
-                        BAR_POWER => POWER,
-                        id => id,
-                    };
+                    if let Some(tab) = Tab::from_id(id).filter(|_| window == state.panel) {
+                        state.show_view(PanelView::Drawer(tab), id);
+                        return Some(0);
+                    }
+                    let app_index = BAR_WINDOW
+                        .iter()
+                        .position(|control| *control == id)
+                        .or_else(|| drawer::WINDOWS.iter().position(|control| *control == id));
+                    if let Some(index) = app_index {
+                        if let Some(app) = state.windows.get(index).cloned() {
+                            state.hide_panel();
+                            app.activate();
+                        }
+                        return Some(0);
+                    }
+                    let id = if id == BAR_START { APPS } else { id };
                     let (_, _, target) = SEARCH_LINKS
                         .into_iter()
                         .chain(PANEL_LINKS)
@@ -1812,7 +2168,21 @@ unsafe extern "system" fn window_proc(
                 if state.time != current {
                     state.time = current;
                     // SAFETY: Invalidate the bar on the owning UI thread.
-                    unsafe { InvalidateRect(window, null(), 0) };
+                    unsafe {
+                        InvalidateRect(GetDlgItem(window, BAR_CLOCK), null(), 0);
+                        if state.view == PanelView::Drawer(Tab::Overview) {
+                            InvalidateRect(state.panel, null(), 0);
+                        }
+                    }
+                }
+                if message == WM_TIMER {
+                    state.refresh_windows();
+                    // SAFETY: The panel HWND belongs to this UI thread.
+                    if state.view == PanelView::Search
+                        || unsafe { IsWindowVisible(state.panel) } == 0
+                    {
+                        state.request_media(None);
+                    }
                 }
                 state.clock_ticks = (state.clock_ticks + 1) % 12;
                 if state.clock_ticks == 0 {
@@ -1825,6 +2195,9 @@ unsafe extern "system" fn window_proc(
                 if unsafe { IsWindowVisible(window) } != 0 {
                     state.refresh_volume(None);
                     state.request_media(None);
+                    if state.view == PanelView::Drawer(Tab::Performance) {
+                        state.usage.refresh();
+                    }
                 }
             }
             _ => return None,

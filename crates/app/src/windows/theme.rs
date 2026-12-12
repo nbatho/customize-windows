@@ -10,7 +10,7 @@ use windows_sys::w;
 
 use crate::windows::taskbar_settings::notify_shell;
 
-pub(super) use registry::{apps_dark, effective_color, high_contrast};
+pub(super) use registry::{apps_dark, high_contrast};
 
 pub(super) struct Row {
     pub value: Option<Value>,

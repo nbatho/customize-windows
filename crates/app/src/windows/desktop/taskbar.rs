@@ -37,6 +37,30 @@ pub(super) const fn label(setting: Setting) -> &'static str {
     }
 }
 
+pub(super) const fn ui_label(setting: Setting) -> &'static str {
+    match setting {
+        Setting::AutoHide => "Tự động ẩn",
+        Setting::Transparency => "Trong suốt",
+        Setting::Alignment => "Căn chỉnh",
+        Setting::Combine => "Gộp nút",
+        Setting::CombineSecondary => "Gộp nút màn hình phụ",
+        Setting::Search => "Ô tìm kiếm",
+        Setting::Widgets => "Nút Widget",
+        Setting::TaskView => "Nút Task View",
+    }
+}
+
+pub(super) fn select_label(setting: Setting, value: Option<Value>) -> String {
+    match (setting, value) {
+        (Setting::Alignment, Some(Value::Number(0))) => "Trái".into(),
+        (Setting::Alignment, Some(Value::Number(1))) => "Giữa".into(),
+        (Setting::Combine | Setting::CombineSecondary, Some(Value::Number(1))) => {
+            "Khi thanh đầy".into()
+        }
+        _ => value_label(setting, value),
+    }
+}
+
 pub(super) fn value_label(setting: Setting, value: Option<Value>) -> String {
     match (setting, value) {
         (_, Some(Value::On)) => "Bật".into(),
@@ -140,6 +164,21 @@ impl Panel {
 
     pub(super) fn changed(&self, setting: Setting) -> bool {
         self.drafts[setting as usize].is_some()
+    }
+
+    pub(super) fn unavailable_reason(&self, setting: Setting) -> Option<&str> {
+        if let Some(reason) = self.unavailable[setting as usize].as_deref() {
+            return Some(reason);
+        }
+        if setting == Setting::AutoHide && self.adaptive != Ok(false) {
+            return Some(
+                self.adaptive
+                    .as_ref()
+                    .err()
+                    .map_or("Đang có mốc tự ẩn tạm thời.", String::as_str),
+            );
+        }
+        None
     }
 
     pub(super) fn busy(&self) -> bool {

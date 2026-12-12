@@ -44,6 +44,22 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    pub const DRAWER: Self = Self {
+        background: rgb(0xfbf7f5),
+        island: rgb(0xefe4df),
+        panel: rgb(0xfbf7f5),
+        surface: rgb(0xefe4df),
+        raised: rgb(0xf2e9e5),
+        tonal: rgb(0xe4d2cb),
+        border: rgb(0xe5d2c9),
+        ink: rgb(0x2c2220),
+        quiet: rgb(0x6e5d58),
+        faint: rgb(0x786862),
+        accent: rgb(0x5c342b),
+        on_accent: rgb(0xffffff),
+        focus: rgb(0x5c342b),
+    };
+
     const DARK: Self = Self {
         background: rgb(m3::SURFACE),
         island: rgb(m3::LOW),

@@ -100,7 +100,7 @@ pub(super) fn hit_test(window: HWND, lparam: LPARAM) -> i32 {
     let viewport = Viewport::for_window(window);
     let x = f64::from(cursor.x) / viewport.scale;
     let y = f64::from(cursor.y) / viewport.scale;
-    if y < f64::from(CAPTION_HEIGHT) && x < f64::from(viewport.width - 116) {
+    if y < f64::from(CAPTION_HEIGHT) && x < f64::from(viewport.width - 130) {
         HTCAPTION as i32
     } else {
         HTCLIENT as i32
@@ -147,8 +147,8 @@ mod tests {
 
     #[test]
     fn sidebar_dips_follow_monitor_dpi_when_window_is_resized() {
-        for (dpi, expanded, collapsed) in [(96, 224, 64), (144, 336, 96), (192, 448, 128)] {
-            for (width, height) in [(820, 500), (1180, 660), (1920, 1080)] {
+        for (dpi, expanded, collapsed) in [(96, 232, 64), (144, 348, 96), (192, 464, 128)] {
+            for (width, height) in [(820, 500), (1200, 620), (1920, 1080)] {
                 let viewport = Viewport::from_client(width, height, dpi);
                 assert_eq!(viewport.dip_to_px(SIDEBAR_EXPANDED), expanded);
                 assert_eq!(viewport.dip_to_px(SIDEBAR_COLLAPSED), collapsed);

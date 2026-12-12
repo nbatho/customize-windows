@@ -31,7 +31,7 @@ pub(super) fn load() -> (u8, Theme) {
         Some([opacity @ MIN_OPACITY..=100, 0]) => (*opacity, Theme::Light),
         Some([opacity @ MIN_OPACITY..=100, 1]) => (*opacity, Theme::Dark),
         Some([opacity @ MIN_OPACITY..=100, 2]) => (*opacity, Theme::Windows),
-        _ => (82, Theme::Light),
+        _ => (100, Theme::Dark),
     }
 }
 

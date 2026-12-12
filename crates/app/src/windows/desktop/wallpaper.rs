@@ -49,13 +49,20 @@ const INTERVALS: [(u32, &str); 6] = [
 
 pub(super) fn position_label(position: Position) -> &'static str {
     match position {
-        Position::Center => "Căn giữa",
-        Position::Tile => "Lặp ảnh",
+        Position::Center => "Giữa",
+        Position::Tile => "Lát",
         Position::Stretch => "Kéo giãn",
         Position::Fit => "Vừa khung",
         Position::Fill => "Lấp đầy",
         Position::Span => "Trải rộng",
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveSource {
+    Picture,
+    Slideshow,
+    Solid,
 }
 
 pub(super) struct Panel {
@@ -169,6 +176,20 @@ impl Panel {
         self.changes
             .position
             .or_else(|| self.view.as_ref().map(|view| view.state.layout.position))
+    }
+
+    pub(super) fn active_source(&self) -> ActiveSource {
+        match (
+            &self.changes.source,
+            self.view.as_ref().map(|view| &view.state.source),
+        ) {
+            (Some(SourceChoice::Slideshow(_)), _) => ActiveSource::Slideshow,
+            (Some(SourceChoice::Picture { .. }), _) => ActiveSource::Picture,
+            (None, _) if self.changes.color.is_some() => ActiveSource::Solid,
+            (None, Some(Source::Slideshow(_))) => ActiveSource::Slideshow,
+            (None, Some(Source::Solid)) => ActiveSource::Solid,
+            _ => ActiveSource::Picture,
+        }
     }
 
     pub(super) fn slide(&self) -> Option<&Slideshow> {

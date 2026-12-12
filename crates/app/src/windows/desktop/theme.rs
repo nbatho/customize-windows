@@ -1,15 +1,17 @@
 use std::io;
 use std::mem::size_of;
+use std::ptr::null_mut;
 use std::thread::{self, JoinHandle};
 
 use customize_windows_core::theme::{Accent, Choice, Setting, Value};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
-    PostMessageW,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetWindowRect, IDYES, MB_DEFBUTTON2,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_STRING, MessageBoxW, PostMessageW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu,
 };
 use windows_sys::w;
 
@@ -29,7 +31,8 @@ pub(super) const COLOR_RESTORE: usize = 178;
 pub(super) const REFRESH: usize = 179;
 pub(super) const SETTINGS: usize = 180;
 pub(super) const DETAILS: usize = 181;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = APPS_LIGHT..=DETAILS;
+pub(super) const RESTORE_ANY: usize = 182;
+pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = APPS_LIGHT..=RESTORE_ANY;
 
 pub(super) struct Panel {
     pub supported: bool,
@@ -80,6 +83,19 @@ impl Panel {
             && self
                 .row(setting)
                 .is_some_and(|row| row.unavailable.is_none())
+    }
+
+    pub(super) fn restorable_settings(&self) -> Vec<Setting> {
+        Setting::ALL
+            .into_iter()
+            .filter(|&setting| {
+                self.editable(setting) && self.row(setting).is_some_and(|row| row.restore)
+            })
+            .collect()
+    }
+
+    pub(super) fn can_restore_any(&self) -> bool {
+        !self.restorable_settings().is_empty()
     }
 
     pub(super) fn applies_color(&self) -> bool {
@@ -181,9 +197,7 @@ impl Panel {
     }
 
     pub(super) fn finish(&mut self) -> Option<Conflict> {
-        let Some((reset, clear_message, worker)) = self.operation.take() else {
-            return None;
-        };
+        let (reset, clear_message, worker) = self.operation.take()?;
         match worker.join() {
             Ok(result) => {
                 self.view = result.view;
@@ -236,7 +250,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn command(&mut self, window: HWND, id: usize) {
+    pub(super) fn command(&mut self, window: HWND, button: HWND, id: usize) {
         match id {
             APPS_LIGHT | APPS_DARK => self.set_mode(window, Setting::Apps, id == APPS_LIGHT),
             SYSTEM_LIGHT | SYSTEM_DARK => {
@@ -249,6 +263,46 @@ impl Panel {
                     _ => Setting::Accent,
                 };
                 self.start(window, Job::Restore(setting), true);
+            }
+            RESTORE_ANY => {
+                let restorable = self.restorable_settings();
+                if restorable.len() == 1 {
+                    self.start(window, Job::Restore(restorable[0]), true);
+                } else if restorable.len() > 1 {
+                    // SAFETY: Temporary popup menu resources are owned by this UI thread.
+                    let chosen = unsafe {
+                        let menu = CreatePopupMenu();
+                        if menu.is_null() {
+                            None
+                        } else {
+                            for (index, setting) in restorable.iter().enumerate() {
+                                let text = wide(&format!("Khôi phục {}", setting.label()));
+                                AppendMenuW(menu, MF_STRING, index + 1, text.as_ptr());
+                            }
+                            let mut anchor = RECT::default();
+                            let picked = if GetWindowRect(button, &mut anchor) != 0 {
+                                TrackPopupMenu(
+                                    menu,
+                                    TPM_RETURNCMD | TPM_NONOTIFY,
+                                    anchor.left,
+                                    anchor.top,
+                                    0,
+                                    window,
+                                    null_mut(),
+                                )
+                            } else {
+                                0
+                            };
+                            DestroyMenu(menu);
+                            (picked as usize)
+                                .checked_sub(1)
+                                .and_then(|idx| restorable.get(idx).copied())
+                        }
+                    };
+                    if let Some(setting) = chosen {
+                        self.start(window, Job::Restore(setting), true);
+                    }
+                }
             }
             COLOR => {
                 let initial = self

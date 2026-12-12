@@ -23,6 +23,9 @@ use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
 use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -48,7 +51,7 @@ use super::taskbar_settings::Settings;
 use super::{advanced_events, reveal};
 use fast::FastReveal;
 use frame::Viewport;
-use paint::{Canvas, Rect, SidebarPalette, Style};
+use paint::{Canvas, CaptionKind, Rect, SidebarPalette, Style, Surface, SwitchNote};
 use taskbar::{Action, Panel};
 
 const CLASS: *const u16 = w!("CustomizeWindows.Desktop");
@@ -67,21 +70,20 @@ pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
 pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
 pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const CLOCK_TIMER_FAILED: u32 = WM_APP + 15;
-const WIDTH: i32 = 1180;
-const HEIGHT: i32 = 660;
-const CAPTION_HEIGHT: i32 = 44;
-const SIDEBAR_EXPANDED: i32 = 224;
+const WIDTH: i32 = 1200;
+const HEIGHT: i32 = 620;
+const CAPTION_HEIGHT: i32 = 48;
+const FOOTER_HEIGHT: i32 = 52;
+const SIDEBAR_EXPANDED: i32 = 232;
 const SIDEBAR_COLLAPSED: i32 = 64;
-const SIDEBAR_INSET: i32 = 8;
-const SIDEBAR_TOP: i32 = CAPTION_HEIGHT + 16;
-const SIDEBAR_TOGGLE_SIZE: i32 = 32;
-const NAV_ROW_TOP: i32 = CAPTION_HEIGHT + 64;
-const NAV_ROW_HEIGHT: i32 = 40;
-const NAV_ROW_GAP: i32 = 4;
+const SIDEBAR_INSET: i32 = 12;
+const NAV_ROW_TOP: i32 = 62;
+const NAV_ROW_HEIGHT: i32 = 44;
+const NAV_ROW_GAP: i32 = 2;
 const TRAY_ICON_ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const SLIDER_WIDTH: i32 = 200;
-const SLIDER_Y: i32 = 148;
+const SLIDER_Y: i32 = 304;
 const MIN_OPACITY: u8 = 20;
 
 const NAV: usize = 100;
@@ -134,6 +136,8 @@ const TOGGLE_DESKTOP_MODE: usize = 222;
 const OPEN_START_SETTINGS: usize = 223;
 const OPEN_NOTIFICATION_SETTINGS: usize = 224;
 const OPEN_EXPLORER: usize = 225;
+const WALLPAPER_PICK_FILE: usize = 226;
+const APPLY_APPEARANCE: usize = 227;
 
 const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (NAV, "Taskbar", Page::Taskbar),
@@ -418,7 +422,7 @@ impl Desktop {
     }
 
     fn slider_x(&self, viewport: &Viewport) -> i32 {
-        self.left(viewport) + 256
+        (viewport.width - 336).max(self.left(viewport) + 190)
     }
 
     fn save_appearance(&mut self) {
@@ -449,7 +453,7 @@ impl Desktop {
         unsafe {
             InvalidateRect(window, null(), 0);
             for button in &self.buttons {
-                if matches!(button.style, Style::Collapse | Style::Nav(_)) {
+                if matches!(button.style, Style::Brand | Style::Nav(_)) {
                     InvalidateRect(button.window, null(), 0);
                 }
             }
@@ -499,20 +503,6 @@ impl Desktop {
             self.taskbar
                 .details
                 .push("Đã tắt hiện Taskbar sau Alt+Tab vì tự ẩn chưa sẵn sàng.".into());
-        }
-    }
-
-    fn alt_tab_status(&self) -> &'static str {
-        if self.switch_event.is_some() {
-            "Bật · Thử nghiệm"
-        } else if !self.fast.supported() {
-            "Bản dựng chưa hỗ trợ"
-        } else if self.taskbar.busy() {
-            "Đang xử lý…"
-        } else if !self.taskbar.auto_hide() {
-            "Cần bật và áp dụng tự ẩn Taskbar"
-        } else {
-            "Tắt · Thử nghiệm"
         }
     }
 
@@ -584,10 +574,11 @@ impl Desktop {
         let mut next = Vec::new();
         let viewport = Viewport::for_window(window);
         let scale = viewport.scale;
-        let right = viewport.width - WIDTH;
-        let footer = viewport.height - 46;
+        let footer_y = viewport.height - FOOTER_HEIGHT;
+        let btn_y = footer_y + 10;
+        let right_edge = viewport.width - 16;
         let left = self.left(&viewport);
-        let width = viewport.width - 36 - left;
+        let width = viewport.width - 24 - left;
         let rail = viewport.px_to_layout(self.sidebar_pixels(&viewport));
         let collapsed = self.collapsed;
         let mut add = |id, label, rect, style, enabled| {
@@ -609,13 +600,12 @@ impl Desktop {
             } else {
                 "Thu gọn thanh bên"
             },
-            Rect(
-                SIDEBAR_INSET,
-                SIDEBAR_TOP,
-                SIDEBAR_TOGGLE_SIZE,
-                SIDEBAR_TOGGLE_SIZE,
-            ),
-            Style::Collapse,
+            if self.collapsed {
+                Rect(16, 22, 32, 32)
+            } else {
+                Rect(SIDEBAR_INSET, 16, rail - 2 * SIDEBAR_INSET, 44)
+            },
+            Style::Brand,
             true,
         );
         for (index, &(id, label, page)) in NAV_ITEMS.iter().enumerate() {
@@ -635,297 +625,346 @@ impl Desktop {
         add(
             MINIMIZE,
             "Thu nhỏ",
-            Rect(1064 + right, 0, 38, 44),
-            Style::Caption("−"),
+            Rect(viewport.width - 122, 9, 30, 30),
+            Style::Caption(CaptionKind::Minimize),
             true,
         );
         add(
             MAXIMIZE,
             "Phóng to hoặc hoàn nguyên cửa sổ",
-            Rect(1102 + right, 0, 38, 44),
-            Style::Caption("□"),
+            Rect(viewport.width - 84, 9, 30, 30),
+            Style::Caption(CaptionKind::Maximize),
             true,
         );
         add(
             CLOSE,
             "Đóng cửa sổ",
-            Rect(1140 + right, 0, 40, 44),
-            Style::Caption("×"),
+            Rect(viewport.width - 46, 9, 30, 30),
+            Style::Caption(CaptionKind::Close),
             true,
         );
         match self.page {
             Page::Taskbar => {
-                let half = (width - 12) / 2;
                 let presets = !self.taskbar.busy() && !taskbar::PRESET_VERIFIED.is_empty();
                 add(
-                    COMPACT,
-                    "Gọn",
-                    Rect(left + 114, 399, 82, 32),
-                    Style::Secondary,
-                    presets,
-                );
-                add(
-                    WORK,
-                    "Làm việc",
-                    Rect(left + 204, 399, 104, 32),
-                    Style::Secondary,
-                    presets,
-                );
-                add(
                     AUTO_HIDE,
-                    taskbar::label(Setting::AutoHide),
-                    Rect(left, 118, half, 46),
+                    taskbar::ui_label(Setting::AutoHide),
+                    Rect(left, 118, width, 60),
                     Style::Setting(Setting::AutoHide),
                     self.taskbar.available(Setting::AutoHide),
                 );
                 add(
-                    FAST_REVEAL,
-                    self.fast.label(),
-                    Rect(left + half + 12, 118, half, 46),
-                    Style::FastReveal,
-                    !self.taskbar.busy() && self.fast.available(self.auto_hide_selected()),
-                );
-                add(
                     TRANSPARENCY,
-                    taskbar::label(Setting::Transparency),
-                    Rect(left, 172, half, 46),
+                    taskbar::ui_label(Setting::Transparency),
+                    Rect(left, 182, width, 60),
                     Style::Setting(Setting::Transparency),
                     self.taskbar.available(Setting::Transparency),
                 );
                 add(
+                    TASKBAR_OPTION,
+                    taskbar::ui_label(Setting::Alignment),
+                    Rect(left, 246, width, 68),
+                    Style::Setting(Setting::Alignment),
+                    self.taskbar.available(Setting::Alignment),
+                );
+                add(
                     ALT_TAB,
                     ALT_TAB_LABEL,
-                    Rect(left, 280, half, 46),
-                    Style::AltTab,
+                    Rect(left, 318, width, 60),
+                    Style::SwitchRow {
+                        on: self.switch_event.is_some(),
+                        note: SwitchNote::AltTab,
+                    },
                     self.switch_event.is_some()
                         || (!self.taskbar.busy()
                             && self.fast.supported()
                             && self.taskbar.auto_hide()),
                 );
-                for (index, setting) in TASKBAR_OPTIONS.into_iter().enumerate() {
-                    let (x, y) = match setting {
-                        Setting::Alignment => (left, 226),
-                        Setting::Combine => (left, 334),
-                        _ => {
-                            let row = if index == 1 { 1 } else { index - 1 };
-                            (left + half + 12, 118 + 54 * row as i32)
-                        }
-                    };
-                    add(
-                        TASKBAR_OPTION + index,
-                        taskbar::label(setting),
-                        Rect(x, y, half, 46),
-                        Style::Setting(setting),
-                        self.taskbar.available(setting),
-                    );
-                }
                 add(
-                    SETTINGS,
-                    "Mở cài đặt Windows",
-                    Rect(left + width - 162, 399, 156, 32),
-                    Style::Quiet,
-                    true,
+                    TASKBAR_OPTION + 2,
+                    taskbar::ui_label(Setting::Combine),
+                    Rect(left, 382, width, 68),
+                    Style::Setting(Setting::Combine),
+                    self.taskbar.available(Setting::Combine),
+                );
+                add(
+                    COMPACT,
+                    "Gọn",
+                    Rect(left + width - 161, 461, 55, 32),
+                    Style::Filled(Surface::Card),
+                    presets,
+                );
+                add(
+                    WORK,
+                    "Làm việc",
+                    Rect(left + width - 98, 461, 86, 32),
+                    Style::Tonal(Surface::Card),
+                    presets,
                 );
                 add(
                     RESTORE,
-                    "Khôi phục...",
-                    Rect(954 + right, footer, 102, 34),
-                    Style::Secondary,
+                    "Khôi phục",
+                    Rect(left + width - 102, 518, 86, 32),
+                    Style::Text(Surface::Card),
                     true,
                 );
+                if !self.taskbar.details.is_empty() {
+                    add(
+                        DETAILS,
+                        "Chi tiết",
+                        Rect(right_edge - 170, btn_y, 80, 32),
+                        Style::Text(Surface::Card),
+                        true,
+                    );
+                }
                 add(
                     APPLY,
                     "Áp dụng",
-                    Rect(1065 + right, footer, 79, 34),
-                    Style::Primary,
+                    Rect(right_edge - 82, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
                     self.can_apply(),
                 );
+            }
+            Page::AdvancedTaskbar => {
+                let half = (width - 8) / 2;
+                let right_col = left + half + 8;
+                let editable = self.advanced.can_change_rules(&self.taskbar);
+                add(
+                    TASKBAR_OPTION + 1,
+                    taskbar::ui_label(Setting::Search),
+                    Rect(left, 118, half, 68),
+                    Style::Setting(Setting::Search),
+                    self.taskbar.available(Setting::Search),
+                );
+                add(
+                    TASKBAR_OPTION + 4,
+                    taskbar::ui_label(Setting::Widgets),
+                    Rect(right_col, 118, half, 68),
+                    Style::Setting(Setting::Widgets),
+                    self.taskbar.available(Setting::Widgets),
+                );
+                add(
+                    TASKBAR_OPTION + 5,
+                    taskbar::ui_label(Setting::TaskView),
+                    Rect(left, 190, half, 76),
+                    Style::Setting(Setting::TaskView),
+                    self.taskbar.available(Setting::TaskView),
+                );
+                add(
+                    TASKBAR_OPTION + 3,
+                    taskbar::ui_label(Setting::CombineSecondary),
+                    Rect(right_col, 190, half, 76),
+                    Style::Setting(Setting::CombineSecondary),
+                    self.taskbar.available(Setting::CombineSecondary),
+                );
+                add(
+                    advanced::HOTKEY,
+                    "Phím tắt chuyển chế độ tự ẩn",
+                    Rect(left, 300, width, 60),
+                    Style::SwitchRow {
+                        on: self.advanced.hotkey(),
+                        note: SwitchNote::Static(super::advanced_events::CHORD),
+                    },
+                    self.advanced.supported,
+                );
+                add(
+                    advanced::MAXIMIZED,
+                    "Ẩn khi cửa sổ phóng to",
+                    Rect(left, 364, width, 56),
+                    Style::SwitchRow {
+                        on: self.advanced.rule(advanced::Rule::Maximized),
+                        note: SwitchNote::None,
+                    },
+                    editable,
+                );
+                add(
+                    advanced::FULLSCREEN,
+                    "Tự ẩn khi toàn màn hình",
+                    Rect(left, 424, width, 56),
+                    Style::SwitchRow {
+                        on: self.advanced.rule(advanced::Rule::Fullscreen),
+                        note: SwitchNote::None,
+                    },
+                    editable,
+                );
+                if self.fast.supported() {
+                    add(
+                        FAST_REVEAL,
+                        self.fast.label(),
+                        Rect(left, 484, width, 54),
+                        Style::SwitchRow {
+                            on: self.fast.selected(),
+                            note: SwitchNote::FastReveal,
+                        },
+                        !self.taskbar.busy() && self.fast.available(self.auto_hide_selected()),
+                    );
+                }
+                let mut cursor = right_edge - 82;
+                add(
+                    APPLY,
+                    "Áp dụng",
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
+                    self.can_apply(),
+                );
+                if self.can_restore_temporary_auto_hide() {
+                    cursor -= 188;
+                    add(
+                        advanced::TEMPORARY_RESTORE,
+                        "Khôi phục tự ẩn tạm thời",
+                        Rect(cursor, btn_y, 180, 32),
+                        Style::Outlined(Surface::Card),
+                        true,
+                    );
+                }
+                if !self.taskbar.details.is_empty() {
+                    cursor -= 88;
+                    add(
+                        DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 80, 32),
+                        Style::Text(Surface::Card),
+                        true,
+                    );
+                }
             }
             Page::StartNotifications => {
                 add(
                     OPEN_START_SETTINGS,
-                    "Mở cài đặt Start",
-                    Rect(left + 16, 219, 152, 34),
-                    Style::Secondary,
+                    "Mở cài đặt",
+                    Rect(left + width - 112, 134, 96, 32),
+                    Style::Text(Surface::Card),
                     true,
                 );
                 add(
                     OPEN_NOTIFICATION_SETTINGS,
-                    "Mở cài đặt thông báo",
-                    Rect(left + 16, 383, 177, 34),
-                    Style::Secondary,
+                    "Mở cài đặt",
+                    Rect(left + width - 112, 202, 96, 32),
+                    Style::Text(Surface::Card),
                     true,
                 );
             }
             Page::Explorer => {
                 add(
-                    OPEN_EXPLORER,
-                    "Mở File Explorer",
-                    Rect(854 + right, footer, 143, 34),
-                    Style::Secondary,
-                    true,
-                );
-                add(
                     APPLY_EXPLORER,
-                    "Áp dụng preset",
-                    Rect(1014 + right, footer, 130, 34),
-                    Style::Primary,
+                    "Chưa hỗ trợ",
+                    Rect(left + width - 122, 134, 106, 32),
+                    Style::Outlined(Surface::Card),
                     false,
                 );
-            }
-            Page::AdvancedTaskbar => {
-                let editable = self.advanced.can_change_rules(&self.taskbar);
                 add(
-                    advanced::HOTKEY,
-                    "Phím tắt bật/tắt tự ẩn",
-                    Rect(left, 142, 214, 38),
-                    Style::Choice(self.advanced.hotkey()),
-                    self.advanced.supported,
-                );
-                for (id, rule, label, x) in [
-                    (
-                        advanced::MAXIMIZED,
-                        advanced::Rule::Maximized,
-                        "Ẩn khi cửa sổ phóng to",
-                        left,
-                    ),
-                    (
-                        advanced::FULLSCREEN,
-                        advanced::Rule::Fullscreen,
-                        "Tự ẩn khi toàn màn hình",
-                        left + 238,
-                    ),
-                ] {
-                    add(
-                        id,
-                        label,
-                        Rect(x, 240, 225, 38),
-                        Style::Choice(self.advanced.rule(rule)),
-                        editable,
-                    );
-                }
-                add(
-                    advanced::OPEN_BASIC,
-                    "Về Taskbar",
-                    Rect(left, footer, 105, 34),
-                    Style::Secondary,
+                    OPEN_EXPLORER,
+                    "Mở File Explorer",
+                    Rect(right_edge - 131, btn_y, 131, 32),
+                    Style::Tonal(Surface::Card),
                     true,
-                );
-                add(
-                    advanced::TEMPORARY_RESTORE,
-                    "Khôi phục tự ẩn tạm thời",
-                    Rect(953 + right, footer, 191, 34),
-                    Style::Secondary,
-                    self.can_restore_temporary_auto_hide(),
-                );
-            }
-            Page::Widgets => {
-                add(
-                    TOGGLE_CLOCK,
-                    if self.clock.is_some() {
-                        "Tắt đồng hồ"
-                    } else {
-                        "Bật đồng hồ"
-                    },
-                    Rect(left + 16, 211, 132, 36),
-                    Style::Secondary,
-                    self.clock_available(),
-                );
-            }
-            Page::Restore => {
-                add(
-                    BACK,
-                    "Về Taskbar",
-                    Rect(904 + right, footer, 100, 34),
-                    Style::Secondary,
-                    true,
-                );
-                add(
-                    RESTORE_SETTINGS,
-                    "Khôi phục",
-                    Rect(1013 + right, footer, 131, 34),
-                    Style::Primary,
-                    self.can_restore(),
                 );
             }
             Page::Wallpaper => {
                 let panel = &self.wallpaper;
                 let com = panel.com_available();
                 let slide = com && panel.slide().is_some();
-                for (id, label, rect, enabled) in [
-                    (
-                        wallpaper::MONITOR,
-                        "Chọn màn hình",
-                        Rect(left, 136, 158, 34),
-                        com && panel
-                            .view
-                            .as_ref()
-                            .is_some_and(|view| view.monitors.len() > 1),
-                    ),
-                    (
-                        wallpaper::PICTURE,
-                        "Chọn ảnh…",
-                        Rect(left, 192, 158, 34),
-                        panel.enabled(),
-                    ),
-                    (
-                        wallpaper::FOLDER,
-                        "Chọn thư mục…",
-                        Rect(left + 170, 192, 160, 34),
-                        com,
-                    ),
-                    (
-                        wallpaper::POSITION,
-                        "Kiểu khớp ảnh",
-                        Rect(left, 298, 158, 34),
-                        com,
-                    ),
-                    (wallpaper::COLOR, "Màu nền…", Rect(left, 354, 158, 34), com),
-                    (
-                        wallpaper::INTERVAL,
-                        "Chu kỳ trình chiếu",
-                        Rect(left, 410, 158, 34),
-                        slide,
-                    ),
-                    (
-                        wallpaper::SHUFFLE,
-                        "Đổi thứ tự ảnh",
-                        Rect(left, 466, 158, 34),
-                        slide,
-                    ),
-                ] {
-                    add(id, label, rect, Style::Secondary, enabled);
-                }
+                let active = panel.active_source();
+                let source_style = |kind| {
+                    if active == kind {
+                        Style::Filled(Surface::Card)
+                    } else {
+                        Style::Tonal(Surface::Card)
+                    }
+                };
                 add(
-                    wallpaper::REFRESH,
-                    "Làm mới",
-                    Rect(left, footer, 92, 34),
-                    Style::Quiet,
-                    panel.supported && !panel.busy(),
+                    wallpaper::PICTURE,
+                    "Ảnh",
+                    Rect(left + width - 263, 125, 53, 32),
+                    source_style(wallpaper::ActiveSource::Picture),
+                    panel.enabled(),
                 );
-                if !panel.status.is_empty() {
+                add(
+                    wallpaper::FOLDER,
+                    "Trình chiếu",
+                    Rect(left + width - 202, 125, 98, 32),
+                    source_style(wallpaper::ActiveSource::Slideshow),
+                    com,
+                );
+                add(
+                    wallpaper::COLOR,
+                    "Màu đặc",
+                    Rect(left + width - 96, 125, 84, 32),
+                    source_style(wallpaper::ActiveSource::Solid),
+                    com,
+                );
+                add(
+                    wallpaper::POSITION,
+                    "Kiểu hiển thị",
+                    Rect(left, 298, width, 68),
+                    Style::WallpaperPosition,
+                    com,
+                );
+                add(
+                    wallpaper::MONITOR,
+                    "Đặt riêng theo màn hình",
+                    Rect(left, 390, width, 60),
+                    Style::SwitchRow {
+                        on: panel.monitor.is_some(),
+                        note: SwitchNote::WallpaperMonitor,
+                    },
+                    com && panel
+                        .view
+                        .as_ref()
+                        .is_some_and(|view| view.monitors.len() > 1),
+                );
+                let mut row_x = left + width - 112;
+                add(
+                    WALLPAPER_PICK_FILE,
+                    "Chọn ảnh…",
+                    Rect(row_x, 470, 96, 32),
+                    Style::Text(Surface::Card),
+                    panel.enabled(),
+                );
+                if slide {
+                    row_x -= 76;
                     add(
-                        wallpaper::DETAILS,
-                        "Chi tiết",
-                        Rect(left + 104, footer, 78, 34),
-                        Style::Secondary,
+                        wallpaper::INTERVAL,
+                        "Chu kỳ",
+                        Rect(row_x, 470, 68, 32),
+                        Style::Text(Surface::Card),
+                        true,
+                    );
+                    row_x -= 76;
+                    add(
+                        wallpaper::SHUFFLE,
+                        "Thứ tự",
+                        Rect(row_x, 470, 68, 32),
+                        Style::Text(Surface::Card),
                         true,
                     );
                 }
-                add(
-                    wallpaper::RESTORE,
-                    "Khôi phục",
-                    Rect(921 + right, footer, 112, 34),
-                    Style::Secondary,
-                    panel.restore_available() && !self.live.active(),
-                );
+                let mut cursor = right_edge - 82;
                 add(
                     wallpaper::APPLY,
                     "Áp dụng",
-                    Rect(1044 + right, footer, 100, 34),
-                    Style::Primary,
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
                     panel.enabled() && !panel.changes.is_empty() && !self.live.active(),
                 );
+                cursor -= 100;
+                add(
+                    wallpaper::RESTORE,
+                    "Khôi phục",
+                    Rect(cursor, btn_y, 92, 32),
+                    Style::Outlined(Surface::Card),
+                    panel.restore_available() && !self.live.active(),
+                );
+                if !panel.status.is_empty() {
+                    cursor -= 86;
+                    add(
+                        wallpaper::DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 78, 32),
+                        Style::Text(Surface::Card),
+                        true,
+                    );
+                }
             }
             Page::Icons => {
                 let panel = &self.icons;
@@ -938,176 +977,181 @@ impl Desktop {
                 let restore =
                     entry.is_some_and(|entry| entry.status != super::icons::Status::Missing);
                 let apply = entry.is_none_or(|entry| entry.status == super::icons::Status::Applied);
-                for (id, label, rect, available) in [
-                    (
-                        icons::SHORTCUT,
-                        "Chọn shortcut…",
-                        Rect(left, 131, 142, 34),
-                        enabled,
-                    ),
-                    (
-                        icons::FOLDER,
-                        "Chọn thư mục…",
-                        Rect(left + 152, 131, 142, 34),
-                        enabled,
-                    ),
-                    (
+                let readonly =
+                    panel.failed && panel.detail.to_ascii_lowercase().contains("chỉ đọc");
+
+                add(
+                    icons::SHORTCUT,
+                    "Chọn mục",
+                    Rect(left + width - 108, 134, 92, 32),
+                    Style::Text(Surface::Card),
+                    enabled,
+                );
+                if !panel.rows.is_empty() {
+                    add(
                         icons::SAVED,
                         "Mục đã lưu",
-                        Rect(left + 304, 131, 104, 34),
-                        enabled && !panel.rows.is_empty(),
-                    ),
-                    (
-                        icons::CHOOSE,
-                        "Chọn tệp ICO…",
-                        Rect(left, 258, 142, 34),
+                        Rect(left + width - 208, 134, 92, 32),
+                        Style::Text(Surface::Card),
                         enabled,
-                    ),
-                    (
-                        icons::IMPORT,
-                        "Nhập bộ ICO…",
-                        Rect(left + 152, 258, 142, 34),
-                        enabled,
-                    ),
-                    (
+                    );
+                }
+                add(
+                    icons::CHOOSE,
+                    "Chọn tệp",
+                    Rect(left + width - 104, 202, 88, 32),
+                    Style::Text(Surface::Card),
+                    enabled,
+                );
+                add(
+                    icons::IMPORT,
+                    "Nhập bộ",
+                    Rect(left + width - 190, 202, 78, 32),
+                    Style::Text(Surface::Card),
+                    enabled,
+                );
+                if !panel.imported.is_empty() {
+                    add(
                         icons::LIBRARY,
-                        "Bộ ICO đã nhập",
-                        Rect(left + 304, 258, 134, 34),
-                        enabled && !panel.imported.is_empty(),
-                    ),
-                    (
+                        "Bộ ICO",
+                        Rect(left + width - 270, 202, 72, 32),
+                        Style::Text(Surface::Card),
+                        enabled,
+                    );
+                }
+                add(
+                    icons::FOLDER,
+                    "Chọn thư mục",
+                    Rect(left + width - 128, 270, 112, 32),
+                    Style::Text(Surface::Card),
+                    enabled && !readonly,
+                );
+                let mut tool_x = left;
+                if selected {
+                    add(
                         icons::REFRESH,
                         "Làm mới biểu tượng",
-                        Rect(left, 378, 158, 34),
-                        enabled && selected,
-                    ),
-                    (
+                        Rect(tool_x, 352, 148, 32),
+                        Style::Tonal(Surface::Canvas),
+                        enabled,
+                    );
+                    tool_x += 156;
+                }
+                if reapply {
+                    add(
                         icons::REAPPLY,
                         "Áp dụng lại",
-                        Rect(left + 168, 378, 112, 34),
-                        enabled && reapply,
-                    ),
-                    (
+                        Rect(tool_x, 352, 102, 32),
+                        Style::Tonal(Surface::Canvas),
+                        enabled,
+                    );
+                    tool_x += 110;
+                }
+                if !panel.rows.is_empty() {
+                    add(
                         icons::RESTORE_ALL,
                         "Khôi phục tất cả",
-                        Rect(left + 290, 378, 148, 34),
-                        enabled && !panel.rows.is_empty(),
-                    ),
-                    (
-                        icons::LIST_REFRESH,
-                        "Làm mới danh sách",
-                        Rect(left, footer, 146, 34),
+                        Rect(tool_x, 352, 136, 32),
+                        Style::Outlined(Surface::Canvas),
                         enabled,
-                    ),
-                    (
-                        icons::DETAILS,
-                        "Chi tiết",
-                        Rect(left + 156, footer, 80, 34),
-                        enabled && !panel.detail.is_empty(),
-                    ),
-                    (
-                        icons::RESTORE,
-                        "Khôi phục",
-                        Rect(921 + right, footer, 112, 34),
-                        enabled && restore,
-                    ),
-                ] {
-                    add(id, label, rect, Style::Secondary, available);
+                    );
                 }
+                let mut cursor = right_edge - 82;
                 add(
                     icons::APPLY,
                     "Áp dụng",
-                    Rect(1044 + right, footer, 100, 34),
-                    Style::Primary,
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
                     enabled && apply && selected && panel.icon.is_some(),
                 );
+                cursor -= 100;
+                add(
+                    icons::RESTORE,
+                    "Khôi phục",
+                    Rect(cursor, btn_y, 92, 32),
+                    Style::Outlined(Surface::Card),
+                    enabled && restore,
+                );
+                if !panel.detail.is_empty() {
+                    cursor -= 86;
+                    add(
+                        icons::DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 78, 32),
+                        Style::Text(Surface::Card),
+                        enabled,
+                    );
+                }
             }
             Page::Theme => {
                 let panel = &self.theme;
-                for (setting, y, light, dark, restore) in [
-                    (
-                        ThemeSetting::Apps,
-                        178,
-                        theme::APPS_LIGHT,
-                        theme::APPS_DARK,
-                        theme::APPS_RESTORE,
-                    ),
+                for (setting, y, light_id, dark_id) in [
+                    (ThemeSetting::Apps, 125, theme::APPS_LIGHT, theme::APPS_DARK),
                     (
                         ThemeSetting::System,
-                        296,
+                        175,
                         theme::SYSTEM_LIGHT,
                         theme::SYSTEM_DARK,
-                        theme::SYSTEM_RESTORE,
                     ),
                 ] {
                     let current = panel.current(setting);
                     let editable = panel.editable(setting);
-                    for (id, label, x, value) in
-                        [(light, "Sáng", left + 14, 1), (dark, "Tối", left + 122, 0)]
-                    {
-                        let selected = current == Some(ThemeValue::Mode(Some(value)));
-                        add(
-                            id,
-                            label,
-                            Rect(x, y, 98, 34),
-                            Style::Choice(selected),
-                            editable
-                                && (!selected || panel.row(setting).is_some_and(|row| row.pending)),
-                        );
-                    }
+                    let is_light = current == Some(ThemeValue::Mode(Some(1)));
+                    let is_dark = current == Some(ThemeValue::Mode(Some(0)));
+                    let pending = panel.row(setting).is_some_and(|row| row.pending);
                     add(
-                        restore,
-                        "Khôi phục",
-                        Rect(left + 252, y, 112, 34),
-                        Style::Secondary,
-                        editable && panel.row(setting).is_some_and(|row| row.restore),
+                        light_id,
+                        "Sáng",
+                        Rect(left + width - 129, y, 61, 32),
+                        if is_light {
+                            Style::Filled(Surface::Card)
+                        } else {
+                            Style::Tonal(Surface::Card)
+                        },
+                        editable && (!is_light || pending),
+                    );
+                    add(
+                        dark_id,
+                        "Tối",
+                        Rect(left + width - 60, y, 48, 32),
+                        if is_dark {
+                            Style::Filled(Surface::Card)
+                        } else {
+                            Style::Tonal(Surface::Card)
+                        },
+                        editable && (!is_dark || pending),
                     );
                 }
-                let color = panel.editable(ThemeSetting::Accent);
                 add(
                     theme::COLOR,
-                    "Chọn màu…",
-                    Rect(left + 14, 432, 104, 34),
-                    Style::Secondary,
-                    color,
+                    "Chọn",
+                    Rect(left + width - 74, 232, 62, 32),
+                    Style::Tonal(Surface::Card),
+                    panel.editable(ThemeSetting::Accent),
                 );
+                let mut cursor = right_edge - 82;
                 add(
                     theme::COLOR_APPLY,
                     "Áp dụng",
-                    Rect(left + 128, 432, 104, 34),
-                    Style::Primary,
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
                     panel.applies_color(),
                 );
+                cursor -= 100;
                 add(
-                    theme::COLOR_RESTORE,
+                    theme::RESTORE_ANY,
                     "Khôi phục",
-                    Rect(left + 252, 432, 112, 34),
-                    Style::Secondary,
-                    color
-                        && panel
-                            .row(ThemeSetting::Accent)
-                            .is_some_and(|row| row.restore),
-                );
-                add(
-                    theme::REFRESH,
-                    "Làm mới",
-                    Rect(left, footer, 98, 34),
-                    Style::Quiet,
-                    panel.supported && !panel.busy(),
-                );
-                add(
-                    theme::SETTINGS,
-                    "Mở cài đặt Windows",
-                    Rect(left + 116, footer, 160, 34),
-                    Style::Secondary,
-                    !panel.busy(),
+                    Rect(cursor, btn_y, 92, 32),
+                    Style::Outlined(Surface::Card),
+                    panel.can_restore_any(),
                 );
                 if panel.has_details() {
+                    cursor -= 86;
                     add(
                         theme::DETAILS,
                         "Chi tiết",
-                        Rect(left + 288, footer, 82, 34),
-                        Style::Secondary,
+                        Rect(cursor, btn_y, 78, 32),
+                        Style::Text(Surface::Card),
                         !panel.busy(),
                     );
                 }
@@ -1117,129 +1161,189 @@ impl Desktop {
                 let editable = live.supported && !live.active() && !live.stale;
                 add(
                     live::FILE,
-                    "Chọn video hoặc GIF…",
-                    Rect(left, 130, 165, 34),
-                    Style::Secondary,
+                    "Chọn video",
+                    Rect(left + width - 114, 126, 98, 32),
+                    Style::Text(Surface::Card),
                     editable,
                 );
                 add(
                     live::FOLDER,
-                    "Chọn thư mục ảnh…",
-                    Rect(left + 176, 130, 158, 34),
-                    Style::Secondary,
+                    "Thư mục ảnh",
+                    Rect(left + width - 224, 126, 102, 32),
+                    Style::Text(Surface::Card),
                     editable,
                 );
+                let half = (width - 8) / 2;
+                let count = Rule::ALL.len();
                 for (index, rule) in Rule::ALL.into_iter().enumerate() {
-                    let column = (index % 2) as i32;
-                    let y = 251 + (index / 2) as i32 * 49;
-                    let half = (width - 12) / 2;
+                    let is_last_odd = index + 1 == count && count % 2 == 1;
+                    let (rx, rw) = if is_last_odd {
+                        (left, width)
+                    } else if index % 2 == 0 {
+                        (left, half)
+                    } else {
+                        (left + half + 8, half)
+                    };
+                    let ry = 194 + (index / 2) as i32 * 64;
                     add(
                         live::FIRST_RULE + rule as usize,
                         rule.label(),
-                        Rect(left + column * (half + 12), y, half, 39),
-                        Style::Choice(live.rules.enabled(rule)),
+                        Rect(rx, ry, rw, 60),
+                        Style::SwitchRow {
+                            on: live.rules.enabled(rule),
+                            note: SwitchNote::None,
+                        },
                         live.supported && !live.stale,
                     );
                 }
-                add(
-                    live::SETTINGS,
-                    "Hình nền tĩnh của Windows",
-                    Rect(left, footer, 194, 34),
-                    Style::Quiet,
-                    true,
-                );
                 if live.stale {
                     add(
                         live::RECOVER,
                         "Dọn mốc phiên trước",
-                        Rect(965 + right, footer, 179, 34),
-                        Style::Primary,
+                        Rect(right_edge - 160, btn_y, 160, 32),
+                        Style::Filled(Surface::Card),
                         !live.active(),
+                    );
+                } else if live.active() {
+                    add(
+                        live::STOP,
+                        "Tắt hình nền động",
+                        Rect(right_edge - 143, btn_y, 143, 32),
+                        Style::Outlined(Surface::Card),
+                        true,
                     );
                 } else {
                     add(
-                        live::STOP,
-                        "Tắt",
-                        Rect(956 + right, footer, 76, 34),
-                        Style::Secondary,
-                        live.active(),
-                    );
-                    add(
                         live::START,
-                        "Bật thử nghiệm",
-                        Rect(1042 + right, footer, 102, 34),
-                        Style::Primary,
+                        "Bật hình nền động",
+                        Rect(right_edge - 143, btn_y, 143, 32),
+                        Style::Filled(Surface::Card),
                         editable && live.source.is_some() && !self.wallpaper.busy(),
                     );
                 }
             }
-            Page::Background => {
+            Page::Widgets => {
                 add(
-                    EXIT,
-                    "Thoát",
-                    Rect(966 + right, footer, 64, 34),
-                    Style::Secondary,
-                    true,
+                    TOGGLE_DESKTOP_MODE,
+                    "Chế độ Desktop",
+                    Rect(left, 118, width, 64),
+                    Style::SwitchRow {
+                        on: self.desktop_mode.is_some(),
+                        note: SwitchNote::Static(
+                            "Hiện thanh Desktop và bảng Điều khiển nhanh trên màn hình chính.",
+                        ),
+                    },
+                    desktop_mode::Mode::supported(self.build),
                 );
                 add(
+                    TOGGLE_CLOCK,
+                    "Đồng hồ",
+                    Rect(left, 186, width, 64),
+                    Style::SwitchRow {
+                        on: self.clock.is_some(),
+                        note: SwitchNote::Static(
+                            "Hiện ngày giờ ở góc trên bên phải theo định dạng Windows.",
+                        ),
+                    },
+                    self.clock_available(),
+                );
+            }
+            Page::Background => {
+                add(
                     HIDE,
-                    "Thu về khay",
-                    Rect(1039 + right, footer, 105, 34),
-                    Style::Primary,
+                    if self.tray { "Thu về khay" } else { "Thoát" },
+                    Rect(left + width - 120, 134, 104, 32),
+                    Style::Tonal(Surface::Card),
                     self.tray,
                 );
             }
             Page::Appearance => {
-                let slider = self.slider_x(&viewport);
+                let theme_style = |target| {
+                    if self.appearance_theme == target {
+                        Style::Filled(Surface::Card)
+                    } else {
+                        Style::Tonal(Surface::Card)
+                    }
+                };
                 add(
-                    OPACITY_DOWN,
-                    "Giảm độ mờ",
-                    Rect(slider - 38, SLIDER_Y - 12, 30, 28),
-                    Style::Caption("−"),
-                    true,
-                );
-                add(
-                    OPACITY_UP,
-                    "Tăng độ mờ",
-                    Rect(slider + SLIDER_WIDTH + 12, SLIDER_Y - 12, 30, 28),
-                    Style::Caption("+"),
+                    FOLLOW_WINDOWS,
+                    "Theo hệ thống",
+                    Rect(left + width - 257, 125, 120, 32),
+                    theme_style(appearance::Theme::Windows),
                     true,
                 );
                 add(
                     LIGHT,
                     "Sáng",
-                    Rect(left + 15, 246, 108, 36),
-                    Style::Choice(self.appearance_theme == appearance::Theme::Light),
+                    Rect(left + width - 129, 125, 61, 32),
+                    theme_style(appearance::Theme::Light),
                     true,
                 );
                 add(
                     DARK,
                     "Tối",
-                    Rect(left + 133, 246, 108, 36),
-                    Style::Choice(self.appearance_theme == appearance::Theme::Dark),
+                    Rect(left + width - 60, 125, 48, 32),
+                    theme_style(appearance::Theme::Dark),
                     true,
                 );
                 add(
-                    FOLLOW_WINDOWS,
-                    "Theo Windows",
-                    Rect(left + 251, 246, 178, 36),
-                    Style::Choice(self.appearance_theme == appearance::Theme::Windows),
+                    RESTORE,
+                    "Mở lịch sử",
+                    Rect(left + width - 108, 182, 92, 32),
+                    Style::Text(Surface::Card),
+                    true,
+                );
+                let slider = self.slider_x(&viewport);
+                add(
+                    OPACITY_DOWN,
+                    "Giảm độ mờ",
+                    Rect(slider - 38, SLIDER_Y - 12, 28, 28),
+                    Style::Caption(CaptionKind::Step("−")),
+                    true,
+                );
+                add(
+                    OPACITY_UP,
+                    "Tăng độ mờ",
+                    Rect(slider + SLIDER_WIDTH + 12, SLIDER_Y - 12, 28, 28),
+                    Style::Caption(CaptionKind::Step("+")),
+                    true,
+                );
+                add(
+                    APPLY_APPEARANCE,
+                    "Áp dụng",
+                    Rect(right_edge - 82, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
                     true,
                 );
             }
-        }
-        if matches!(
-            self.page,
-            Page::Taskbar | Page::Restore | Page::AdvancedTaskbar
-        ) && !self.taskbar.details.is_empty()
-        {
-            add(
-                DETAILS,
-                "Chi tiết",
-                Rect(824 + right, footer, 72, 34),
-                Style::Secondary,
-                true,
-            );
+            Page::Restore => {
+                let mut cursor = right_edge - 134;
+                add(
+                    RESTORE_SETTINGS,
+                    "Khôi phục tất cả",
+                    Rect(cursor, btn_y, 134, 32),
+                    Style::Filled(Surface::Card),
+                    self.can_restore(),
+                );
+                cursor -= 144;
+                add(
+                    BACK,
+                    "Quay lại Taskbar",
+                    Rect(cursor, btn_y, 136, 32),
+                    Style::Text(Surface::Card),
+                    true,
+                );
+                if !self.taskbar.details.is_empty() {
+                    cursor -= 88;
+                    add(
+                        DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 80, 32),
+                        Style::Text(Surface::Card),
+                        true,
+                    );
+                }
+            }
         }
 
         // SAFETY: All controls belong to this GUI thread. The system copies each
@@ -1441,12 +1545,21 @@ impl Desktop {
             return;
         }
         match id {
-            id if self.page == Page::Wallpaper && wallpaper::COMMANDS.contains(&id) => {
-                if self.live.active() && matches!(id, wallpaper::APPLY | wallpaper::RESTORE) {
+            id if self.page == Page::Wallpaper
+                && (wallpaper::COMMANDS.contains(&id) || id == WALLPAPER_PICK_FILE) =>
+            {
+                let effective_id = if id == WALLPAPER_PICK_FILE {
+                    wallpaper::PICTURE
+                } else {
+                    id
+                };
+                if self.live.active()
+                    && matches!(effective_id, wallpaper::APPLY | wallpaper::RESTORE)
+                {
                     return;
                 }
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.wallpaper.command(window, button.window, id);
+                    self.wallpaper.command(window, button.window, effective_id);
                     self.layout(window);
                 }
             }
@@ -1457,8 +1570,10 @@ impl Desktop {
                 }
             }
             id if self.page == Page::Theme && theme::COMMANDS.contains(&id) => {
-                self.theme.command(window, id);
-                self.layout(window);
+                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
+                    self.theme.command(window, button.window, id);
+                    self.layout(window);
+                }
             }
             live::FILE..=LAST_RULE if self.page == Page::LiveWallpaper => {
                 match id {
@@ -1534,6 +1649,9 @@ impl Desktop {
                         Err(error) => show_desktop_mode_error(window, &error.to_string()),
                     }
                 }
+                if self.page == Page::Widgets {
+                    self.layout(window);
+                }
             }
             TOGGLE_CLOCK if self.clock_available() => {
                 self.clock_error = None;
@@ -1568,7 +1686,9 @@ impl Desktop {
                 self.start_settings(window, Action::Preset(preset));
                 self.layout(window);
             }
-            TASKBAR_OPTION..=LAST_TASKBAR_OPTION if self.page == Page::Taskbar => {
+            TASKBAR_OPTION..=LAST_TASKBAR_OPTION
+                if matches!(self.page, Page::Taskbar | Page::AdvancedTaskbar) =>
+            {
                 self.taskbar.toggle(TASKBAR_OPTIONS[id - TASKBAR_OPTION]);
                 self.layout(window);
             }
@@ -1581,7 +1701,7 @@ impl Desktop {
                 self.taskbar.toggle(setting);
                 self.layout(window);
             }
-            FAST_REVEAL if self.page == Page::Taskbar => {
+            FAST_REVEAL if matches!(self.page, Page::Taskbar | Page::AdvancedTaskbar) => {
                 self.fast.toggle();
                 self.taskbar.feedback.clear();
                 self.taskbar.details.clear();
@@ -1592,7 +1712,9 @@ impl Desktop {
                 self.layout(window);
             }
             APPLY | RESTORE_SETTINGS
-                if (id == APPLY && self.page == Page::Taskbar && self.can_apply())
+                if (id == APPLY
+                    && matches!(self.page, Page::Taskbar | Page::AdvancedTaskbar)
+                    && self.can_apply())
                     || (id == RESTORE_SETTINGS
                         && self.page == Page::Restore
                         && self.can_restore()) =>
@@ -1668,6 +1790,11 @@ impl Desktop {
                 self.refresh_appearance(window);
                 self.save_appearance();
                 self.layout(window);
+            }
+            APPLY_APPEARANCE if self.page == Page::Appearance => {
+                self.save_appearance();
+                // SAFETY: Invalidate the settings page to reflect any save status.
+                unsafe { InvalidateRect(window, null(), 0) };
             }
             SETTINGS => open_shell_page(
                 window,
@@ -2572,6 +2699,14 @@ pub(super) fn run() -> io::Result<()> {
         if window.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // Request native Windows 11 rounded corners for the borderless M3 shell.
+        let preference = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&preference as *const i32).cast(),
+            size_of::<i32>() as u32,
+        );
         let applied_opacity = DESKTOP.with(|slot| {
             let mut slot = slot.borrow_mut();
             slot.as_mut()
