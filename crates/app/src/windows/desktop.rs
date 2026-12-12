@@ -8,6 +8,7 @@ mod frame;
 mod icons;
 mod live;
 mod paint;
+mod start;
 mod taskbar;
 mod theme;
 mod wallpaper;
@@ -19,6 +20,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use customize_windows_core::live_wallpaper::Rule;
+use customize_windows_core::start_settings::Setting as StartSetting;
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
 use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
@@ -63,6 +65,7 @@ const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
 const WALLPAPER_FINISHED: u32 = WM_APP + 8;
 const ICONS_FINISHED: u32 = WM_APP + 9;
 const THEME_FINISHED: u32 = WM_APP + 10;
+const START_FINISHED: u32 = WM_APP + 11;
 pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
 pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
 pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
@@ -84,6 +87,7 @@ const SLIDER_Y: i32 = 304;
 const MIN_OPACITY: u8 = 20;
 
 const NAV: usize = 100;
+const START_NAV: usize = 103;
 const SIDEBAR: usize = 104;
 const OPACITY_DOWN: usize = 105;
 const OPACITY_UP: usize = 106;
@@ -138,6 +142,7 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
         "Taskbar nâng cao",
         Page::AdvancedTaskbar,
     ),
+    (START_NAV, "Start", Page::Start),
     (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
     (ICONS_NAV, "Biểu tượng", Page::Icons),
     (THEME_NAV, "Chủ đề Windows", Page::Theme),
@@ -151,6 +156,7 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
 enum Page {
     Taskbar,
     AdvancedTaskbar,
+    Start,
     Wallpaper,
     Icons,
     Theme,
@@ -194,6 +200,7 @@ struct Desktop {
     clock_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
+    start: start::Panel,
     wallpaper: wallpaper::Panel,
     icons: icons::Panel,
     theme: theme::Panel,
@@ -214,6 +221,7 @@ thread_local! {
     static WALLPAPER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static ICONS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static START_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
@@ -280,6 +288,7 @@ fn open_shell_page(window: HWND, target: &str, error: &str) {
 impl Desktop {
     fn busy(&self) -> bool {
         self.taskbar.busy()
+            || self.start.busy()
             || self.wallpaper.busy()
             || self.icons.busy()
             || self.theme.busy()
@@ -707,6 +716,58 @@ impl Desktop {
                         Rect(cursor, btn_y, 80, 32),
                         Style::Text(Surface::Card),
                         true,
+                    );
+                }
+            }
+            Page::Start => {
+                let panel = &self.start;
+                add(
+                    start::LAYOUT,
+                    start::layout_label(panel.shown(StartSetting::Layout)),
+                    Rect(left + width - 196, 132, 180, 32),
+                    Style::Tonal(Surface::Card),
+                    panel.editable(StartSetting::Layout),
+                );
+                for (id, setting, y) in [
+                    (start::TRACK_PROGS, StartSetting::TrackProgs, 182),
+                    (start::TRACK_DOCS, StartSetting::TrackDocs, 250),
+                    (start::SHOW_RECENT, StartSetting::ShowRecentList, 318),
+                ] {
+                    add(
+                        id,
+                        setting.label(),
+                        Rect(left, y, width, 64),
+                        Style::SwitchRow {
+                            on: panel.switch_on(setting),
+                            note: SwitchNote::Static(setting.description()),
+                        },
+                        panel.editable(setting),
+                    );
+                }
+                let mut cursor = right_edge - 82;
+                add(
+                    start::APPLY,
+                    "Áp dụng",
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
+                    panel.can_apply(),
+                );
+                cursor -= 100;
+                add(
+                    start::RESTORE,
+                    "Khôi phục",
+                    Rect(cursor, btn_y, 92, 32),
+                    Style::Outlined(Surface::Card),
+                    panel.can_restore(),
+                );
+                if panel.has_details() {
+                    cursor -= 86;
+                    add(
+                        start::DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 78, 32),
+                        Style::Text(Surface::Card),
+                        !panel.busy(),
                     );
                 }
             }
@@ -1301,6 +1362,9 @@ impl Desktop {
             }
         }
         if self.layout(window) {
+            if page == Page::Start && self.start.refresh(window) {
+                self.layout(window);
+            }
             if page == Page::Wallpaper {
                 self.wallpaper.refresh(window);
                 self.layout(window);
@@ -1424,6 +1488,12 @@ impl Desktop {
             id if self.page == Page::Icons && icons::COMMANDS.contains(&id) => {
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
                     self.icons.command(window, button.window, id);
+                    self.layout(window);
+                }
+            }
+            id if self.page == Page::Start && start::COMMANDS.contains(&id) => {
+                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
+                    self.start.command(window, button.window, id);
                     self.layout(window);
                 }
             }
@@ -1802,6 +1872,7 @@ unsafe extern "system" fn window_proc(
     let mut owns_state = false;
     let mut wallpaper_conflict = None;
     let mut theme_conflict = None;
+    let mut start_conflict = None;
     let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
@@ -1824,6 +1895,10 @@ unsafe extern "system" fn window_proc(
             }
             if msg == THEME_FINISHED {
                 THEME_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == START_FINISHED {
+                START_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
             if msg == LIVE_EVENT {
@@ -1975,6 +2050,9 @@ unsafe extern "system" fn window_proc(
             REFRESH_SETTINGS => {
                 // SAFETY: Visibility is queried for the current window.
                 let visible = unsafe { IsWindowVisible(window) } != 0;
+                if desktop.page == Page::Start && visible && desktop.start.refresh(window) {
+                    desktop.layout(window);
+                }
                 if desktop.page == Page::Theme && visible && desktop.theme.refresh(window) {
                     desktop.layout(window);
                 }
@@ -2046,6 +2124,19 @@ unsafe extern "system" fn window_proc(
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 } else if !desktop.exit_after_operation {
                     theme_conflict = conflict;
+                }
+                Some(0)
+            }
+            START_FINISHED => {
+                let conflict = desktop.start.finish();
+                if desktop.page == Page::Start {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the GUI state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                } else if !desktop.exit_after_operation {
+                    start_conflict = conflict;
                 }
                 Some(0)
             }
@@ -2315,6 +2406,10 @@ unsafe extern "system" fn window_proc(
         // SAFETY: The outer dispatcher released the borrow and owns the window.
         unsafe { PostMessageW(window, THEME_FINISHED, 0, 0) };
     }
+    if owns_state && START_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the borrow and owns the window.
+        unsafe { PostMessageW(window, START_FINISHED, 0, 0) };
+    }
     if owns_state {
         // SAFETY: The outer callback released the GUI state after modal reentry.
         unsafe {
@@ -2373,6 +2468,24 @@ unsafe extern "system" fn window_proc(
             if !desktop.exit_after_operation
                 && desktop.theme.continue_conflict(window, conflict)
                 && desktop.page == Page::Theme
+            {
+                desktop.layout(window);
+            }
+        });
+    }
+    if let Some(conflict) =
+        start_conflict.filter(|conflict| start::confirm_conflict(window, conflict))
+    {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation
+                && desktop.start.continue_conflict(window, conflict)
+                && desktop.page == Page::Start
             {
                 desktop.layout(window);
             }
@@ -2496,6 +2609,7 @@ pub(super) fn run() -> io::Result<()> {
                 clock_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
+                start: start::Panel::new(build),
                 wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
                 icons: icons::Panel::new(super::icons::supported(build)),
                 theme: theme::Panel::new(super::theme::supported(build)),

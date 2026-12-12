@@ -755,6 +755,7 @@ impl Canvas {
                 let icon: &[u8] = match page {
                     Page::Taskbar => asset!("panel"),
                     Page::AdvancedTaskbar => asset!("layers"),
+                    Page::Start => asset!("small_search"),
                     Page::Wallpaper => asset!("wallpaper"),
                     Page::Icons => asset!("file"),
                     Page::Theme => asset!("command_panel"),
@@ -1028,6 +1029,58 @@ impl Canvas {
         };
         let hint_y = if desktop.fast.supported() { 542 } else { 488 };
         self.label(Rect(x, hint_y, width, 18), hint, 12, 400, p.quiet);
+    }
+
+    fn start(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+        let panel = &desktop.start;
+
+        // Row 1: Bố cục Start (y = 118, h = 60)
+        let row = Rect(x, 118, width, 60);
+        self.surface_card(row);
+        self.draw_setting_row_text(
+            row,
+            customize_windows_core::start_settings::Setting::Layout.label(),
+            Some(customize_windows_core::start_settings::Setting::Layout.description()),
+            208,
+            panel.editable(customize_windows_core::start_settings::Setting::Layout),
+        );
+
+        // Scope note about start2.bin pins (y = 392, h = 18)
+        self.label(
+            Rect(x, 392, width, 18),
+            "Bố cục và mục ghim trong start2.bin là dữ liệu nhị phân không có API công khai nên nằm ngoài phạm vi.",
+            12,
+            400,
+            p.quiet,
+        );
+
+        // Status / feedback line (y = 416, h = 18)
+        let (status, warning) = if panel.busy() {
+            ("Đang đọc hoặc ghi cài đặt Start…".to_string(), false)
+        } else if !panel.message.is_empty() {
+            (
+                panel.message.lines().next().unwrap_or("").to_string(),
+                panel.failed,
+            )
+        } else {
+            let saved = panel.saved_count();
+            (
+                if saved > 0 {
+                    format!("{saved} mục Start đang có mốc khôi phục.")
+                } else {
+                    "Thay đổi ghi trực tiếp vào Registry của tài khoản hiện tại và có mốc khôi phục riêng.".into()
+                },
+                false,
+            )
+        };
+        self.label(
+            Rect(x, 416, width, 18),
+            &status,
+            12,
+            400,
+            if warning { p.amber } else { p.quiet },
+        );
     }
 
     fn wallpaper(&self, desktop: &Desktop, x: i32, width: i32) {
@@ -1626,6 +1679,7 @@ fn page_header(page: Page) -> (&'static str, &'static str) {
     match page {
         Page::Taskbar => ("CÀI ĐẶT", "Taskbar"),
         Page::AdvancedTaskbar => ("THANH TÁC VỤ", "Taskbar nâng cao"),
+        Page::Start => ("CÁ NHÂN HÓA", "Menu Start"),
         Page::Wallpaper => ("CÁ NHÂN HÓA", "Hình nền"),
         Page::Icons => ("CÁ NHÂN HÓA", "Biểu tượng"),
         Page::Theme => ("CÁ NHÂN HÓA", "Chủ đề Windows"),
@@ -1653,6 +1707,21 @@ fn footer_caption(desktop: &Desktop) -> String {
                 desktop.advanced.message.clone()
             } else if !desktop.taskbar.feedback.is_empty() {
                 desktop.taskbar.feedback.clone()
+            } else {
+                "CustomizeWindows".into()
+            }
+        }
+        Page::Start => {
+            if !desktop.start.message.is_empty() {
+                desktop
+                    .start
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or("CustomizeWindows")
+                    .into()
+            } else if desktop.start.can_apply() {
+                "Có thay đổi Start chờ áp dụng".into()
             } else {
                 "CustomizeWindows".into()
             }
@@ -1726,6 +1795,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     match desktop.page {
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::AdvancedTaskbar => canvas.advanced_taskbar(desktop, x, width),
+        Page::Start => canvas.start(desktop, x, width),
         Page::Wallpaper => canvas.wallpaper(desktop, x, width),
         Page::Icons => canvas.icons(desktop, x, width),
         Page::Theme => canvas.theme(desktop, x, width),

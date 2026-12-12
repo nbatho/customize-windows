@@ -16,7 +16,7 @@ Việc cần làm để thu phạm vi về đúng phần làm đẹp và bỏ c�
 | 4 | [Chủ đề Windows cơ bản](#mô-đun-c--chủ-đề-windows) | Sáng/tối và màu nhấn thủ công, xác minh với Settings và giao diện Windows | Đã triển khai trang Chủ đề Windows. Chờ nghiệm thu trên máy mục tiêu |
 | Sau giai đoạn 4 | [Hình nền động](#hình-nền-động) | Tiến trình kết xuất riêng gắn vào `WorkerW` | Thử nghiệm theo bản dựng, dùng hình nền tĩnh khi không khả dụng |
 | Sau giai đoạn 4 | [Taskbar nâng cao](#mô-đun-d--taskbar-nâng-cao) | Theo dõi sự kiện cửa sổ và kiểm chứng riêng cơ chế đổi nền taskbar XAML | Thử nghiệm hiệu ứng riêng theo bản dựng |
-| E | [Start và phạm vi File Explorer](#mô-đun-e--start-và-phạm-vi-file-explorer) | Đã bỏ lối mở Thông báo và trang mockup File Explorer khỏi thanh bên | Chuẩn bị thay bằng trang Start tự ghi cài đặt |
+| E | [Start tự ghi cài đặt](#mô-đun-e--start-tự-ghi-cài-đặt) | Registry `Explorer\Advanced`, mốc `start-restore-v1.bin` có khóa và đọc lại xác minh | Đã triển khai trang Start. Chờ nghiệm thu trên máy mục tiêu |
 | F | [Widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Cửa sổ Win32 riêng và định dạng ngày giờ theo Windows | Đồng hồ cố định chờ nghiệm thu. Skin và script ở phạm vi nghiên cứu. |
 | G | [Chế độ Desktop](#chế-độ-desktop) | Win32 AppBar, Core Audio, Windows Media Control và GDI+ | Đã triển khai bản đầu. Chờ nghiệm thu đủ ca trên máy mục tiêu. |
 
@@ -419,11 +419,13 @@ Trang **Taskbar nâng cao** có phím tắt **Ctrl+Alt+Shift+F9**, **Ẩn khi c�
 
 **Nghiệm thu.** Mỗi tùy chọn Taskbar nâng cao cần xác minh bật, tắt và khôi phục trên ít nhất một bản dựng của mỗi phiên bản Windows mục tiêu trước khi công bố hỗ trợ cả hai phiên bản. Với hiệu ứng nền, kiểm tra thêm khởi động lại Explorer, độ đọc của biểu tượng và CPU, RAM của ứng dụng và Explorer. Chỉ bật hiệu ứng trên các bản dựng có bằng chứng đạt. Trên bản dựng chưa xác nhận hoặc khi hiệu ứng lỗi, dùng diện mạo Windows và giữ khả dụng các điều khiển Taskbar cơ bản. [TA-01 đến TA-08](./kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
 
-### Mô-đun E — Start và phạm vi File Explorer
+### Mô-đun E — Start tự ghi cài đặt
 
-Trang mockup **File Explorer** (cùng hàng trạng thái Preset Explorer ở trang Chạy nền và mục menu khay) và lối mở **Thông báo** (`ms-settings:notifications`) đã được rút khỏi giao diện vì dải tab/thanh địa chỉ WinUI của `explorer.exe` không thể đổi màu an toàn nếu không inject DLL, còn Thông báo nằm ngoài phạm vi làm đẹp Windows.
+Trang **Start** đọc và ghi trực tiếp bốn khóa DWORD theo tài khoản trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`: **Bố cục Start** (`Start_Layout`: `0` mặc định, `1` nhiều ghim hơn, `2` nhiều đề xuất hơn), **Theo dõi ứng dụng đã mở** (`Start_TrackProgs`), **Mục mở gần đây** (`Start_TrackDocs`) và **Ứng dụng mới thêm** (`Start_ShowRecentList`), sau đó gửi thông báo thay đổi (`WM_SETTINGCHANGE` · `"TraySettings"`) tới Windows và đọc lại để xác minh.
 
-Phần **Start** không còn dùng lối mở Windows Settings (`SettingsLink` / `SettingsPageVisibility`) mà được tách sang triển khai tự ghi cài đặt Registry trong bước tiếp theo. Danh sách ứng dụng ghim trong `start2.bin` vẫn [không đề xuất đưa vào](#không-đề-xuất-đưa-vào) vì là dữ liệu nhị phân không có API công khai và không bảo đảm khôi phục.
+Mô-đun dùng cùng mô hình giao dịch với `taskbar_settings.rs`: khóa độc quyền `start-restore.lock` và tệp mốc `start-restore-v1.bin` (`CWS1`) trong LocalAppData, ghi và đọc lại mốc trước khi đổi Registry, phân biệt rõ trạng thái **chưa thiết lập** (`Value::Missing`) để xóa lại khóa khi khôi phục, kiểm tra chính sách `NoInstrumentation` / `NoRecentDocsHistory` trên HKLM và HKCU, và hiện hộp thoại xác nhận khi phát hiện Windows đổi cùng mục bên ngoài. Tính năng khả dụng trên Windows 11 25H2 và 26H2 x64 (họ bản dựng `26200` và `26300`).
+
+Trang mockup **File Explorer** (cùng hàng Preset Explorer ở trang Chạy nền và mục menu khay) và lối mở **Thông báo** (`ms-settings:notifications`) đã được rút khỏi giao diện. Danh sách ứng dụng ghim trong `start2.bin` là dữ liệu nhị phân không có API công khai nên nằm ngoài phạm vi và được nêu rõ ngay trên trang **Start**.
 
 ### Mô-đun F — Widget desktop kiểu Rainmeter
 

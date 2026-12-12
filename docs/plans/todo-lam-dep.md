@@ -23,7 +23,7 @@ Mỗi mục xong thì cập nhật mục liên quan trong kế hoạch triển k
 
 ## Nhóm 3 — Viết mới
 
-- [ ] **Trang Start tự ghi cài đặt.** Toàn bộ là registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`: `Start_Layout` (0 mặc định, 1 nhiều ghim, 2 nhiều đề xuất), `Start_TrackProgs`, `Start_TrackDocs`, `Start_ShowRecentList`, rồi thông báo đổi cài đặt cho Windows. Theo đúng khuôn `crates/app/src/windows/taskbar_settings.rs`: mốc khôi phục có khóa riêng, ghi và đọc lại trước khi đổi cài đặt, giữ cả trạng thái **chưa thiết lập**, có nút khôi phục riêng và phát hiện xung đột khi Windows đổi cùng mục bên ngoài. Bố cục ghim trong `start2.bin` là dữ liệu nhị phân không có API công khai — nằm ngoài phạm vi, nêu rõ trên giao diện.
+- [x] **Trang Start tự ghi cài đặt.** Đã triển khai `crates/core/src/start_settings.rs`, `crates/app/src/windows/start_settings.rs`, `crates/app/src/windows/desktop/start.rs` và `Page::Start` cho 4 khóa `HKCU\...\Explorer\Advanced` (`Start_Layout`, `Start_TrackProgs`, `Start_TrackDocs`, `Start_ShowRecentList`), mốc `start-restore-v1.bin` có khóa riêng, giữ trạng thái chưa thiết lập, phát hiện/xác nhận xung đột và ghi chú rõ `start2.bin` nằm ngoài phạm vi.
 - [ ] **Trang Con trỏ chuột.** Mục làm đẹp duy nhất còn lại vừa rẻ vừa khôi phục được sạch: 17 giá trị string trong `HKCU\Control Panel\Cursors` rồi `SystemParametersInfo(SPI_SETCURSORS)`. Theo khuôn `desktop/theme.rs`. Lưu ý QA: đổi con trỏ không cần khởi động lại nhưng vài ứng dụng giữ cache con trỏ tới khi mở lại, dễ bị báo "không ăn" oan.
 
 ## Nằm ngoài phạm vi, không làm

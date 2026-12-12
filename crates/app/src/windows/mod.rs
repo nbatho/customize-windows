@@ -4,6 +4,7 @@ mod icons;
 mod journal;
 mod live_wallpaper;
 mod reveal;
+mod start_settings;
 mod switch_event;
 mod taskbar_settings;
 mod theme;

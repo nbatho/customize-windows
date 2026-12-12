@@ -39,7 +39,7 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Năm tùy chọn Taskbar của bản đầu | BA-04 đến BA-06, TS-01 đến TS-10, RV-02, RV-05 |
 | Preset Gọn và Làm việc | BA-04 đến BA-07, PS-01 đến PS-12, TS-01 đến TS-10, RV-01 đến RV-05 |
 | Giao diện Explorer theo bản dựng | Không áp dụng (đã rút trang mockup File Explorer khỏi thanh bên vì WinUI trong `explorer.exe` cần inject DLL; giữ bộ ca BA-08 đến BA-09, EX-01 đến EX-16 để tham chiếu nếu sau này mở lại) |
-| Start và Trung tâm thông báo | SN-01 đến SN-04 (đã rút phần Thông báo và lối mở Windows Settings; sẽ thay bằng ca Start tự ghi Registry) |
+| Menu Start tự ghi Registry | SN-01 đến SN-04 |
 | Khôi phục và thông báo lỗi | BA-06 đến BA-07, BA-11, RV-01 đến RV-16 |
 | Giao diện native, chạy nền và khả năng tiếp cận | BA-10, BA-12, UI-01 đến UI-13 |
 | RAM, CPU khi chạy nền và dung lượng tệp | PF-01 đến PF-06 và bước đo bộ cài sau khi ký |
@@ -310,16 +310,16 @@ Search có bốn mức nên trang Taskbar hiển thị giá trị đang chọn t
 | EX-15 | Tạo xung đột có thể nhận biết với một công cụ chỉnh giao diện khác. | Ứng dụng dùng giao diện Windows hoặc báo giới hạn. Explorer vẫn hoạt động và có thể khôi phục. |
 | EX-16 | Trên bản chưa xác nhận, xem preset Xanh chàm, bấm **Mở File Explorer** rồi quay lại Taskbar. | Ba vùng minh họa được ghi rõ và **Áp dụng preset** bị khóa. Cửa sổ mở ở **This PC** với giao diện Windows. Trang khôi phục Taskbar vẫn mở được từ Taskbar. |
 
-## Start và Trung tâm thông báo
+## Menu Start tự ghi cài đặt
 
-Chạy SN-01 đến SN-04 và EX-16 trên Windows 11 25H2 và 26H2 x64 bằng tài khoản thường. Ghi số bản dựng và trạng thái quản lý thiết bị. Các ca này chờ kiểm thử. EX-01 đến EX-12 và các ca cần bật preset chỉ chạy khi có ứng viên preset riêng. [Mô-đun E trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-e--start-trung-tâm-thông-báo-và-file-explorer)
+Chạy SN-01 đến SN-04 trên Windows 11 25H2 và 26H2 x64 bằng tài khoản thường. Ghi số bản dựng, giá trị gốc của bốn khóa `Start_Layout`, `Start_TrackProgs`, `Start_TrackDocs`, `Start_ShowRecentList` (kể cả trạng thái chưa thiết lập) và đối chiếu giao diện menu Start cùng Settings. [Mô-đun E trong kế hoạch](./ke-hoach-trien-khai.md#mô-đun-e--start-tự-ghi-cài-đặt)
 
 | Mã | Thao tác | Kết quả mong đợi |
 |---|---|---|
-| SN-01 | Từ trang **Start và Trung tâm thông báo**, bấm **Mở cài đặt Start** rồi đối chiếu trang cài đặt với ghi chú trong ứng dụng. | Windows mở **Cá nhân hóa > Start**. Ứng dụng giải thích chính sách ghim và chỉ dẫn tới tùy chọn hệ thống nếu có. Việc mở trang giữ nguyên cài đặt và mục ghim. |
-| SN-02 | Bấm **Mở cài đặt thông báo** khi hệ thống đang bật hoặc tắt Không làm phiền. | Windows mở **Hệ thống > Thông báo**. Việc mở trang giữ nguyên cài đặt hiện tại. |
-| SN-03 | Dùng Tab và Enter để mở cả hai trang cài đặt. Thu gọn rồi mở lại thanh bên, đổi giao diện sang tối và kiểm tra ở DPI 150%. | Điều hướng đúng trang, tiêu điểm nhìn thấy được và đọc được toàn bộ hướng dẫn. Các điều khiển Taskbar và File Explorer vẫn dùng được. |
-| SN-04 | Giả lập Windows từ chối lệnh mở một trong hai trang, đóng hộp báo lỗi rồi dùng nút còn lại. | Hộp thoại nêu đúng trang lỗi và chỉ đường mở thủ công. Nút còn lại vẫn hoạt động. |
+| SN-01 | Mở trang **Start**, đổi `Start_Layout` qua cả ba mức (0/1/2) và đổi bật/tắt `Start_TrackProgs`, `Start_TrackDocs`, `Start_ShowRecentList`, bấm **Áp dụng** rồi **Khôi phục**. | Registry đọc lại khớp giá trị vừa ghi và giao diện Start cập nhật. Khôi phục trả đúng giá trị gốc (hoặc xóa khóa nếu ban đầu chưa thiết lập) và nút **Khôi phục** khóa khi hết mốc. |
+| SN-02 | Chọn một mục vốn chưa có giá trị trong Registry, áp dụng hai lần giá trị khác nhau rồi bấm **Khôi phục**. | Mốc `start-restore-v1.bin` giữ trạng thái `Value::Missing` qua cả hai lần đổi. Khôi phục xóa khóa vừa tạo thay vì ghi giá trị mặc định. |
+| SN-03 | Sau khi áp dụng trên trang **Start**, đổi cùng một mục trong Windows Settings rồi quay lại bấm **Áp dụng** hoặc **Khôi phục**. | Ứng dụng phát hiện xung đột, hiển thị hộp thoại xác nhận trước khi ghi đè; khi từ chối thì giữ nguyên giá trị Windows và mốc gốc. |
+| SN-04 | Kiểm tra ghi chú phạm vi `start2.bin`, kiểm tra trạng thái khi chính sách `NoInstrumentation` hoặc `NoRecentDocsHistory` bật, và thử trên bản dựng ngoài nhóm 26200/26300. | Giao diện nêu rõ bố cục ghim trong `start2.bin` nằm ngoài phạm vi. Mục bị chính sách khóa hiển thị lý do trong **Chi tiết** và không ghi Registry. Bản dựng ngoài phạm vi khóa toàn bộ điều khiển. |
 
 ### Lối mở Start và Trung tâm thông báo ngày 11/12/2026
 
