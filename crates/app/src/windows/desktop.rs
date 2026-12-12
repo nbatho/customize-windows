@@ -37,7 +37,7 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
@@ -2522,7 +2522,7 @@ unsafe extern "system" fn window_proc(
                 canvas.button(
                     desktop,
                     button,
-                    item.itemState & ODS_FOCUS != 0,
+                    item.itemState & ODS_FOCUS != 0 && item.itemState & ODS_NOFOCUSRECT == 0,
                     item.itemState & ODS_SELECTED != 0,
                 );
                 Some(1)

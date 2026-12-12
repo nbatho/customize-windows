@@ -966,15 +966,56 @@ impl Canvas {
                 self.text_rgb(bounds, button.label, 13, 500, ink, DT_CENTER);
             }
         }
-        self.draw_button_focus(bounds, focused);
+        self.draw_button_focus(desktop, button, bounds, focused);
     }
 
-    fn draw_button_focus(&self, bounds: Rect, focused: bool) {
-        if focused {
-            let Rect(_, _, width, height) = bounds;
-            let rect = Rect(3, 3, width - 6, height - 6).scaled(self.scale);
-            // SAFETY: The focus rectangle is confined to the owner-draw DC.
-            unsafe { DrawFocusRect(self.dc, &rect) };
+    fn draw_button_focus(&self, desktop: &Desktop, button: &Button, bounds: Rect, focused: bool) {
+        if !focused {
+            return;
+        }
+        let Rect(_, _, width, height) = bounds;
+        let (inset, radius, stroke) = match button.style {
+            Style::Nav(_) => (1, (height - 2) / 2, desktop.sidebar_palette.indicator),
+            Style::Brand => (
+                1,
+                if desktop.collapsed { 8 } else { 12 },
+                desktop.sidebar_palette.indicator,
+            ),
+            Style::Filled(_) => (2, (height - 4) / 2, color(self.palette.on_primary)),
+            Style::Tonal(_) | Style::Outlined(_) | Style::Text(_) | Style::Caption(_) => {
+                (1, (height - 2) / 2, color(self.palette.primary))
+            }
+            Style::Setting(_) | Style::SwitchRow { .. } | Style::WallpaperPosition => {
+                (1, 12, color(self.palette.primary))
+            }
+        };
+        let rect = Rect(
+            inset,
+            inset,
+            (width - inset * 2).max(1),
+            (height - inset * 2).max(1),
+        )
+        .scaled(self.scale);
+        let thickness = (2.0 * self.scale).round().max(1.0) as i32;
+        let diameter = (f64::from(radius * 2) * self.scale).round().max(0.0) as i32;
+        // SAFETY: The owner-draw DC is live for this paint cycle. Previous pen and brush
+        // are restored before deleting the owned pen; NULL_BRUSH is a borrowed stock object.
+        unsafe {
+            let pen = CreatePen(PS_SOLID, thickness, stroke);
+            let old_pen = SelectObject(self.dc, pen);
+            let old_brush = SelectObject(self.dc, GetStockObject(NULL_BRUSH));
+            RoundRect(
+                self.dc,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                diameter,
+                diameter,
+            );
+            SelectObject(self.dc, old_pen);
+            SelectObject(self.dc, old_brush);
+            DeleteObject(pen);
         }
     }
 
