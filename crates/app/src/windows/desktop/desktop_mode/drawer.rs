@@ -61,6 +61,15 @@ pub(super) fn controls() -> impl Iterator<Item = (i32, *const u16)> {
         .chain(WINDOWS.into_iter().map(|id| (id, w!("Ứng dụng đang mở"))))
 }
 
+fn two_columns(width: i32) -> [Rect; 2] {
+    let available = (width - 2 * MARGIN - GAP).max(2);
+    let col = available / 2;
+    [
+        Rect(MARGIN, BODY_TOP, col, CARD_HEIGHT),
+        Rect(MARGIN + col + GAP, BODY_TOP, available - col, CARD_HEIGHT),
+    ]
+}
+
 fn columns(width: i32) -> [Rect; 3] {
     let available = (width - 2 * MARGIN - 2 * GAP).max(3);
     let col = available / 3;
@@ -329,10 +338,9 @@ impl Surface<'_> {
                 percent,
                 "Bộ nhớ đang dùng",
             ),
-            ("GPU", "—".into(), None, "Chưa có dữ liệu"),
         ];
         for (Rect(x, y, w, _), (name, value, level, detail)) in
-            columns(self.width).into_iter().zip(rows)
+            two_columns(self.width).into_iter().zip(rows)
         {
             self.card(Rect(x, y, w, 145));
             self.caption(Rect(x + 14, y + 10, w - 28, 24), name, 15, true, DT_LEFT);

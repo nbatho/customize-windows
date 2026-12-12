@@ -10,10 +10,10 @@ Mỗi mục xong thì cập nhật mục liên quan trong kế hoạch triển k
 
 Đây là phần nhiều việc nhất nhưng là xóa, không phải viết.
 
-- [ ] **Xóa 6 ô Điều khiển nhanh** (Wi-Fi, Bluetooth, VPN, Ánh sáng đêm, Tiết kiệm pin, Chiếu) — `PANEL_LINKS` trong `crates/app/src/windows/desktop/desktop_mode.rs`. Các ô này vẽ như công tắc nhưng chỉ mở Settings và không đọc trạng thái, nên người dùng tưởng bấm là đổi. Không mục nào thuộc phần làm đẹp; VPN, Chiếu và Tiết kiệm pin lại không có API công khai để tự đổi. Xóa cả hàng ô trong bố trí panel, các hằng ID và nhánh xử lý lệnh.
-- [ ] **Xóa trang Start và thông báo** khỏi sidebar, hoặc giữ lại chỉ phần Start theo nhóm 3. Phần Thông báo không thuộc phần làm đẹp. Chạm `Page::StartNotifications`, `SettingsLink`, `read_settings_visibility`, `settings_page_hidden` trong `crates/app/src/windows/desktop.rs` và `start_notifications` trong `paint.rs`. Giữ `launch_shell_page` vì các nút khác còn dùng.
-- [ ] **Quyết định dứt điểm trang File Explorer.** Trang chỉ có phần vẽ, không có nhánh xử lý nào cho "Preset Xanh chàm", và khung xem trước là chữ cứng `"This PC / Tài liệu"`. Dải tab và thanh địa chỉ là WinUI trong tiến trình `explorer.exe`, muốn đổi màu thật phải inject DLL và sẽ vỡ sau mỗi bản cập nhật Windows. Chọn một trong hai: xóa trang khỏi sidebar, hoặc ghi rõ **không hỗ trợ** ngay trên trang kèm lý do. Không để nguyên dạng mockup.
-- [ ] **Xóa ô GPU** trong tab Hiệu năng (`drawer.rs`, hàng `("GPU", "—", None, "Chưa có dữ liệu")`) cho tới khi có nguồn đọc thật. Hai ô CPU và RAM dùng dữ liệu thật, giãn ra chiếm đủ bề ngang.
+- [x] **Xóa 6 ô Điều khiển nhanh** (Wi-Fi, Bluetooth, VPN, Ánh sáng đêm, Tiết kiệm pin, Chiếu) — `PANEL_LINKS` trong `crates/app/src/windows/desktop/desktop_mode.rs`. Đã xóa cùng nút Cài đặt thông báo, thu gọn chiều cao bảng về phần âm lượng + trình phát và chuyển tiêu điểm ban đầu sang `−5%`.
+- [x] **Xóa trang Start và thông báo** khỏi sidebar, hoặc giữ lại chỉ phần Start theo nhóm 3. Đã xóa `Page::StartNotifications`, `SettingsLink`, `read_settings_visibility`, `settings_page_hidden` và `start_notifications` trong `paint.rs` (giữ `launch_shell_page` cho các nút khác); trang Start tự ghi cài đặt được viết mới ở nhóm 3.
+- [x] **Quyết định dứt điểm trang File Explorer.** Đã xóa hẳn trang mockup File Explorer khỏi thanh bên (cùng hàng Preset Explorer ở trang Chạy nền và mục menu khay).
+- [x] **Xóa ô GPU** trong tab Hiệu năng (`drawer.rs`) và giãn hai ô CPU, RAM chiếm đều toàn bề ngang.
 
 ## Nhóm 2 — Sửa rẻ, đổi vài dòng
 

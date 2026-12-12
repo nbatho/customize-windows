@@ -27,7 +27,6 @@ pub(super) mod m3 {
     pub const QUIET: u32 = 0xcac4d0;
     pub const PRIMARY: u32 = 0xd0bcff;
     pub const ON_PRIMARY: u32 = 0x381e72;
-    pub const PRIMARY_CONTAINER: u32 = 0x4f378b;
     pub const TONAL: u32 = 0x4a4458;
     pub const ON_TONAL: u32 = 0xe8def8;
     pub const AMBER: u32 = 0xf6ca83;
@@ -46,8 +45,6 @@ mod light {
     pub const QUIET: u32 = 0x49454f;
     pub const PRIMARY: u32 = 0x6750a4;
     pub const ON_PRIMARY: u32 = 0xffffff;
-    pub const PRIMARY_CONTAINER: u32 = 0xeaddff;
-    pub const ON_PRIMARY_CONTAINER: u32 = 0x21005d;
     pub const TONAL: u32 = 0xe8def8;
     pub const ON_TONAL: u32 = 0x1d192b;
     pub const AMBER: u32 = 0x764000;
@@ -66,8 +63,6 @@ struct Palette {
     quiet: u32,
     primary: u32,
     on_primary: u32,
-    primary_container: u32,
-    on_primary_container: u32,
     tonal: u32,
     on_tonal: u32,
     amber: u32,
@@ -88,8 +83,6 @@ impl Palette {
                 quiet: m3::QUIET,
                 primary: m3::PRIMARY,
                 on_primary: m3::ON_PRIMARY,
-                primary_container: m3::PRIMARY_CONTAINER,
-                on_primary_container: m3::INK,
                 tonal: m3::TONAL,
                 on_tonal: m3::ON_TONAL,
                 amber: m3::AMBER,
@@ -107,8 +100,6 @@ impl Palette {
                 quiet: light::QUIET,
                 primary: light::PRIMARY,
                 on_primary: light::ON_PRIMARY,
-                primary_container: light::PRIMARY_CONTAINER,
-                on_primary_container: light::ON_PRIMARY_CONTAINER,
                 tonal: light::TONAL,
                 on_tonal: light::ON_TONAL,
                 amber: light::AMBER,
@@ -764,8 +755,6 @@ impl Canvas {
                 let icon: &[u8] = match page {
                     Page::Taskbar => asset!("panel"),
                     Page::AdvancedTaskbar => asset!("layers"),
-                    Page::StartNotifications => asset!("small_search"),
-                    Page::Explorer => asset!("folder"),
                     Page::Wallpaper => asset!("wallpaper"),
                     Page::Icons => asset!("file"),
                     Page::Theme => asset!("command_panel"),
@@ -1039,78 +1028,6 @@ impl Canvas {
         };
         let hint_y = if desktop.fast.supported() { 542 } else { 488 };
         self.label(Rect(x, hint_y, width, 18), hint, 12, 400, p.quiet);
-    }
-
-    fn start_notifications(&self, x: i32, width: i32) {
-        let p = self.palette;
-        for (y, title, desc) in [
-            (118, "Start", "Mở trang cá nhân hóa Start của Windows."),
-            (186, "Thông báo", "Mở tùy chọn thông báo hệ thống."),
-        ] {
-            let card = Rect(x, y, width, 64);
-            self.surface_card(card);
-            self.draw_setting_row_text(card, title, Some(desc), 124, true);
-        }
-        self.label(
-            Rect(x, 254, width, 20),
-            "Các tùy chọn được mở trong Cài đặt Windows. Quyền truy cập tùy thuộc vào chính sách của thiết bị.",
-            12,
-            400,
-            p.quiet,
-        );
-    }
-
-    fn explorer(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        // Row 1: Preset Xanh chàm (unsupported / 55% opacity)
-        let row = Rect(x, 118, width, 64);
-        self.surface_card(row);
-        self.draw_setting_row_text(
-            row,
-            "Preset Xanh chàm",
-            Some("Áp dụng cho dải tab, thanh địa chỉ và thanh lệnh."),
-            136,
-            false,
-        );
-
-        // Preview card (y = 186, h = 144)
-        self.surface_card(Rect(x, 186, width, 144));
-        // Tab strip pill "This PC"
-        self.pill_badge(Rect(x + 16, 202, 77, 32), "This PC", p.tonal, p.on_tonal);
-        // Address bar (#4f378b primaryContainer)
-        self.card_rgb(
-            Rect(x + 16, 238, width - 32, 40),
-            p.primary_container,
-            p.primary_container,
-            8,
-        );
-        self.label(
-            Rect(x + 28, 238, width - 56, 40),
-            "This PC  /  Tài liệu",
-            14,
-            400,
-            p.on_primary_container,
-        );
-        // Command bar ("Mới", "Sắp xếp", "Xem")
-        let mut cmd_x = x + 16;
-        for (item, w) in [("Mới", 52), ("Sắp xếp", 80), ("Xem", 57)] {
-            self.text_rgb(Rect(cmd_x, 282, w, 32), item, 13, 500, p.primary, DT_CENTER);
-            cmd_x += w + 8;
-        }
-
-        let build = desktop
-            .build
-            .map(|version| format!(" (bản dựng {}.{})", version.build, version.revision))
-            .unwrap_or_default();
-        self.label(
-            Rect(x, 334, width, 20),
-            &format!(
-                "Preset chỉ bật được trên bản dựng đã xác nhận thao tác áp dụng và khôi phục.{build}"
-            ),
-            12,
-            400,
-            p.quiet,
-        );
     }
 
     fn wallpaper(&self, desktop: &Desktop, x: i32, width: i32) {
@@ -1453,19 +1370,8 @@ impl Canvas {
             p.on_tonal,
         );
 
-        // Row 3: Preset Explorer (y = 250, h = 60)
-        let row3 = Rect(x, 250, width, 60);
-        self.surface_card(row3);
-        self.draw_setting_row_text(row3, "Preset Explorer", None, 120, true);
-        self.pill_badge(
-            Rect(x + width - 98, 264, 82, 32),
-            "Đang tắt",
-            p.tonal,
-            p.on_tonal,
-        );
-
         self.label(
-            Rect(x, 314, width, 20),
+            Rect(x, 254, width, 20),
             "Dùng menu khay để mở lại CustomizeWindows hoặc thoát ứng dụng.",
             12,
             400,
@@ -1712,8 +1618,6 @@ fn page_header(page: Page) -> (&'static str, &'static str) {
     match page {
         Page::Taskbar => ("CÀI ĐẶT", "Taskbar"),
         Page::AdvancedTaskbar => ("THANH TÁC VỤ", "Taskbar nâng cao"),
-        Page::StartNotifications => ("TÍCH HỢP WINDOWS", "Start và thông báo"),
-        Page::Explorer => ("TRÌNH QUẢN LÝ TỆP", "File Explorer"),
         Page::Wallpaper => ("CÁ NHÂN HÓA", "Hình nền"),
         Page::Icons => ("CÁ NHÂN HÓA", "Biểu tượng"),
         Page::Theme => ("CÁ NHÂN HÓA", "Chủ đề Windows"),
@@ -1814,8 +1718,6 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     match desktop.page {
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::AdvancedTaskbar => canvas.advanced_taskbar(desktop, x, width),
-        Page::StartNotifications => canvas.start_notifications(x, width),
-        Page::Explorer => canvas.explorer(desktop, x, width),
         Page::Wallpaper => canvas.wallpaper(desktop, x, width),
         Page::Icons => canvas.icons(desktop, x, width),
         Page::Theme => canvas.theme(desktop, x, width),

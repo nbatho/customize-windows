@@ -67,14 +67,9 @@ const GROUP_GAP: i32 = 12;
 const CHIP_GAP: i32 = 8;
 const BUTTON_ICON_SIZE: i32 = 16;
 const BUTTON_ICON_GAP: i32 = 6;
-const TILE_WIDTH: i32 = 121;
-const TILE_HEIGHT: i32 = 66;
-const TILE_RADIUS: i32 = 16;
-const CONNECTIONS_Y: i32 = 62;
-const DISPLAY_Y: i32 = CONNECTIONS_Y + TILE_HEIGHT + GROUP_GAP;
 const METER_HEIGHT: i32 = 6;
 const VOLUME_STEP_WIDTH: i32 = 74;
-const VOLUME_ROW_Y: i32 = DISPLAY_Y + TILE_HEIGHT + GROUP_GAP;
+const VOLUME_ROW_Y: i32 = 62;
 const VOLUME_BUTTONS_Y: i32 = VOLUME_ROW_Y + 24;
 const MEDIA_Y: i32 = VOLUME_BUTTONS_Y + BUTTON_HEIGHT + GROUP_GAP;
 const MEDIA_HEIGHT: i32 = 44;
@@ -94,13 +89,6 @@ const PLAY: i32 = 105;
 const NEXT: i32 = 106;
 const APPS: i32 = 107;
 const FILES: i32 = 108;
-const WIFI: i32 = 109;
-const BLUETOOTH: i32 = 110;
-const VPN: i32 = 111;
-const DISPLAY: i32 = 112;
-const NIGHT_LIGHT: i32 = 113;
-const POWER: i32 = 114;
-const NOTIFICATIONS: i32 = 115;
 const FIND: i32 = 116;
 const QUERY: i32 = 117;
 const SUBMIT_QUERY: i32 = 118;
@@ -112,14 +100,6 @@ const BAR_WINDOW: [i32; system::WINDOW_LIMIT] = [122, 123, 124];
 const SEARCH_LINKS: [(i32, *const u16, &str); 2] = [
     (APPS, w!("Ứng dụng"), "shell:AppsFolder"),
     (FILES, w!("Tài liệu"), "shell:Personal"),
-];
-const PANEL_LINKS: [(i32, *const u16, &str); 6] = [
-    (WIFI, w!("Wi-Fi"), "ms-settings:network-wifi"),
-    (BLUETOOTH, w!("Bluetooth"), "ms-settings:bluetooth"),
-    (VPN, w!("VPN"), "ms-settings:network-vpn"),
-    (NIGHT_LIGHT, w!("Ánh sáng đêm"), "ms-settings:nightlight"),
-    (POWER, w!("Tiết kiệm pin"), "ms-settings:powersleep"),
-    (DISPLAY, w!("Chiếu"), "ms-settings:display"),
 ];
 
 thread_local! {
@@ -641,20 +621,16 @@ impl State {
             (self.panel, PREVIOUS, w!("Bài trước")),
             (self.panel, PLAY, w!("Phát / Dừng")),
             (self.panel, NEXT, w!("Bài sau")),
-            (self.panel, NOTIFICATIONS, w!("Thông báo")),
         ];
         let desktop_buttons = BAR_WINDOW
             .into_iter()
             .map(|id| (self.bar, id, w!("Ứng dụng đang mở")))
             .chain(drawer::controls().map(|(id, name)| (self.panel, id, name)));
-        let tiles = PANEL_LINKS
-            .into_iter()
-            .map(|(id, label, _)| (self.panel, id, label));
         let search_links = SEARCH_LINKS
             .into_iter()
             .map(|(id, label, _)| (self.panel, id, label));
-        for (parent, id, label) in tiles
-            .chain(controls)
+        for (parent, id, label) in controls
+            .into_iter()
             .chain(search_links)
             .chain(desktop_buttons)
         {
@@ -786,49 +762,6 @@ impl State {
         }
         let media_right = PANEL_WIDTH - PANEL_PADDING;
         for (id, x, y, width, height) in [
-            (
-                NOTIFICATIONS,
-                PANEL_WIDTH - PANEL_PADDING - BUTTON_HEIGHT,
-                16,
-                BUTTON_HEIGHT,
-                BUTTON_HEIGHT,
-            ),
-            (WIFI, PANEL_PADDING, CONNECTIONS_Y, TILE_WIDTH, TILE_HEIGHT),
-            (
-                BLUETOOTH,
-                PANEL_PADDING + TILE_WIDTH + CHIP_GAP,
-                CONNECTIONS_Y,
-                TILE_WIDTH,
-                TILE_HEIGHT,
-            ),
-            (
-                VPN,
-                PANEL_PADDING + 2 * (TILE_WIDTH + CHIP_GAP),
-                CONNECTIONS_Y,
-                TILE_WIDTH,
-                TILE_HEIGHT,
-            ),
-            (
-                NIGHT_LIGHT,
-                PANEL_PADDING,
-                DISPLAY_Y,
-                TILE_WIDTH,
-                TILE_HEIGHT,
-            ),
-            (
-                POWER,
-                PANEL_PADDING + TILE_WIDTH + CHIP_GAP,
-                DISPLAY_Y,
-                TILE_WIDTH,
-                TILE_HEIGHT,
-            ),
-            (
-                DISPLAY,
-                PANEL_PADDING + 2 * (TILE_WIDTH + CHIP_GAP),
-                DISPLAY_Y,
-                TILE_WIDTH,
-                TILE_HEIGHT,
-            ),
             (
                 DOWN,
                 PANEL_PADDING,
@@ -1462,7 +1395,6 @@ impl State {
         let disabled = item.itemState & ODS_DISABLED != 0;
         let hot = !disabled && HOT_BUTTON.with(|button| button.get() == item.hwndItem);
         let media = matches!(id, PREVIOUS | PLAY | NEXT);
-        let tile = matches!(id, WIFI | BLUETOOTH | VPN | NIGHT_LIGHT | POWER | DISPLAY);
         let behind = if bar { palette.island } else { palette.panel };
         // WS_CLIPCHILDREN leaves the control's corners for the owner-draw path.
         fill(item.hDC, &area, behind);
@@ -1504,17 +1436,7 @@ impl State {
         } else {
             palette.focus
         });
-        rounded(
-            item.hDC,
-            &area,
-            if tile {
-                scale(item.hwndItem, TILE_RADIUS * 2)
-            } else {
-                area.bottom - area.top
-            },
-            background,
-            stroke,
-        );
+        rounded(item.hDC, &area, area.bottom - area.top, background, stroke);
         if id == SOUND {
             self.draw_status(item, color);
             return;
@@ -1546,7 +1468,7 @@ impl State {
             return;
         }
         let icon = self.button_symbol(id);
-        if let Some(icon) = icon.filter(|_| matches!(id, BAR_START | NOTIFICATIONS) || media) {
+        if let Some(icon) = icon.filter(|_| id == BAR_START || media) {
             let size = match id {
                 PLAY => 18,
                 PREVIOUS | NEXT => 16,
@@ -1559,25 +1481,13 @@ impl State {
         // SAFETY: The draw notification supplies a live button HWND; text owns the output buffer.
         let len = unsafe { GetWindowTextW(item.hwndItem, text.as_mut_ptr(), text.len() as i32) };
         let text = String::from_utf16_lossy(&text[..len as usize]);
-        let placement = if tile {
-            if let Some(icon) = icon {
-                let mut icon_region = area;
-                icon_region.top += scale(item.hwndItem, 12);
-                icon_region.bottom = icon_region.top + scale(item.hwndItem, 20);
-                draw_icon(item.hDC, item.hwndItem, icon_region, 20, icon, color);
-            }
-            area.top += scale(item.hwndItem, 36);
-            area.bottom -= scale(item.hwndItem, 7);
-            LabelPlacement::Text(DT_CENTER)
-        } else {
-            icon.map_or(LabelPlacement::Text(DT_CENTER), LabelPlacement::WithSymbol)
-        };
+        let placement = icon.map_or(LabelPlacement::Text(DT_CENTER), LabelPlacement::WithSymbol);
         label(
             item.hwndItem,
             item.hDC,
             &mut area,
             &text,
-            (if tile { 11 } else { 12 }, FW_MEDIUM),
+            (12, FW_MEDIUM),
             color,
             placement,
         );
@@ -1702,10 +1612,6 @@ impl State {
         Some(match id {
             FIND => figma_icon!("search"),
             BAR_START => figma_icon!("apps"),
-            NOTIFICATIONS => figma_icon!("notifications"),
-            WIFI => figma_icon!("wifi"),
-            BLUETOOTH => figma_icon!("bluetooth"),
-            VPN => figma_icon!("vpn"),
             DOWN => symbol!("remove"),
             UP => symbol!("add"),
             MUTE if self.volume.is_some_and(|volume| volume.muted) => symbol!("volume_off"),
@@ -1714,9 +1620,6 @@ impl State {
             PLAY if self.track.as_ref().is_some_and(|track| track.playing) => figma_icon!("pause"),
             PLAY => symbol!("play_arrow"),
             NEXT => figma_icon!("next"),
-            DISPLAY => figma_icon!("display"),
-            NIGHT_LIGHT => figma_icon!("night"),
-            POWER => figma_icon!("power"),
             _ => return None,
         })
     }
@@ -2075,7 +1978,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_COMMAND if wparam >> 16 == BN_CLICKED as usize => match (wparam & 0xffff) as i32 {
                 SOUND | drawer::VOLUME if !state.fullscreen => {
-                    state.show_view(PanelView::Quick, WIFI)
+                    state.show_view(PanelView::Quick, DOWN)
                 }
                 FIND if !state.fullscreen => state.show_view(PanelView::Search, QUERY),
                 BAR_CLOCK | BAR_MEDIA if !state.fullscreen => {
@@ -2085,14 +1988,6 @@ unsafe extern "system" fn window_proc(
                     state.show_view(PanelView::Drawer(Tab::Media), Tab::Media.id());
                 }
                 SUBMIT_QUERY => state.search_files(),
-                NOTIFICATIONS => {
-                    state.hide_panel();
-                    open_shell_page(
-                        state.bar,
-                        "ms-settings:notifications",
-                        "Windows không mở được Cài đặt thông báo.",
-                    );
-                }
                 DOWN => state.refresh_volume(Some(Change::Step(-5))),
                 UP => state.refresh_volume(Some(Change::Step(5))),
                 MUTE => state.refresh_volume(Some(Change::Mute)),
@@ -2116,10 +2011,8 @@ unsafe extern "system" fn window_proc(
                         return Some(0);
                     }
                     let id = if id == BAR_START { APPS } else { id };
-                    let (_, _, target) = SEARCH_LINKS
-                        .into_iter()
-                        .chain(PANEL_LINKS)
-                        .find(|(link, _, _)| *link == id)?;
+                    let (_, _, target) =
+                        SEARCH_LINKS.into_iter().find(|(link, _, _)| *link == id)?;
                     if window == state.panel {
                         state.hide_panel();
                     }
