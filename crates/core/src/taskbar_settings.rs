@@ -1,6 +1,9 @@
 //! Transaction policy for settings edited by the Taskbar page.
 use std::io;
 
+use crate::setting_tx::{self, Backend, SettingSpec};
+pub use crate::setting_tx::{Record, Value, conflicts};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Setting {
     AutoHide,
@@ -70,26 +73,18 @@ impl Preset {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Value {
-    Off,
-    On,
-    Missing,
-    Number(u32),
-}
-
-impl Value {
-    pub fn enabled(self) -> bool {
-        self == Self::On
+impl SettingSpec for Setting {
+    fn index(self) -> usize {
+        self as usize
     }
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Record {
-    pub original: Value,
-    pub previous: Value,
-    pub intended: Value,
-    pub pending: bool,
+    fn accepts(self, value: Value) -> bool {
+        Setting::accepts(self, value)
+    }
+
+    fn invalid_message() -> &'static str {
+        "Giá trị Taskbar không hợp lệ"
+    }
 }
 
 pub const SETTING_COUNT: usize = Setting::ALL.len();
@@ -114,21 +109,30 @@ impl From<io::Error> for Error {
     }
 }
 
-fn persist(
-    backend: &impl Transaction,
-    records: &mut Records,
-    setting: Setting,
-    record: Option<Record>,
-) -> Result<(), Error> {
-    let mut updated = *records;
-    updated[setting as usize] = record;
-    backend.save(&updated)?;
-    *records = updated;
-    Ok(())
+impl From<setting_tx::Error> for Error {
+    fn from(error: setting_tx::Error) -> Self {
+        match error {
+            setting_tx::Error::Io(err) => Self::Io(err),
+            setting_tx::Error::Conflict(_) => Self::Conflict,
+            setting_tx::Error::Verification => Self::Verification,
+        }
+    }
 }
 
-pub fn conflicts(record: Record, current: Value) -> bool {
-    current != record.intended && (!record.pending || current != record.previous)
+struct Adapter<'a, T>(&'a T);
+
+impl<T: Transaction> Backend<Setting, SETTING_COUNT> for Adapter<'_, T> {
+    fn read(&self, setting: Setting) -> io::Result<Value> {
+        self.0.read(setting)
+    }
+
+    fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+        self.0.write(setting, value)
+    }
+
+    fn save(&self, records: &Records) -> io::Result<()> {
+        self.0.save(records)
+    }
 }
 
 pub fn apply(
@@ -138,45 +142,15 @@ pub fn apply(
     expected: Value,
     desired: Value,
 ) -> Result<(), Error> {
-    if !setting.accepts(desired) {
-        return Err(
-            io::Error::new(io::ErrorKind::InvalidInput, "Giá trị Taskbar không hợp lệ").into(),
-        );
-    }
-    let current = backend.read(setting)?;
-    let record = records[setting as usize];
-    if (current != expected && current != desired)
-        || record.is_some_and(|record| conflicts(record, current))
-    {
-        return Err(Error::Conflict);
-    }
-    if current != desired {
-        let pending = Record {
-            original: record.map_or(current, |record| record.original),
-            previous: current,
-            intended: desired,
-            pending: true,
-        };
-        persist(backend, records, setting, Some(pending))?;
-        if backend.read(setting)? != current {
-            return Err(Error::Conflict);
-        }
-        backend.write(setting, desired)?;
-        if backend.read(setting)? != desired {
-            return Err(Error::Verification);
-        }
-    }
-    if let Some(mut record) = records[setting as usize] {
-        record.pending = false;
-        record.previous = desired;
-        record.intended = desired;
-        if desired == record.original {
-            persist(backend, records, setting, None)?;
-        } else {
-            persist(backend, records, setting, Some(record))?;
-        }
-    }
-    Ok(())
+    setting_tx::apply(
+        &Adapter(backend),
+        records,
+        setting,
+        expected,
+        desired,
+        false,
+    )
+    .map_err(Error::from)
 }
 
 pub fn restore(
@@ -184,35 +158,7 @@ pub fn restore(
     records: &mut Records,
     setting: Setting,
 ) -> Result<(), Error> {
-    let Some(record) = records[setting as usize] else {
-        return Ok(());
-    };
-    let current = backend.read(setting)?;
-    if current == record.original {
-        return persist(backend, records, setting, None);
-    }
-    if conflicts(record, current) {
-        return Err(Error::Conflict);
-    }
-    persist(
-        backend,
-        records,
-        setting,
-        Some(Record {
-            original: record.original,
-            previous: current,
-            intended: record.original,
-            pending: true,
-        }),
-    )?;
-    if backend.read(setting)? != current {
-        return Err(Error::Conflict);
-    }
-    backend.write(setting, record.original)?;
-    if backend.read(setting)? != record.original {
-        return Err(Error::Verification);
-    }
-    persist(backend, records, setting, None)
+    setting_tx::restore(&Adapter(backend), records, setting, None).map_err(Error::from)
 }
 
 #[cfg(test)]
@@ -225,6 +171,7 @@ mod tests {
         saved: Cell<Records>,
         ignore_write: Cell<bool>,
         fail_save: Cell<bool>,
+        mutate_on_save: Cell<Option<Value>>,
     }
 
     impl Fake {
@@ -234,6 +181,7 @@ mod tests {
                 saved: Cell::new([None; SETTING_COUNT]),
                 ignore_write: Cell::new(false),
                 fail_save: Cell::new(false),
+                mutate_on_save: Cell::new(None),
             }
         }
     }
@@ -256,6 +204,9 @@ mod tests {
                 return Err(io::Error::other("disk unavailable"));
             }
             self.saved.set(*records);
+            if let Some(next) = self.mutate_on_save.take() {
+                self.value.set(next);
+            }
             Ok(())
         }
     }
@@ -345,5 +296,34 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict)));
         assert_eq!(records, [None; SETTING_COUNT]);
         assert_eq!(backend.value.get(), Value::Off);
+    }
+
+    #[test]
+    fn pre_write_race_rolls_back_pending_record() {
+        let backend = Fake::new(Value::Off);
+        backend.mutate_on_save.set(Some(Value::On));
+        let mut records = [None; SETTING_COUNT];
+        let result = apply(
+            &backend,
+            &mut records,
+            Setting::AutoHide,
+            Value::Off,
+            Value::On,
+        );
+        assert!(matches!(result, Err(Error::Conflict)));
+        assert_eq!(records, [None; SETTING_COUNT]);
+        assert_eq!(backend.saved.get(), [None; SETTING_COUNT]);
+    }
+
+    #[test]
+    fn restore_clears_record_when_windows_already_returned_to_original() {
+        let backend = Fake::new(Value::Off);
+        let setting = Setting::AutoHide;
+        let mut records = [None; SETTING_COUNT];
+        apply(&backend, &mut records, setting, Value::Off, Value::On).unwrap();
+        backend.value.set(Value::Off);
+        restore(&backend, &mut records, setting).unwrap();
+        assert_eq!(records, [None; SETTING_COUNT]);
+        assert_eq!(backend.saved.get(), [None; SETTING_COUNT]);
     }
 }

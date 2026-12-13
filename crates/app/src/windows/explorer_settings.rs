@@ -1,24 +1,18 @@
 //! Win32 safe HKCU File Explorer and Desktop Icons settings with per-user restore journal.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
-use std::mem::size_of;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::ptr::null;
 
 use customize_windows_core::explorer_settings::{
     self as transaction, Error, Record, Records, SETTING_COUNT, Setting, Transaction, Value,
 };
 use customize_windows_core::taskbar::WindowsBuild;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_DWORD, RegDeleteKeyValueW, RegSetKeyValueW,
-};
-use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows_sys::w;
 
-use super::journal::{directory, write_verified};
-use super::taskbar_settings::{notify_shell, read_dword, registry_result};
+use super::journal::{directory, open_lock, write_verified};
+use super::registry::{read_dword, write_or_delete_dword};
+use super::shell::{notify_associations_changed, notify_shell};
 
 const ADVANCED: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
 const FILE: &str = "explorer-restore-v1.bin";
@@ -68,10 +62,13 @@ impl Settings {
 
     fn write(self, setting: Setting, value: Value) -> io::Result<()> {
         self.check()?;
-        write_setting(setting, value)?;
+        write_or_delete_dword(
+            ADVANCED,
+            registry_name(setting),
+            encode_registry_dword(setting, value),
+        )?;
         notify_shell(w!("TraySettings"));
-        // SAFETY: Null pointers are valid for SHCNE_ASSOCCHANGED with SHCNF_IDLIST.
-        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) };
+        notify_associations_changed();
         Ok(())
     }
 }
@@ -103,31 +100,6 @@ fn encode_registry_dword(setting: Setting, value: Value) -> Option<u32> {
         (_, Value::On) => Some(1),
         (_, Value::Number(data)) => Some(data),
     }
-}
-
-fn write_setting(setting: Setting, value: Value) -> io::Result<()> {
-    let name = registry_name(setting);
-    // SAFETY: HKCU subkey and value names are static UTF-16 literals; buffer size
-    // matches REG_DWORD for the synchronous Win32 registry call.
-    let status = unsafe {
-        match encode_registry_dword(setting, value) {
-            None => {
-                return match RegDeleteKeyValueW(HKEY_CURRENT_USER, ADVANCED, name) {
-                    ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
-                    status => registry_result(status),
-                };
-            }
-            Some(data) => RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                ADVANCED,
-                name,
-                REG_DWORD,
-                (&data as *const u32).cast(),
-                size_of::<u32>() as u32,
-            ),
-        }
-    };
-    registry_result(status)
 }
 
 fn invalid() -> io::Error {
@@ -229,15 +201,7 @@ struct LockedSettings {
 
 impl LockedSettings {
     fn open(settings: Settings) -> io::Result<(Self, Records)> {
-        let dir = directory()?;
-        fs::create_dir_all(&dir)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(dir.join(LOCK))?;
+        let (dir, lock) = open_lock(LOCK)?;
         let path = dir.join(FILE);
         let records = read_records(&path)?;
         Ok((

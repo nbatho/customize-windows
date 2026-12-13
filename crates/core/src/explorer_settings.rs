@@ -1,6 +1,9 @@
 //! Transaction policy for safe HKCU File Explorer and Desktop Icon settings.
 use std::io;
 
+use crate::setting_tx::{self, Backend, SettingSpec};
+pub use crate::setting_tx::{Error, Record, Value, conflicts};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Setting {
     ShowHidden,
@@ -60,26 +63,18 @@ impl Setting {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Value {
-    Off,
-    On,
-    Missing,
-    Number(u32),
-}
-
-impl Value {
-    pub fn enabled(self) -> bool {
-        self == Self::On
+impl SettingSpec for Setting {
+    fn index(self) -> usize {
+        self as usize
     }
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Record {
-    pub original: Value,
-    pub previous: Value,
-    pub intended: Value,
-    pub pending: bool,
+    fn accepts(self, value: Value) -> bool {
+        Setting::accepts(self, value)
+    }
+
+    fn invalid_message() -> &'static str {
+        "Giá trị File Explorer không hợp lệ"
+    }
 }
 
 pub const SETTING_COUNT: usize = Setting::ALL.len();
@@ -91,34 +86,20 @@ pub trait Transaction {
     fn save(&self, records: &Records) -> io::Result<()>;
 }
 
-#[derive(Debug)]
-pub enum Error {
-    Io(io::Error),
-    Conflict(Value),
-    Verification,
-}
+struct Adapter<'a, T>(&'a T);
 
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
+impl<T: Transaction> Backend<Setting, SETTING_COUNT> for Adapter<'_, T> {
+    fn read(&self, setting: Setting) -> io::Result<Value> {
+        self.0.read(setting)
     }
-}
 
-fn persist(
-    backend: &impl Transaction,
-    records: &mut Records,
-    setting: Setting,
-    record: Option<Record>,
-) -> Result<(), Error> {
-    let mut updated = *records;
-    updated[setting as usize] = record;
-    backend.save(&updated)?;
-    *records = updated;
-    Ok(())
-}
+    fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+        self.0.write(setting, value)
+    }
 
-pub fn conflicts(record: Record, current: Value) -> bool {
-    current != record.intended && (!record.pending || current != record.previous)
+    fn save(&self, records: &Records) -> io::Result<()> {
+        self.0.save(records)
+    }
 }
 
 pub fn apply(
@@ -128,7 +109,14 @@ pub fn apply(
     expected: Value,
     desired: Value,
 ) -> Result<(), Error> {
-    apply_with(backend, records, setting, expected, desired, false)
+    setting_tx::apply(
+        &Adapter(backend),
+        records,
+        setting,
+        expected,
+        desired,
+        false,
+    )
 }
 
 pub fn apply_confirmed(
@@ -138,63 +126,7 @@ pub fn apply_confirmed(
     expected: Value,
     desired: Value,
 ) -> Result<(), Error> {
-    apply_with(backend, records, setting, expected, desired, true)
-}
-
-fn apply_with(
-    backend: &impl Transaction,
-    records: &mut Records,
-    setting: Setting,
-    expected: Value,
-    desired: Value,
-    confirmed: bool,
-) -> Result<(), Error> {
-    if !setting.accepts(desired) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Giá trị File Explorer không hợp lệ",
-        )
-        .into());
-    }
-    let current = backend.read(setting)?;
-    let prior = records[setting as usize];
-    if confirmed {
-        if current != expected {
-            return Err(Error::Conflict(current));
-        }
-    } else if (current != expected && current != desired)
-        || prior.is_some_and(|record| conflicts(record, current))
-    {
-        return Err(Error::Conflict(current));
-    }
-    if current != desired {
-        let pending = Record {
-            original: prior.map_or(current, |record| record.original),
-            previous: current,
-            intended: desired,
-            pending: true,
-        };
-        persist(backend, records, setting, Some(pending))?;
-        if backend.read(setting)? != current {
-            let _ = persist(backend, records, setting, prior);
-            return Err(Error::Conflict(backend.read(setting)?));
-        }
-        backend.write(setting, desired)?;
-        if backend.read(setting)? != desired {
-            return Err(Error::Verification);
-        }
-    }
-    if let Some(mut record) = records[setting as usize] {
-        record.pending = false;
-        record.previous = desired;
-        record.intended = desired;
-        if desired == record.original {
-            persist(backend, records, setting, None)?;
-        } else {
-            persist(backend, records, setting, Some(record))?;
-        }
-    }
-    Ok(())
+    setting_tx::apply(&Adapter(backend), records, setting, expected, desired, true)
 }
 
 pub fn restore(
@@ -202,7 +134,7 @@ pub fn restore(
     records: &mut Records,
     setting: Setting,
 ) -> Result<(), Error> {
-    restore_with(backend, records, setting, None)
+    setting_tx::restore(&Adapter(backend), records, setting, None)
 }
 
 pub fn restore_confirmed(
@@ -211,42 +143,7 @@ pub fn restore_confirmed(
     setting: Setting,
     expected: Value,
 ) -> Result<(), Error> {
-    restore_with(backend, records, setting, Some(expected))
-}
-
-fn restore_with(
-    backend: &impl Transaction,
-    records: &mut Records,
-    setting: Setting,
-    expected: Option<Value>,
-) -> Result<(), Error> {
-    let Some(record) = records[setting as usize] else {
-        return Ok(());
-    };
-    let current = backend.read(setting)?;
-    match expected {
-        Some(value) if current != value => return Err(Error::Conflict(current)),
-        None if conflicts(record, current) => return Err(Error::Conflict(current)),
-        _ => {}
-    }
-    if current != record.original {
-        let pending = Record {
-            original: record.original,
-            previous: current,
-            intended: record.original,
-            pending: true,
-        };
-        persist(backend, records, setting, Some(pending))?;
-        if backend.read(setting)? != current {
-            let _ = persist(backend, records, setting, Some(record));
-            return Err(Error::Conflict(backend.read(setting)?));
-        }
-        backend.write(setting, record.original)?;
-        if backend.read(setting)? != record.original {
-            return Err(Error::Verification);
-        }
-    }
-    persist(backend, records, setting, None)
+    setting_tx::restore(&Adapter(backend), records, setting, Some(expected))
 }
 
 #[cfg(test)]
@@ -317,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_external_change_and_allows_confirmed_restore() {
+    fn restore_cleans_record_when_already_back_to_original_and_detects_other_external_change() {
         let backend = Memory::new([
             Value::Off,
             Value::Off,
@@ -336,14 +233,27 @@ mod tests {
         )
         .unwrap();
 
-        // Simulate external Windows Explorer change.
+        // Already back to original: restore cleans checkpoint without false conflict (matches Start).
         backend.values.borrow_mut()[Setting::LaunchTo as usize] = Value::Number(2);
+        restore(&backend, &mut records, Setting::LaunchTo).unwrap();
+        assert!(records[Setting::LaunchTo as usize].is_none());
 
+        // Changed to a third unrelated value: detects conflict and allows confirmed restore.
+        apply(
+            &backend,
+            &mut records,
+            Setting::LaunchTo,
+            Value::Number(2),
+            Value::Number(1),
+        )
+        .unwrap();
+        backend.values.borrow_mut()[Setting::LaunchTo as usize] = Value::Number(9);
         assert!(matches!(
             restore(&backend, &mut records, Setting::LaunchTo),
-            Err(Error::Conflict(Value::Number(2)))
+            Err(Error::Conflict(Value::Number(9)))
         ));
-        restore_confirmed(&backend, &mut records, Setting::LaunchTo, Value::Number(2)).unwrap();
+        restore_confirmed(&backend, &mut records, Setting::LaunchTo, Value::Number(9)).unwrap();
+        assert_eq!(backend.read(Setting::LaunchTo).unwrap(), Value::Number(2));
         assert!(records[Setting::LaunchTo as usize].is_none());
     }
 

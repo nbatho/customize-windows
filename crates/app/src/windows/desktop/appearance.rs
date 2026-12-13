@@ -1,6 +1,6 @@
 use std::{fs, io};
 
-use super::super::taskbar_settings::directory;
+use super::super::journal::directory;
 use super::MIN_OPACITY;
 
 const FILE: &str = "appearance-v1.bin";

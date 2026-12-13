@@ -1,8 +1,7 @@
 //! Win32 Taskbar settings and the per-user restore journal.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::mem::size_of;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
@@ -10,19 +9,16 @@ use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{
     self as transaction, Error, Record, Records, SETTING_COUNT, Setting, Transaction, Value,
 };
-use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND,
-};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HWND};
 use windows_sys::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
-use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows_sys::Win32::UI::Shell::{ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
-};
 use windows_sys::w;
 
-pub(super) use super::journal::directory;
+use super::journal::{directory, open_lock};
+use super::registry::{read_dword, registry_result, write_or_delete_dword};
 use super::reveal;
+use super::shell::notify_shell;
 
 const PERSONALIZE: *const u16 =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -201,41 +197,6 @@ fn write_auto_hide(value: Value) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn registry_result(status: u32) -> io::Result<()> {
-    if status == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(status as i32))
-    }
-}
-
-pub(super) fn read_dword(
-    root: HKEY,
-    path: *const u16,
-    name: *const u16,
-) -> io::Result<Option<u32>> {
-    let mut data = 0u32;
-    let mut bytes = size_of::<u32>() as u32;
-    // SAFETY: All names are static and the initialized DWORD buffer has its
-    // exact byte size. The predefined root handle requires no close.
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            path,
-            name,
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&mut data as *mut u32).cast(),
-            &mut bytes,
-        )
-    };
-    if matches!(status, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
-        return Ok(None);
-    }
-    registry_result(status)?;
-    Ok(Some(data))
-}
-
 fn decode_setting(setting: Setting, data: Option<u32>) -> io::Result<Value> {
     match (setting, data) {
         (_, None) => Ok(Value::Missing),
@@ -256,46 +217,13 @@ fn decode_setting(setting: Setting, data: Option<u32>) -> io::Result<Value> {
 }
 
 fn write_dword(path: *const u16, name: *const u16, value: Value) -> io::Result<()> {
-    // SAFETY: The HKCU names are static. The DWORD and its byte count match
-    // REG_DWORD and remain valid for the synchronous call.
-    let status = unsafe {
-        let data = match value {
-            Value::Missing => {
-                return match RegDeleteKeyValueW(HKEY_CURRENT_USER, path, name) {
-                    ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
-                    status => registry_result(status),
-                };
-            }
-            Value::Off => 0,
-            Value::On => 1,
-            Value::Number(data) => data,
-        };
-        RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            path,
-            name,
-            REG_DWORD,
-            (&data as *const u32).cast(),
-            size_of::<u32>() as u32,
-        )
+    let data = match value {
+        Value::Missing => None,
+        Value::Off => Some(0),
+        Value::On => Some(1),
+        Value::Number(number) => Some(number),
     };
-    registry_result(status)
-}
-
-pub(super) fn notify_shell(section: *const u16) {
-    // SAFETY: All callers pass a static, NUL-terminated UTF-16 section name.
-    // The transaction already runs on a worker so listeners can be waited on.
-    unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            0,
-            section as isize,
-            SMTO_ABORTIFHUNG,
-            100,
-            null_mut(),
-        );
-    }
+    write_or_delete_dword(path, name, data)
 }
 
 fn invalid() -> io::Error {
@@ -430,16 +358,9 @@ pub(super) struct LockedSettings {
 
 impl LockedSettings {
     pub(super) fn open(settings: Settings) -> io::Result<(Self, Records)> {
-        let folder = directory()?;
-        fs::create_dir_all(&folder)?;
         // An exclusive share mode serializes the full read/write/verify operation.
         // Windows releases the lock if the app is interrupted.
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(folder.join("taskbar.lock"))?;
+        let (folder, lock) = open_lock("taskbar.lock")?;
         let path = folder.join(FILE);
         let records = read_records(&path)?;
         Ok((

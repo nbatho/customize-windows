@@ -26,7 +26,8 @@ use windows_sys::w;
 
 use super::cursors;
 use super::journal::{directory, write_verified};
-use super::taskbar_settings::{notify_shell, registry_result};
+use super::registry::registry_result;
+use super::shell::notify_shell;
 use super::theme;
 
 const THEMES_KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes");

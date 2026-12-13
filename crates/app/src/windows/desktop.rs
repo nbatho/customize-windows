@@ -10,6 +10,7 @@ mod frame;
 mod icons;
 mod live;
 mod paint;
+mod registry_panel;
 mod start;
 mod taskbar;
 mod theme;

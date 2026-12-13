@@ -4,14 +4,14 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 
 use customize_windows_core::theme::{Accent, PolicyState, Setting, Value, availability};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
 use windows_sys::w;
 
-use crate::windows::taskbar_settings::{read_dword, registry_result};
+use crate::windows::registry::{read_dword, registry_result};
 
 const PERSONALIZE: *const u16 =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -145,7 +145,47 @@ fn policy_value_present(root: HKEY, path: *const u16, name: *const u16) -> io::R
     }
     registry_result(status)?;
     if matches!(kind, REG_SZ | REG_EXPAND_SZ) {
-        return Ok(size > size_of::<u16>() as u32);
+        if size == 0 {
+            return Ok(false);
+        }
+        // RegGetValueW with pvData=NULL may over-report pcbData by an extra WCHAR
+        // for NUL-termination padding (e.g. 4 bytes for an empty REG_SZ on Win11 26H2).
+        // Read the actual UTF-16 buffer and check whether any non-NUL, non-whitespace
+        // character is present.
+        let mut buf = vec![0u16; (size as usize).div_ceil(size_of::<u16>()).max(1)];
+        loop {
+            let mut bytes = (buf.len() * size_of::<u16>()) as u32;
+            // SAFETY: `buf` is writable with exact byte length `bytes`; static names are NUL-terminated.
+            let read_status = unsafe {
+                RegGetValueW(
+                    root,
+                    path,
+                    name,
+                    RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                    null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut bytes,
+                )
+            };
+            if missing(read_status) {
+                return Ok(false);
+            }
+            if read_status == ERROR_MORE_DATA {
+                buf.resize(
+                    (bytes as usize)
+                        .div_ceil(size_of::<u16>())
+                        .max(buf.len() * 2),
+                    0,
+                );
+                continue;
+            }
+            registry_result(read_status)?;
+            let units = (bytes as usize) / size_of::<u16>();
+            let slice = &buf[..units.min(buf.len())];
+            let end = slice.iter().position(|&u| u == 0).unwrap_or(slice.len());
+            let text = String::from_utf16_lossy(&slice[..end]);
+            return Ok(!text.trim().is_empty());
+        }
     }
     Ok(size != 0)
 }
@@ -392,6 +432,14 @@ mod tests {
 
         let empty_sz = 0u16.to_le_bytes();
         set(path, accent, REG_SZ, Some(&empty_sz))?;
+        assert!(!policy_value_present(HKEY_CURRENT_USER, path, accent)?);
+
+        let whitespace_sz: Vec<u8> = "   "
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        set(path, accent, REG_SZ, Some(&whitespace_sz))?;
         assert!(!policy_value_present(HKEY_CURRENT_USER, path, accent)?);
 
         let color_sz: Vec<u8> = "#0078d4"

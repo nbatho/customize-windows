@@ -1,6 +1,7 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
@@ -12,6 +13,19 @@ pub(super) fn directory() -> io::Result<PathBuf> {
         .filter(|path| !path.is_empty())
         .map(|path| PathBuf::from(path).join("CustomizeWindows"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Không tìm thấy LocalAppData"))
+}
+
+pub(super) fn open_lock(name: &str) -> io::Result<(PathBuf, File)> {
+    let dir = directory()?;
+    fs::create_dir_all(&dir)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(dir.join(name))?;
+    Ok((dir, lock))
 }
 
 // Callers hold their journal's exclusive lock across the transaction.

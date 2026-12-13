@@ -1,9 +1,20 @@
-use std::ptr::{copy_nonoverlapping, null_mut};
+use std::cell::RefCell;
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr::{copy_nonoverlapping, null, null_mut};
+use std::time::SystemTime;
 
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
 use customize_windows_core::wallpaper::{Source, SourceChoice};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::GdiPlus::{
+    GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectRectI,
+    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipLoadImageFromFile,
+    GdipSetInterpolationMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
+    InterpolationModeHighQualityBicubic, Ok as GDIP_OK, UnitPixel,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::w;
 
@@ -492,44 +503,6 @@ impl Canvas {
                 DeleteDC(source);
             }
             DeleteObject(bitmap);
-        }
-    }
-
-    fn gradient_card(&self, rect: Rect, top_left: u32, bottom_right: u32, radius: i32) {
-        let scaled = rect.scaled(self.scale);
-        let w = (scaled.right - scaled.left).max(1);
-        let h = (scaled.bottom - scaled.top).max(1);
-        let r_px = (f64::from(radius * 2) * self.scale).round() as i32;
-        // SAFETY: Clip region is restored and deleted before returning.
-        unsafe {
-            let saved = SaveDC(self.dc);
-            let rgn = CreateRoundRectRgn(
-                scaled.left,
-                scaled.top,
-                scaled.right + 1,
-                scaled.bottom + 1,
-                r_px,
-                r_px,
-            );
-            if !rgn.is_null() {
-                ExtSelectClipRgn(self.dc, rgn, RGN_AND);
-                DeleteObject(rgn);
-            }
-            let bands = 24;
-            for i in 0..bands {
-                let t = (i * 1000 / (bands - 1)) as u32;
-                let rgb = blend(top_left, bottom_right, t);
-                let y0 = scaled.top + h * i / bands;
-                let y1 = scaled.top + h * (i + 1) / bands + 1;
-                let band = RECT {
-                    left: scaled.left,
-                    top: y0,
-                    right: scaled.left + w,
-                    bottom: y1.min(scaled.bottom),
-                };
-                self.fill_pixels(&band, color(rgb));
-            }
-            RestoreDC(self.dc, saved);
         }
     }
 
@@ -1313,42 +1286,117 @@ impl Canvas {
         self.surface_card(Rect(x, 118, width, 46));
         self.label(Rect(x + 12, 118, 120, 46), "Nguồn", 14, 400, p.ink);
 
-        // Row 2: Four preview cards (y = 168, h = 126, gap = 8)
-        let gap = 8;
-        let card_w = (width - gap * 3) / 4;
-        let active_idx = match panel.active_source() {
-            super::wallpaper::ActiveSource::Picture => 0,
-            super::wallpaper::ActiveSource::Slideshow => 2,
-            super::wallpaper::ActiveSource::Solid => 3,
-        };
+        // Row 2: Live real-data wallpaper preview card + summary (y = 168, h = 126)
         let solid_rgb = panel
             .selected_color()
             .map(|bgr| ((bgr & 0xff) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 0xff));
-
-        for idx in 0..4 {
-            let cx = x + idx * (card_w + gap);
-            let outer = Rect(cx, 168, card_w, 126);
-            if idx == active_idx {
-                self.thick_card_rgb(outer, color(p.surface), color(p.primary), 3, 12);
-            } else {
-                self.card_rgb(outer, p.surface, p.surface, 12);
-            }
-            let inner = Rect(cx + 5, 173, card_w - 10, 116);
-            match idx {
-                0 => self.gradient_card(inner, 0x4f378b, 0x0f0d13, 8),
-                1 => self.gradient_card(inner, 0x633b48, 0x4f378b, 8),
-                2 => self.rounded_bitmap(inner, asset!("wallpaper"), 8),
-                _ => {
-                    if let (super::wallpaper::ActiveSource::Solid, Some(rgb)) =
-                        (panel.active_source(), solid_rgb)
-                    {
-                        self.card_rgb(inner, rgb, rgb, 8);
-                    } else {
-                        self.gradient_card(inner, 0x381e72, 0x211f26, 8);
-                    }
+        let active_source = panel.active_source();
+        let active_path: Option<&Path> =
+            match (&panel.changes.source, view.map(|v| &v.state.source)) {
+                (Some(SourceChoice::Picture { path, .. }), _) => Some(path.as_path()),
+                (Some(SourceChoice::Slideshow(slide)), _) => {
+                    slide.items.first().map(PathBuf::as_path)
                 }
-            }
+                (None, Some(Source::Slideshow(slide))) => slide.items.first().map(PathBuf::as_path),
+                (None, Some(Source::Pictures(pictures))) => panel
+                    .monitor
+                    .as_ref()
+                    .and_then(|id| pictures.get(id))
+                    .or_else(|| pictures.values().next())
+                    .map(PathBuf::as_path),
+                _ => None,
+            };
+
+        let preview_w = 244;
+        let preview_outer = Rect(x, 168, preview_w, 126);
+        self.thick_card_rgb(preview_outer, color(p.container), color(p.primary), 2, 12);
+        let preview_inner = Rect(x + 4, 172, preview_w - 8, 118);
+
+        if active_source == super::wallpaper::ActiveSource::Solid {
+            let fill = solid_rgb.unwrap_or(p.high);
+            self.card_rgb(preview_inner, fill, fill, 8);
+            let hex = format!("#{fill:06X}");
+            self.pill_badge(Rect(x + 12, 258, 96, 24), &hex, p.lowest, p.ink);
+        } else if let Some(image_bytes) = active_path.and_then(cached_wallpaper_preview) {
+            self.rounded_bitmap(preview_inner, &image_bytes, 8);
+        } else {
+            self.card_rgb(preview_inner, p.high, p.outline_variant, 8);
+            self.text_rgb(
+                preview_inner,
+                "Chưa tải được ảnh xem trước",
+                12,
+                500,
+                p.quiet,
+                DT_CENTER,
+            );
         }
+
+        // Real-data wallpaper summary card next to preview
+        let info_x = x + preview_w + 12;
+        let info_w = (width - preview_w - 12).max(160);
+        let info_card = Rect(info_x, 168, info_w, 126);
+        self.surface_card(info_card);
+        let mode_title = match active_source {
+            super::wallpaper::ActiveSource::Picture => "Hình nền tĩnh hiện tại",
+            super::wallpaper::ActiveSource::Slideshow => "Trình chiếu thư mục hiện tại",
+            super::wallpaper::ActiveSource::Solid => "Màu nền đơn sắc hiện tại",
+        };
+        self.label(
+            Rect(info_x + 16, 182, info_w - 32, 22),
+            mode_title,
+            14,
+            600,
+            p.ink,
+        );
+        let source_detail = match active_source {
+            super::wallpaper::ActiveSource::Solid => solid_rgb.map_or_else(
+                || "Đang dùng màu nền mặc định của Windows.".into(),
+                |rgb| format!("Màu đặc thực tế: #{rgb:06X}"),
+            ),
+            super::wallpaper::ActiveSource::Slideshow => {
+                let count = panel.slide().map_or(0, |s| s.items.len());
+                let name = active_path
+                    .and_then(|path| path.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Chưa chọn thư mục".into());
+                format!("{count} ảnh trong danh sách · Ảnh đầu: {name}")
+            }
+            super::wallpaper::ActiveSource::Picture => active_path
+                .and_then(|path| path.file_name())
+                .map(|n| format!("Tệp ảnh thực tế: {}", n.to_string_lossy()))
+                .unwrap_or_else(|| "Chưa có tệp ảnh nền được chọn.".into()),
+        };
+        self.label(
+            Rect(info_x + 16, 210, info_w - 32, 20),
+            &source_detail,
+            12,
+            400,
+            p.quiet,
+        );
+        let pos_label = panel
+            .selected_position()
+            .map_or("Lấp đầy", super::wallpaper::position_label);
+        let monitor_info = panel.monitor_text();
+        let meta_line = format!("Kiểu khớp: {pos_label} · {monitor_info}");
+        self.label(
+            Rect(info_x + 16, 236, info_w - 32, 20),
+            &meta_line,
+            12,
+            400,
+            p.quiet,
+        );
+        let restore_hint = if panel.restore_available() {
+            "Mốc khôi phục hình nền gốc: Sẵn sàng"
+        } else {
+            "Mốc khôi phục: Tự động lưu trước khi áp dụng"
+        };
+        self.label(
+            Rect(info_x + 16, 262, info_w - 32, 20),
+            restore_hint,
+            12,
+            500,
+            p.primary,
+        );
 
         // Caption below Kiểu hiển thị (y = 370, h = 16)
         let mut caption = "Giữa · Lát · Kéo giãn · Vừa khung · Lấp đầy · Trải rộng".to_string();
@@ -2229,5 +2277,154 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Background => canvas.background(desktop, x, width),
         Page::Appearance => canvas.appearance(desktop, x, width, dc, &viewport),
         Page::Restore => canvas.restore(desktop, x, width),
+    }
+}
+
+const PREVIEW_WIDTH: i32 = 320;
+const PREVIEW_HEIGHT: i32 = 160;
+const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
+
+struct WallpaperPreviewCache {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    bytes: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static WALLPAPER_PREVIEW: RefCell<Option<WallpaperPreviewCache>> = const { RefCell::new(None) };
+}
+
+fn cached_wallpaper_preview(path: &Path) -> Option<Vec<u8>> {
+    let modified = fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    WALLPAPER_PREVIEW.with(|cell| {
+        if let Some(cached) = cell.borrow().as_ref()
+            && cached.path == path
+            && cached.modified == modified
+        {
+            return cached.bytes.clone();
+        }
+        let bytes = decode_wallpaper_preview(path);
+        *cell.borrow_mut() = Some(WallpaperPreviewCache {
+            path: path.to_path_buf(),
+            modified,
+            bytes: bytes.clone(),
+        });
+        bytes
+    })
+}
+
+fn decode_wallpaper_preview(path: &Path) -> Option<Vec<u8>> {
+    let mut wide_path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide_path.push(0);
+
+    let mut out = vec![0u8; 8 + (PREVIEW_WIDTH as usize) * (PREVIEW_HEIGHT as usize) * 4];
+    out[0..4].copy_from_slice(&PREVIEW_WIDTH.to_le_bytes());
+    out[4..8].copy_from_slice(&PREVIEW_HEIGHT.to_le_bytes());
+
+    let mut token: usize = 0;
+    let input = GdiplusStartupInput {
+        GdiplusVersion: 1,
+        DebugEventCallback: 0,
+        SuppressBackgroundThread: 0,
+        SuppressExternalCodecs: 0,
+    };
+
+    // SAFETY: All GDI+ handles are owned by this function on the UI thread,
+    // `out[8..]` stays pinned at its allocation while `dest` references it,
+    // and every handle is released in strict reverse order before `GdiplusShutdown`.
+    unsafe {
+        if GdiplusStartup(&mut token, &input, null_mut()) != GDIP_OK {
+            return None;
+        }
+        let ok = (|| -> Option<()> {
+            let mut source = null_mut();
+            if GdipLoadImageFromFile(wide_path.as_ptr(), &mut source) != GDIP_OK || source.is_null()
+            {
+                return None;
+            }
+            let mut src_w = 0u32;
+            let mut src_h = 0u32;
+            let dims_ok = GdipGetImageWidth(source, &mut src_w) == GDIP_OK
+                && GdipGetImageHeight(source, &mut src_h) == GDIP_OK
+                && src_w > 0
+                && src_h > 0;
+            if !dims_ok {
+                GdipDisposeImage(source);
+                return None;
+            }
+
+            let mut dest = null_mut();
+            let stride = PREVIEW_WIDTH * 4;
+            if GdipCreateBitmapFromScan0(
+                PREVIEW_WIDTH,
+                PREVIEW_HEIGHT,
+                stride,
+                PIXEL_FORMAT_32BPP_ARGB,
+                out[8..].as_mut_ptr(),
+                &mut dest,
+            ) != GDIP_OK
+                || dest.is_null()
+            {
+                GdipDisposeImage(source);
+                return None;
+            }
+
+            let mut graphics = null_mut();
+            let drawn = if GdipGetImageGraphicsContext(dest.cast(), &mut graphics) == GDIP_OK
+                && !graphics.is_null()
+            {
+                GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+                let (crop_x, crop_y, crop_w, crop_h) =
+                    cover_crop(src_w as i32, src_h as i32, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+                let status = GdipDrawImageRectRectI(
+                    graphics,
+                    source,
+                    0,
+                    0,
+                    PREVIEW_WIDTH,
+                    PREVIEW_HEIGHT,
+                    crop_x,
+                    crop_y,
+                    crop_w,
+                    crop_h,
+                    UnitPixel,
+                    null(),
+                    0,
+                    null_mut(),
+                );
+                GdipDeleteGraphics(graphics);
+                status == GDIP_OK
+            } else {
+                false
+            };
+
+            GdipDisposeImage(dest.cast());
+            GdipDisposeImage(source);
+            drawn.then_some(())
+        })();
+        GdiplusShutdown(token);
+        ok?;
+    }
+
+    // Ensure premultiplied opaque pixels so alpha blending never looks washed out.
+    for px in out[8..].chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    Some(out)
+}
+
+fn cover_crop(src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) -> (i32, i32, i32, i32) {
+    let lhs = i64::from(src_w) * i64::from(dst_h);
+    let rhs = i64::from(dst_w) * i64::from(src_h);
+    if lhs > rhs {
+        let crop_w = ((i64::from(src_h) * i64::from(dst_w)) / i64::from(dst_h))
+            .clamp(1, i64::from(src_w)) as i32;
+        ((src_w - crop_w) / 2, 0, crop_w, src_h)
+    } else {
+        let crop_h = ((i64::from(src_w) * i64::from(dst_h)) / i64::from(dst_w))
+            .clamp(1, i64::from(src_h)) as i32;
+        (0, (src_h - crop_h) / 2, src_w, crop_h)
     }
 }

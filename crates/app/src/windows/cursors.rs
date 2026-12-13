@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::w;
 
 use super::journal::{directory, write_verified};
-use super::taskbar_settings::registry_result;
+use super::registry::registry_result;
 
 const DRIVE_REMOTE: u32 = 4;
 const CURSORS_KEY: *const u16 = w!("Control Panel\\Cursors");

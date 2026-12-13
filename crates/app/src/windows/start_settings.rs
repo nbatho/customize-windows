@@ -1,22 +1,18 @@
 //! Win32 Start menu Registry settings and per-user restore journal.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
-use std::mem::size_of;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use customize_windows_core::start_settings::{
     self as transaction, Error, Record, Records, SETTING_COUNT, Setting, Transaction, Value,
 };
 use customize_windows_core::taskbar::WindowsBuild;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, RegDeleteKeyValueW, RegSetKeyValueW,
-};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows_sys::w;
 
-use super::journal::{directory, write_verified};
-use super::taskbar_settings::{notify_shell, read_dword, registry_result};
+use super::journal::{directory, open_lock, write_verified};
+use super::registry::{read_dword, write_or_delete_dword};
+use super::shell::notify_shell;
 
 const ADVANCED: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
 const EXPLORER_POLICY: *const u16 =
@@ -107,30 +103,13 @@ fn decode_setting(setting: Setting, data: Option<u32>) -> Value {
 }
 
 fn write_dword(path: *const u16, name: *const u16, value: Value) -> io::Result<()> {
-    // SAFETY: HKCU subkey and value names are static UTF-16 literals. The DWORD
-    // buffer and byte count match REG_DWORD for the synchronous Win32 call.
-    let status = unsafe {
-        let data = match value {
-            Value::Missing => {
-                return match RegDeleteKeyValueW(HKEY_CURRENT_USER, path, name) {
-                    ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
-                    status => registry_result(status),
-                };
-            }
-            Value::Off => 0,
-            Value::On => 1,
-            Value::Number(data) => data,
-        };
-        RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            path,
-            name,
-            REG_DWORD,
-            (&data as *const u32).cast(),
-            size_of::<u32>() as u32,
-        )
+    let data = match value {
+        Value::Missing => None,
+        Value::Off => Some(0),
+        Value::On => Some(1),
+        Value::Number(number) => Some(number),
     };
-    registry_result(status)
+    write_or_delete_dword(path, name, data)
 }
 
 fn invalid() -> io::Error {
@@ -232,14 +211,7 @@ struct LockedSettings {
 
 impl LockedSettings {
     fn open(settings: Settings) -> io::Result<(Self, Records)> {
-        let folder = directory()?;
-        fs::create_dir_all(&folder)?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(folder.join(LOCK))?;
+        let (folder, lock) = open_lock(LOCK)?;
         let path = folder.join(FILE);
         let records = read_records(&path)?;
         Ok((
