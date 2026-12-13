@@ -755,6 +755,8 @@ impl Canvas {
                 let icon: &[u8] = match page {
                     Page::Taskbar => asset!("panel"),
                     Page::AdvancedTaskbar => asset!("layers"),
+                    Page::WindowManager => asset!("command_panel"),
+                    Page::Explorer => asset!("folder"),
                     Page::Start => asset!("small_search"),
                     Page::Wallpaper => asset!("wallpaper"),
                     Page::Icons => asset!("file"),
@@ -1069,8 +1071,102 @@ impl Canvas {
         } else {
             "Các quy tắc thay đổi chế độ tự ẩn chung của Windows trong phiên hiện tại."
         };
-        let hint_y = if desktop.fast.supported() { 542 } else { 488 };
+        let hint_y = 542;
         self.label(Rect(x, hint_y, width, 18), hint, 12, 400, p.quiet);
+    }
+
+    fn window_manager(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+        let panel = &desktop.window_manager;
+
+        let size_row = Rect(x, 182, width, 58);
+        self.surface_card(size_row);
+        self.draw_setting_row_text(
+            size_row,
+            "Tỷ lệ kích thước cửa sổ mới",
+            Some("Bấm nút bên phải để đổi nhanh 90% (chuẩn) / 85% / 80% vùng làm việc."),
+            208,
+            true,
+        );
+
+        let gap_row = Rect(x, 242, width, 58);
+        self.surface_card(gap_row);
+        self.draw_setting_row_text(
+            gap_row,
+            "Khoảng đệm lề (Window Gaps)",
+            Some("Lề tối thiểu mỗi cạnh khi tự căn giữa và khi dùng Mở rộng có lề."),
+            208,
+            true,
+        );
+
+        let (managed, pinned) = panel.stats();
+        let summary = format!(
+            "Chờ sự kiện Win32 (không polling) · Đã căn giữa: {managed} cửa sổ · Đang ghim trên cùng: {pinned} · Ngoại lệ mặc định: {} ứng dụng.",
+            panel.config.exceptions.len()
+        );
+        self.label(Rect(x, 438, width, 18), &summary, 12, 400, p.quiet);
+
+        if !panel.message.is_empty() {
+            self.label(
+                Rect(x, 462, width, 18),
+                &panel.message,
+                12,
+                400,
+                if panel.failed { p.amber } else { p.quiet },
+            );
+        }
+    }
+
+    fn explorer(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+        let panel = &desktop.explorer;
+
+        let row = Rect(x, 118, width, 60);
+        self.surface_card(row);
+        self.draw_setting_row_text(
+            row,
+            customize_windows_core::explorer_settings::Setting::LaunchTo.label(),
+            Some(customize_windows_core::explorer_settings::Setting::LaunchTo.description()),
+            208,
+            panel.editable(customize_windows_core::explorer_settings::Setting::LaunchTo),
+        );
+
+        self.label(
+            Rect(x, 444, width, 18),
+            "Chỉ ghi khóa HKCU\\Explorer\\Advanced công khai (không sửa DLL) và tự lưu mốc khôi phục riêng.",
+            12,
+            400,
+            p.quiet,
+        );
+
+        let (status, warning) = if panel.busy() {
+            (
+                "Đang đọc hoặc ghi cài đặt File Explorer…".to_string(),
+                false,
+            )
+        } else if !panel.message.is_empty() {
+            (
+                panel.message.lines().next().unwrap_or("").to_string(),
+                panel.failed,
+            )
+        } else {
+            let saved = panel.saved_count();
+            (
+                if saved > 0 {
+                    format!("{saved} mục File Explorer đang có mốc khôi phục.")
+                } else {
+                    "Chưa có thay đổi nào đang lưu mốc cho File Explorer.".into()
+                },
+                false,
+            )
+        };
+        self.label(
+            Rect(x, 468, width, 18),
+            &status,
+            12,
+            400,
+            if warning { p.amber } else { p.quiet },
+        );
     }
 
     fn start(&self, desktop: &Desktop, x: i32, width: i32) {
@@ -1839,6 +1935,8 @@ fn page_header(page: Page) -> (&'static str, &'static str) {
     match page {
         Page::Taskbar => ("CÀI ĐẶT", "Taskbar"),
         Page::AdvancedTaskbar => ("THANH TÁC VỤ", "Taskbar nâng cao"),
+        Page::WindowManager => ("QUẢN LÝ CỬA SỔ · RỦI RO THẤP", "Quản lý cửa sổ"),
+        Page::Explorer => ("HKCU AN TOÀN · RỦI RO THẤP", "File Explorer & Desktop"),
         Page::Start => ("CÁ NHÂN HÓA", "Menu Start"),
         Page::Wallpaper => ("CÁ NHÂN HÓA", "Hình nền"),
         Page::Icons => ("CÁ NHÂN HÓA", "Biểu tượng"),
@@ -1868,6 +1966,30 @@ fn footer_caption(desktop: &Desktop) -> String {
                 desktop.advanced.message.clone()
             } else if !desktop.taskbar.feedback.is_empty() {
                 desktop.taskbar.feedback.clone()
+            } else {
+                "CustomizeWindows".into()
+            }
+        }
+        Page::WindowManager => {
+            if !desktop.window_manager.message.is_empty() {
+                desktop.window_manager.message.clone()
+            } else if desktop.window_manager.config.any_active() {
+                "Quản lý cửa sổ đang chạy chờ sự kiện".into()
+            } else {
+                "CustomizeWindows".into()
+            }
+        }
+        Page::Explorer => {
+            if !desktop.explorer.message.is_empty() {
+                desktop
+                    .explorer
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or("CustomizeWindows")
+                    .into()
+            } else if desktop.explorer.can_apply() {
+                "Có thay đổi File Explorer chờ áp dụng".into()
             } else {
                 "CustomizeWindows".into()
             }
@@ -1971,6 +2093,8 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     match desktop.page {
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::AdvancedTaskbar => canvas.advanced_taskbar(desktop, x, width),
+        Page::WindowManager => canvas.window_manager(desktop, x, width),
+        Page::Explorer => canvas.explorer(desktop, x, width),
         Page::Start => canvas.start(desktop, x, width),
         Page::Wallpaper => canvas.wallpaper(desktop, x, width),
         Page::Icons => canvas.icons(desktop, x, width),

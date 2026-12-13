@@ -45,6 +45,7 @@ fn registry_location(setting: Setting) -> Option<(*const u16, *const u16)> {
         Setting::Search => (SEARCH, w!("SearchboxTaskbarMode")),
         Setting::Widgets => (ADVANCED, w!("TaskbarDa")),
         Setting::TaskView => (ADVANCED, w!("ShowTaskViewButton")),
+        Setting::ClockSeconds => (ADVANCED, w!("ShowSecondsInSystemClock")),
     })
 }
 
@@ -238,8 +239,14 @@ pub(super) fn read_dword(
 fn decode_setting(setting: Setting, data: Option<u32>) -> io::Result<Value> {
     match (setting, data) {
         (_, None) => Ok(Value::Missing),
-        (Setting::Transparency | Setting::Widgets | Setting::TaskView, Some(0)) => Ok(Value::Off),
-        (Setting::Transparency | Setting::Widgets | Setting::TaskView, Some(1)) => Ok(Value::On),
+        (
+            Setting::Transparency | Setting::Widgets | Setting::TaskView | Setting::ClockSeconds,
+            Some(0),
+        ) => Ok(Value::Off),
+        (
+            Setting::Transparency | Setting::Widgets | Setting::TaskView | Setting::ClockSeconds,
+            Some(1),
+        ) => Ok(Value::On),
         (Setting::Transparency, Some(_)) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Giá trị trong suốt khác 0/1",
@@ -300,6 +307,7 @@ fn invalid() -> io::Error {
 
 const VALUE_BYTES: usize = 5;
 const ROW_BYTES: usize = 1 + 3 * VALUE_BYTES;
+const LEGACY_CWT2_BYTES: usize = 4 + ROW_BYTES * 8;
 const JOURNAL_BYTES: usize = 4 + ROW_BYTES * SETTING_COUNT;
 
 fn decode_value(bytes: &[u8]) -> io::Result<Value> {
@@ -334,7 +342,9 @@ fn read_records(path: &Path) -> io::Result<Records> {
 fn decode_records(bytes: &[u8]) -> io::Result<Records> {
     let value_bytes = match bytes.get(..4) {
         Some(b"CWT1") if bytes.len() == 12 => 1,
-        Some(b"CWT2") if bytes.len() == JOURNAL_BYTES => VALUE_BYTES,
+        Some(b"CWT2") if bytes.len() == LEGACY_CWT2_BYTES || bytes.len() == JOURNAL_BYTES => {
+            VALUE_BYTES
+        }
         _ => return Err(invalid()),
     };
     let mut records = [None; SETTING_COUNT];
@@ -559,9 +569,27 @@ mod tests {
             );
             assert!(!setting.accepts(Value::Number(u32::MAX)));
         }
-        for setting in [Setting::Transparency, Setting::Widgets, Setting::TaskView] {
+        for setting in [
+            Setting::Transparency,
+            Setting::Widgets,
+            Setting::TaskView,
+            Setting::ClockSeconds,
+        ] {
             assert_eq!(decode_setting(setting, Some(0)).unwrap(), Value::Off);
             assert_eq!(decode_setting(setting, Some(1)).unwrap(), Value::On);
         }
+    }
+
+    #[test]
+    fn reads_legacy_8_row_cwt2_without_initializing_clock_seconds() {
+        let mut legacy = [0u8; LEGACY_CWT2_BYTES];
+        legacy[..4].copy_from_slice(b"CWT2");
+        legacy[4] = 1;
+        legacy[5..10].copy_from_slice(&encode_value(Value::Off));
+        legacy[10..15].copy_from_slice(&encode_value(Value::Off));
+        legacy[15..20].copy_from_slice(&encode_value(Value::On));
+        let records = decode_records(&legacy).unwrap();
+        assert!(records[Setting::AutoHide as usize].is_some());
+        assert!(records[Setting::ClockSeconds as usize].is_none());
     }
 }

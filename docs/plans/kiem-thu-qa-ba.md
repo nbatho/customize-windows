@@ -744,3 +744,17 @@ Xác minh chữ ký, nhà phát hành và dấu thời gian. Ghi SHA-256 của �
 Trên bản dựng được công bố của mỗi phiên bản Windows, bật **Hiện nhanh**, đo lại theo TB-13 trên ứng viên đã ký và tắt để xác nhận trở về tự ẩn của Windows.
 
 Đo kích thước đúng bộ cài đã ký và tổng dung lượng tệp do ứng dụng cài trên máy sạch. So với hai mốc tham chiếu 10 MiB và 20 MiB. Ghi dữ liệu người dùng và log ở mục riêng để so sánh các lần phát hành.
+
+## Quản lý cửa sổ (Smart Window Manager) và File Explorer HKCU (Rủi ro rất thấp – thấp)
+
+Các ca dưới đây áp dụng cho nhóm tính năng rủi ro rất thấp đến thấp triển khai trên nhánh `feat/low-risk-customizer`: **Giây đồng hồ Taskbar** (`ShowSecondsInSystemClock`), **File Explorer & Biểu tượng Desktop HKCU** (`explorer-restore-v1.bin`) và **Quản lý cửa sổ** (`window-manager-v1.txt`).
+
+| Mã | Thao tác | Kết quả mong đợi |
+|---|---|---|
+| WM-01 | Bật **Tự căn giữa & đổi cỡ cửa sổ mới** (90% × 90%, lề 0/12/24 px) rồi mở một cửa sổ ứng dụng bình thường (Notepad, File Explorer) trên màn hình chính và màn hình phụ có tọa độ âm. | Cửa sổ mới mở chiếm đúng tỷ lệ trên vùng làm việc (`rcWork`, không đè Taskbar/AppBar) và căn giữa. Kéo tay đổi cỡ sau đó thì ứng dụng không giành lại kích thước. |
+| WM-02 | Mở game/video toàn màn hình, hộp thoại modal, cửa sổ không đổi cỡ được và `Taskmgr.exe` (trong danh sách ngoại lệ). | Tất cả đều bị bỏ qua nguyên trạng, không bị đổi kích thước hay nhảy vị trí. |
+| WM-03 | Bật **Ghim cửa sổ nổi trên cùng (`Ctrl+Alt+T`)**, bấm phím tắt trên một cửa sổ, sau đó bấm lại hoặc tắt công tắc / thoát ứng dụng. | Cửa sổ chuyển giữa `HWND_TOPMOST` và `HWND_NOTOPMOST` đúng lượt; khi tắt tính năng hoặc thoát ứng dụng, toàn bộ cửa sổ do ứng dụng ghim được gỡ `HWND_TOPMOST` an toàn. |
+| WM-04 | Bật **Mở rộng có lề (`Ctrl+Alt+M`)** và bấm phím tắt trên cửa sổ có thể đổi cỡ. | Cửa sổ mở rộng trong `rcWork` chừa tối thiểu 12 px (hoặc đúng `gap_px`) mỗi cạnh; nút Maximize gốc của Windows giữ nguyên hành vi. |
+| FE-01 | Bật/tắt **Hiện tệp ẩn**, **Hiện đuôi tệp**, **Chế độ thu gọn**, **Trang mở mặc định (`This PC` / `Home`)** và **Ẩn biểu tượng Desktop** rồi bấm **Áp dụng** và **Khôi phục**. | Mốc `explorer-restore-v1.bin` (`CWE1`) được lưu và đọc lại trước khi ghi; `Hidden` (`1`/`2`), `HideFileExt` (`0`/`1`), `UseCompactMode`, `LaunchTo`, `HideIcons` phản ánh trên Explorer thật và khôi phục đúng giá trị gốc (kể cả trạng thái chưa thiết lập). |
+| FE-02 | Đổi một khóa File Explorer từ giao diện Folder Options của Windows sau khi đã áp dụng, rồi bấm **Khôi phục**. | Ứng dụng phát hiện xung đột và hỏi xác nhận trước khi ghi đè. |
+| FE-03 | Bật/tắt **Hiện giây đồng hồ** (`ShowSecondsInSystemClock`) trên trang **Taskbar nâng cao**, sau đó khôi phục từ mốc Taskbar; kiểm tra đọc lại tệp mốc `CWT2` 8 hàng cũ. | Đồng hồ khay hệ thống hiện/ẩn giây đúng trên 25H2/26H2; mốc `CWT2` cũ vẫn đọc được không lỗi và nâng cấp an toàn sang 9 hàng. |

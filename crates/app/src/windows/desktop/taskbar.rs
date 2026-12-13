@@ -34,6 +34,7 @@ pub(super) const fn label(setting: Setting) -> &'static str {
         Setting::Search => "Nút Search",
         Setting::Widgets => "Nút Widgets",
         Setting::TaskView => "Nút Task View",
+        Setting::ClockSeconds => "Giây đồng hồ khay",
     }
 }
 
@@ -47,6 +48,7 @@ pub(super) const fn ui_label(setting: Setting) -> &'static str {
         Setting::Search => "Ô tìm kiếm",
         Setting::Widgets => "Nút Widget",
         Setting::TaskView => "Nút Task View",
+        Setting::ClockSeconds => "Hiện giây đồng hồ",
     }
 }
 

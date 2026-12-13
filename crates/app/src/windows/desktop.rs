@@ -4,6 +4,7 @@ mod appearance;
 mod clock;
 mod cursors;
 mod desktop_mode;
+mod explorer;
 mod fast;
 mod frame;
 mod icons;
@@ -14,6 +15,7 @@ mod taskbar;
 mod theme;
 mod theme_pack;
 mod wallpaper;
+mod window_manager;
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -21,6 +23,7 @@ use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+use customize_windows_core::explorer_settings::Setting as ExplorerSetting;
 use customize_windows_core::live_wallpaper::Rule;
 use customize_windows_core::start_settings::Setting as StartSetting;
 use customize_windows_core::taskbar::WindowsBuild;
@@ -75,6 +78,7 @@ pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
 const CLOCK_TIMER_FAILED: u32 = WM_APP + 15;
 const CURSORS_FINISHED: u32 = WM_APP + 16;
 const THEME_PACK_FINISHED: u32 = WM_APP + 17;
+const EXPLORER_FINISHED: u32 = WM_APP + 18;
 const WIDTH: i32 = 1200;
 const HEIGHT: i32 = 620;
 const CAPTION_HEIGHT: i32 = 48;
@@ -82,8 +86,8 @@ const FOOTER_HEIGHT: i32 = 52;
 const SIDEBAR_EXPANDED: i32 = 232;
 const SIDEBAR_COLLAPSED: i32 = 64;
 const SIDEBAR_INSET: i32 = 12;
-const NAV_ROW_TOP: i32 = 62;
-const NAV_ROW_HEIGHT: i32 = 44;
+const NAV_ROW_TOP: i32 = 56;
+const NAV_ROW_HEIGHT: i32 = 38;
 const NAV_ROW_GAP: i32 = 2;
 const TRAY_ICON_ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -124,13 +128,14 @@ const ICONS_NAV: usize = 137;
 const THEME_NAV: usize = 138;
 const CURSORS_NAV: usize = 140;
 const FOLLOW_WINDOWS: usize = 139;
-const TASKBAR_OPTIONS: [Setting; 6] = [
+const TASKBAR_OPTIONS: [Setting; 7] = [
     Setting::Alignment,
     Setting::Search,
     Setting::Combine,
     Setting::CombineSecondary,
     Setting::Widgets,
     Setting::TaskView,
+    Setting::ClockSeconds,
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
 const LIVE_NAV: usize = 164;
@@ -140,6 +145,8 @@ const TOGGLE_CLOCK: usize = 221;
 const TOGGLE_DESKTOP_MODE: usize = 222;
 const WALLPAPER_PICK_FILE: usize = 226;
 const APPLY_APPEARANCE: usize = 227;
+const EXPLORER_NAV: usize = 228;
+const WINDOW_MANAGER_NAV: usize = 229;
 
 const NAV_ITEMS: &[(usize, &str, Page)] = &[
     (NAV, "Taskbar", Page::Taskbar),
@@ -148,6 +155,8 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
         "Taskbar nâng cao",
         Page::AdvancedTaskbar,
     ),
+    (WINDOW_MANAGER_NAV, "Quản lý cửa sổ", Page::WindowManager),
+    (EXPLORER_NAV, "File Explorer", Page::Explorer),
     (START_NAV, "Start", Page::Start),
     (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
     (ICONS_NAV, "Biểu tượng", Page::Icons),
@@ -163,6 +172,8 @@ const NAV_ITEMS: &[(usize, &str, Page)] = &[
 enum Page {
     Taskbar,
     AdvancedTaskbar,
+    WindowManager,
+    Explorer,
     Start,
     Wallpaper,
     Icons,
@@ -208,6 +219,8 @@ struct Desktop {
     clock_error: Option<String>,
     dragging_opacity: bool,
     taskbar: Panel,
+    explorer: explorer::Panel,
+    window_manager: window_manager::Panel,
     start: start::Panel,
     wallpaper: wallpaper::Panel,
     icons: icons::Panel,
@@ -233,6 +246,7 @@ thread_local! {
     static ICONS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static START_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static EXPLORER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static CURSORS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static THEME_PACK_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
@@ -301,6 +315,7 @@ fn open_shell_page(window: HWND, target: &str, error: &str) {
 impl Desktop {
     fn busy(&self) -> bool {
         self.taskbar.busy()
+            || self.explorer.busy()
             || self.start.busy()
             || self.wallpaper.busy()
             || self.icons.busy()
@@ -706,12 +721,27 @@ impl Desktop {
                     add(
                         FAST_REVEAL,
                         self.fast.label(),
-                        Rect(left, 484, width, 54),
+                        Rect(left, 484, half, 54),
                         Style::SwitchRow {
                             on: self.fast.selected(),
                             note: SwitchNote::FastReveal,
                         },
                         !self.taskbar.busy() && self.fast.available(self.auto_hide_selected()),
+                    );
+                    add(
+                        TASKBAR_OPTION + 6,
+                        taskbar::ui_label(Setting::ClockSeconds),
+                        Rect(right_col, 484, half, 54),
+                        Style::Setting(Setting::ClockSeconds),
+                        self.taskbar.available(Setting::ClockSeconds),
+                    );
+                } else {
+                    add(
+                        TASKBAR_OPTION + 6,
+                        taskbar::ui_label(Setting::ClockSeconds),
+                        Rect(left, 484, width, 54),
+                        Style::Setting(Setting::ClockSeconds),
+                        self.taskbar.available(Setting::ClockSeconds),
                     );
                 }
                 let mut cursor = right_edge - 82;
@@ -740,6 +770,127 @@ impl Desktop {
                         Rect(cursor, btn_y, 80, 32),
                         Style::Text(Surface::Card),
                         true,
+                    );
+                }
+            }
+            Page::WindowManager => {
+                let panel = &self.window_manager;
+                add(
+                    window_manager::AUTO_CENTER,
+                    "Tự căn giữa & đổi cỡ cửa sổ mới",
+                    Rect(left, 118, width, 60),
+                    Style::SwitchRow {
+                        on: panel.config.auto_resize_center,
+                        note: SwitchNote::Static(
+                            "Căn giữa trong vùng làm việc (rcWork), bỏ qua game, fullscreen và hộp thoại.",
+                        ),
+                    },
+                    true,
+                );
+                add(
+                    window_manager::SIZE_PRESET,
+                    panel.size_label(),
+                    Rect(left + width - 196, 196, 180, 32),
+                    Style::Tonal(Surface::Card),
+                    true,
+                );
+                add(
+                    window_manager::GAP_PRESET,
+                    panel.gap_label(),
+                    Rect(left + width - 196, 256, 180, 32),
+                    Style::Tonal(Surface::Card),
+                    true,
+                );
+                add(
+                    window_manager::ALWAYS_ON_TOP,
+                    "Ghim cửa sổ nổi trên cùng (Ctrl+Alt+T)",
+                    Rect(left, 304, width, 60),
+                    Style::SwitchRow {
+                        on: panel.config.always_on_top_hotkey,
+                        note: SwitchNote::Static(
+                            "Bật/tắt HWND_TOPMOST cho cửa sổ đang chọn; tự gỡ khi tắt hoặc thoát app.",
+                        ),
+                    },
+                    true,
+                );
+                add(
+                    window_manager::SMART_MAXIMIZE,
+                    "Mở rộng có lề an toàn (Ctrl+Alt+M)",
+                    Rect(left, 368, width, 60),
+                    Style::SwitchRow {
+                        on: panel.config.smart_maximize_hotkey,
+                        note: SwitchNote::Static(
+                            "Mở rộng cửa sổ trong vùng làm việc có lề tối thiểu 12 px; giữ nguyên nút Maximize gốc.",
+                        ),
+                    },
+                    true,
+                );
+                add(
+                    window_manager::RESET,
+                    "Đặt lại mặc định",
+                    Rect(right_edge - 138, btn_y, 138, 32),
+                    Style::Outlined(Surface::Card),
+                    true,
+                );
+            }
+            Page::Explorer => {
+                let panel = &self.explorer;
+                add(
+                    explorer::LAUNCH_TO,
+                    explorer::launch_to_label(panel.shown(ExplorerSetting::LaunchTo)),
+                    Rect(left + width - 196, 132, 180, 32),
+                    Style::Tonal(Surface::Card),
+                    panel.editable(ExplorerSetting::LaunchTo),
+                );
+                for (id, setting, y) in [
+                    (explorer::SHOW_HIDDEN, ExplorerSetting::ShowHidden, 182),
+                    (
+                        explorer::SHOW_EXTENSIONS,
+                        ExplorerSetting::ShowExtensions,
+                        246,
+                    ),
+                    (explorer::COMPACT_VIEW, ExplorerSetting::CompactView, 310),
+                    (
+                        explorer::HIDE_DESKTOP_ICONS,
+                        ExplorerSetting::HideDesktopIcons,
+                        374,
+                    ),
+                ] {
+                    add(
+                        id,
+                        setting.label(),
+                        Rect(left, y, width, 60),
+                        Style::SwitchRow {
+                            on: panel.switch_on(setting),
+                            note: SwitchNote::Static(setting.description()),
+                        },
+                        panel.editable(setting),
+                    );
+                }
+                let mut cursor = right_edge - 82;
+                add(
+                    explorer::APPLY,
+                    "Áp dụng",
+                    Rect(cursor, btn_y, 82, 32),
+                    Style::Filled(Surface::Card),
+                    panel.can_apply(),
+                );
+                cursor -= 100;
+                add(
+                    explorer::RESTORE,
+                    "Khôi phục",
+                    Rect(cursor, btn_y, 92, 32),
+                    Style::Outlined(Surface::Card),
+                    panel.can_restore(),
+                );
+                if panel.has_details() {
+                    cursor -= 86;
+                    add(
+                        explorer::DETAILS,
+                        "Chi tiết",
+                        Rect(cursor, btn_y, 78, 32),
+                        Style::Text(Surface::Card),
+                        !panel.busy(),
                     );
                 }
             }
@@ -1477,6 +1628,9 @@ impl Desktop {
             }
         }
         if self.layout(window) {
+            if page == Page::Explorer && self.explorer.refresh(window) {
+                self.layout(window);
+            }
             if page == Page::Start && self.start.refresh(window) {
                 self.layout(window);
             }
@@ -1613,6 +1767,16 @@ impl Desktop {
             id if self.page == Page::Icons && icons::COMMANDS.contains(&id) => {
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
                     self.icons.command(window, button.window, id);
+                    self.layout(window);
+                }
+            }
+            id if self.page == Page::WindowManager && window_manager::COMMANDS.contains(&id) => {
+                self.window_manager.command(id);
+                self.layout(window);
+            }
+            id if self.page == Page::Explorer && explorer::COMMANDS.contains(&id) => {
+                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
+                    self.explorer.command(window, button.window, id);
                     self.layout(window);
                 }
             }
@@ -2035,6 +2199,7 @@ unsafe extern "system" fn window_proc(
     let mut wallpaper_conflict = None;
     let mut theme_conflict = None;
     let mut start_conflict = None;
+    let mut explorer_conflict = None;
     let mut cursors_conflict = None;
     let mut theme_pack_conflict = None;
     let mut pack_apply_prompt = None;
@@ -2064,6 +2229,10 @@ unsafe extern "system" fn window_proc(
             }
             if msg == START_FINISHED {
                 START_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == EXPLORER_FINISHED {
+                EXPLORER_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
             if msg == CURSORS_FINISHED {
@@ -2120,6 +2289,7 @@ unsafe extern "system" fn window_proc(
                 desktop.tray_icon(window, true);
                 desktop.taskbar.refresh();
                 desktop.theme_pack.refresh(window);
+                desktop.window_manager.attach(window);
                 Some(if desktop.layout(window) { 0 } else { -1 })
             }
             WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
@@ -2224,6 +2394,9 @@ unsafe extern "system" fn window_proc(
             REFRESH_SETTINGS => {
                 // SAFETY: Visibility is queried for the current window.
                 let visible = unsafe { IsWindowVisible(window) } != 0;
+                if desktop.page == Page::Explorer && visible && desktop.explorer.refresh(window) {
+                    desktop.layout(window);
+                }
                 if desktop.page == Page::Start && visible && desktop.start.refresh(window) {
                     desktop.layout(window);
                 }
@@ -2317,6 +2490,19 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
+            EXPLORER_FINISHED => {
+                let conflict = desktop.explorer.finish();
+                if desktop.page == Page::Explorer {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the GUI state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                } else if !desktop.exit_after_operation {
+                    explorer_conflict = conflict;
+                }
+                Some(0)
+            }
             CURSORS_FINISHED => {
                 let conflict = desktop.cursors.finish();
                 if desktop.page == Page::Cursors {
@@ -2397,6 +2583,14 @@ unsafe extern "system" fn window_proc(
                     desktop.start_settings(window, action);
                 }
                 if desktop.page == Page::AdvancedTaskbar || desktop.page == Page::Taskbar {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            WM_HOTKEY if !desktop.exit_after_operation => {
+                if desktop.window_manager.handle_hotkey(wparam as i32)
+                    && desktop.page == Page::WindowManager
+                {
                     desktop.layout(window);
                 }
                 Some(0)
@@ -2624,6 +2818,10 @@ unsafe extern "system" fn window_proc(
         // SAFETY: The outer dispatcher released the borrow and owns the window.
         unsafe { PostMessageW(window, START_FINISHED, 0, 0) };
     }
+    if owns_state && EXPLORER_COMPLETION_DEFERRED.replace(false) {
+        // SAFETY: The outer dispatcher released the borrow and owns the window.
+        unsafe { PostMessageW(window, EXPLORER_FINISHED, 0, 0) };
+    }
     if owns_state && CURSORS_COMPLETION_DEFERRED.replace(false) {
         // SAFETY: The outer dispatcher released the borrow and owns the window.
         unsafe { PostMessageW(window, CURSORS_FINISHED, 0, 0) };
@@ -2690,6 +2888,24 @@ unsafe extern "system" fn window_proc(
             if !desktop.exit_after_operation
                 && desktop.theme.continue_conflict(window, conflict)
                 && desktop.page == Page::Theme
+            {
+                desktop.layout(window);
+            }
+        });
+    }
+    if let Some(conflict) =
+        explorer_conflict.filter(|conflict| explorer::confirm_conflict(window, conflict))
+    {
+        DESKTOP.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            let Some(desktop) = slot.as_mut() else {
+                return;
+            };
+            if !desktop.exit_after_operation
+                && desktop.explorer.continue_conflict(window, conflict)
+                && desktop.page == Page::Explorer
             {
                 desktop.layout(window);
             }
@@ -2888,6 +3104,8 @@ pub(super) fn run() -> io::Result<()> {
                 clock_error: None,
                 dragging_opacity: false,
                 taskbar: Panel::new(Settings::new(build)),
+                explorer: explorer::Panel::new(build),
+                window_manager: window_manager::Panel::new(),
                 start: start::Panel::new(build),
                 wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
                 icons: icons::Panel::new(super::icons::supported(build)),

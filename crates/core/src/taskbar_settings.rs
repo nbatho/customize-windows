@@ -11,10 +11,11 @@ pub enum Setting {
     Search,
     Widgets,
     TaskView,
+    ClockSeconds,
 }
 
 impl Setting {
-    pub const ALL: [Self; Self::TaskView as usize + 1] = [
+    pub const ALL: [Self; Self::ClockSeconds as usize + 1] = [
         Self::AutoHide,
         Self::Transparency,
         Self::Alignment,
@@ -23,6 +24,7 @@ impl Setting {
         Self::Search,
         Self::Widgets,
         Self::TaskView,
+        Self::ClockSeconds,
     ];
 
     pub const fn choices(self) -> &'static [Value] {

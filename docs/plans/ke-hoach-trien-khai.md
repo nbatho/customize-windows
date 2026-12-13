@@ -19,6 +19,8 @@ Việc cần làm để thu phạm vi về đúng phần làm đẹp và bỏ c�
 | E | [Start tự ghi cài đặt](#mô-đun-e--start-tự-ghi-cài-đặt) | Registry `Explorer\Advanced`, mốc `start-restore-v1.bin` có khóa và đọc lại xác minh | Đã triển khai trang Start. Chờ nghiệm thu trên máy mục tiêu |
 | F | [Widget desktop](#mô-đun-f--widget-desktop-kiểu-rainmeter) | Cửa sổ Win32 riêng và định dạng ngày giờ theo Windows | Đồng hồ cố định chờ nghiệm thu. Skin và script ở phạm vi nghiên cứu. |
 | G | [Chế độ Desktop](#chế-độ-desktop) | Win32 AppBar, Core Audio, Windows Media Control và GDI+ | Đã triển khai bản đầu. Chờ nghiệm thu đủ ca trên máy mục tiêu. |
+| H | Quản lý cửa sổ (Smart Window Manager) | `SetWinEventHook` (`WINEVENT_OUTOFCONTEXT`), `GetMonitorInfoW` (`rcWork`), `SetWindowPos`, `RegisterHotKey` (`Ctrl+Alt+T`, `Ctrl+Alt+M`) | Đã triển khai trên nhánh `feat/low-risk-customizer` (tự căn giữa 90%/85%/80%, lề 0/12/24 px, Always on Top, Smart Maximize, danh sách ngoại lệ). Chờ nghiệm thu trên máy mục tiêu. |
+| I | File Explorer HKCU, Biểu tượng Desktop & Giây đồng hồ Taskbar | Registry HKCU `Explorer\Advanced` (`Hidden`, `HideFileExt`, `UseCompactMode`, `LaunchTo`, `HideIcons`, `ShowSecondsInSystemClock`), `SHChangeNotify`, mốc `explorer-restore-v1.bin` (`CWE1`) và `CWT2` mở rộng tương thích ngược | Đã triển khai trên nhánh `feat/low-risk-customizer`. Chờ nghiệm thu trên máy mục tiêu. |
 
 Mỗi giai đoạn chỉ được công bố sau khi có bằng chứng áp dụng, đọc lại và khôi phục trên các bản dựng mục tiêu. Các mô-đun độc lập nhau: một mô-đun bị khóa vì bản dựng không hỗ trợ thì các mô-đun còn lại vẫn dùng được.
 

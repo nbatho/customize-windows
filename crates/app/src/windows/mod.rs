@@ -1,6 +1,7 @@
 mod advanced_events;
 mod cursors;
 mod desktop;
+mod explorer_settings;
 mod icons;
 mod journal;
 mod live_wallpaper;
@@ -11,6 +12,7 @@ mod taskbar_settings;
 mod theme;
 mod theme_pack;
 mod wallpaper;
+mod window_manager;
 
 use std::cell::RefCell;
 use std::io;
