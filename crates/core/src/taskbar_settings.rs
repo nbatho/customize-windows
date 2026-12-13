@@ -15,10 +15,20 @@ pub enum Setting {
     Widgets,
     TaskView,
     ClockSeconds,
+    AccentOnTaskbar,
+    Animations,
+    Badges,
+    ShowDesktopButton,
+    AeroPeek,
+    EndTask,
+    MultiMonitorEnabled,
+    MultiMonitorMode,
+    ThumbnailHoverDelay,
+    JumpListMax,
 }
 
 impl Setting {
-    pub const ALL: [Self; Self::ClockSeconds as usize + 1] = [
+    pub const ALL: [Self; Self::JumpListMax as usize + 1] = [
         Self::AutoHide,
         Self::Transparency,
         Self::Alignment,
@@ -28,12 +38,50 @@ impl Setting {
         Self::Widgets,
         Self::TaskView,
         Self::ClockSeconds,
+        Self::AccentOnTaskbar,
+        Self::Animations,
+        Self::Badges,
+        Self::ShowDesktopButton,
+        Self::AeroPeek,
+        Self::EndTask,
+        Self::MultiMonitorEnabled,
+        Self::MultiMonitorMode,
+        Self::ThumbnailHoverDelay,
+        Self::JumpListMax,
     ];
+
+    pub const fn key_name(self) -> &'static str {
+        match self {
+            Self::AutoHide => "auto_hide",
+            Self::Transparency => "transparency",
+            Self::Alignment => "alignment",
+            Self::Combine => "combine",
+            Self::CombineSecondary => "combine_secondary",
+            Self::Search => "search",
+            Self::Widgets => "widgets",
+            Self::TaskView => "task_view",
+            Self::ClockSeconds => "clock_seconds",
+            Self::AccentOnTaskbar => "accent_on_taskbar",
+            Self::Animations => "animations",
+            Self::Badges => "badges",
+            Self::ShowDesktopButton => "show_desktop_button",
+            Self::AeroPeek => "aero_peek",
+            Self::EndTask => "end_task",
+            Self::MultiMonitorEnabled => "multi_monitor_enabled",
+            Self::MultiMonitorMode => "multi_monitor_mode",
+            Self::ThumbnailHoverDelay => "thumbnail_hover_delay",
+            Self::JumpListMax => "jump_list_max",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key_name() == key)
+    }
 
     pub const fn choices(self) -> &'static [Value] {
         match self {
             Self::Alignment => &[Value::Number(0), Value::Number(1)],
-            Self::Combine | Self::CombineSecondary => {
+            Self::Combine | Self::CombineSecondary | Self::MultiMonitorMode => {
                 &[Value::Number(0), Value::Number(1), Value::Number(2)]
             }
             Self::Search => &[
@@ -41,6 +89,18 @@ impl Setting {
                 Value::Number(1),
                 Value::Number(2),
                 Value::Number(3),
+            ],
+            Self::ThumbnailHoverDelay => &[
+                Value::Number(0),
+                Value::Number(100),
+                Value::Number(400),
+                Value::Number(1000),
+            ],
+            Self::JumpListMax => &[
+                Value::Number(5),
+                Value::Number(10),
+                Value::Number(15),
+                Value::Number(20),
             ],
             _ => &[Value::Off, Value::On],
         }

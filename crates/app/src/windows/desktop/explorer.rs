@@ -20,7 +20,9 @@ pub(super) const HIDE_DESKTOP_ICONS: usize = 264;
 pub(super) const APPLY: usize = 265;
 pub(super) const RESTORE: usize = 266;
 pub(super) const DETAILS: usize = 267;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = SHOW_HIDDEN..=DETAILS;
+pub(super) const LAUNCH_HOME: usize = 268;
+pub(super) const LAUNCH_THIS_PC: usize = 269;
+pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = SHOW_HIDDEN..=LAUNCH_THIS_PC;
 
 impl PanelRow<Value> for Row {
     fn value(&self) -> Option<Value> {
@@ -137,6 +139,14 @@ impl Panel {
                     self.set_draft(Setting::LaunchTo, choice);
                 }
             }
+            LAUNCH_HOME | LAUNCH_THIS_PC if self.editable(Setting::LaunchTo) => {
+                let choice = if id == LAUNCH_THIS_PC {
+                    Value::Number(1)
+                } else {
+                    Value::Number(2)
+                };
+                self.set_draft(Setting::LaunchTo, choice);
+            }
             SHOW_HIDDEN | SHOW_EXTENSIONS | COMPACT_VIEW | HIDE_DESKTOP_ICONS => {
                 let setting = match id {
                     SHOW_HIDDEN => Setting::ShowHidden,
@@ -169,16 +179,6 @@ impl Panel {
             }
             _ => {}
         }
-    }
-}
-
-pub(super) fn launch_to_label(value: Option<Value>) -> &'static str {
-    match value {
-        Some(Value::Number(1)) => "This PC",
-        Some(Value::Number(2)) => "Trang chủ (Home)",
-        Some(Value::Missing) => "Mặc định Windows",
-        Some(Value::Number(_)) => "Giá trị tùy chỉnh",
-        _ => "Không khả dụng",
     }
 }
 

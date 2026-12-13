@@ -61,6 +61,20 @@ impl Setting {
     pub const fn is_switch(self) -> bool {
         !matches!(self, Self::LaunchTo)
     }
+
+    pub const fn key_name(self) -> &'static str {
+        match self {
+            Self::ShowHidden => "show_hidden",
+            Self::ShowExtensions => "show_extensions",
+            Self::CompactView => "compact_view",
+            Self::LaunchTo => "launch_to",
+            Self::HideDesktopIcons => "hide_desktop_icons",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key_name() == key)
+    }
 }
 
 impl SettingSpec for Setting {

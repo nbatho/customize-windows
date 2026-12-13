@@ -19,7 +19,10 @@ pub(super) const SHOW_RECENT: usize = 233;
 pub(super) const APPLY: usize = 234;
 pub(super) const RESTORE: usize = 235;
 pub(super) const DETAILS: usize = 236;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = LAYOUT..=DETAILS;
+pub(super) const LAYOUT_MORE_PINS: usize = 237;
+pub(super) const LAYOUT_DEFAULT: usize = 238;
+pub(super) const LAYOUT_MORE_RECS: usize = 239;
+pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = LAYOUT..=LAYOUT_MORE_RECS;
 
 impl PanelRow<Value> for Row {
     fn value(&self) -> Option<Value> {
@@ -138,6 +141,16 @@ impl Panel {
                     self.set_draft(Setting::Layout, choice);
                 }
             }
+            LAYOUT_MORE_PINS | LAYOUT_DEFAULT | LAYOUT_MORE_RECS
+                if self.editable(Setting::Layout) =>
+            {
+                let choice = match id {
+                    LAYOUT_MORE_PINS => Value::Number(1),
+                    LAYOUT_MORE_RECS => Value::Number(2),
+                    _ => Value::Number(0),
+                };
+                self.set_draft(Setting::Layout, choice);
+            }
             TRACK_PROGS | TRACK_DOCS | SHOW_RECENT => {
                 let setting = match id {
                     TRACK_PROGS => Setting::TrackProgs,
@@ -165,17 +178,6 @@ impl Panel {
             }
             _ => {}
         }
-    }
-}
-
-pub(super) fn layout_label(value: Option<Value>) -> &'static str {
-    match value {
-        Some(Value::Number(0)) => "Mặc định",
-        Some(Value::Number(1)) => "Nhiều ghim hơn",
-        Some(Value::Number(2)) => "Nhiều đề xuất hơn",
-        Some(Value::Missing) => "Mặc định (chưa thiết lập)",
-        Some(Value::Number(_)) => "Giá trị tùy chỉnh",
-        _ => "Không khả dụng",
     }
 }
 

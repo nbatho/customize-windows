@@ -263,6 +263,223 @@ pub fn update_ini(input: &str, icon_path: &str) -> io::Result<String> {
     Ok(output)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SystemIcon {
+    ThisPc,
+    UserFiles,
+    Network,
+    RecycleBinEmpty,
+    RecycleBinFull,
+}
+
+pub const SYSTEM_ICON_COUNT: usize = SystemIcon::ALL.len();
+
+impl SystemIcon {
+    pub const ALL: [Self; 5] = [
+        Self::ThisPc,
+        Self::UserFiles,
+        Self::Network,
+        Self::RecycleBinEmpty,
+        Self::RecycleBinFull,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ThisPc => "This PC",
+            Self::UserFiles => "Thư mục người dùng",
+            Self::Network => "Mạng",
+            Self::RecycleBinEmpty => "Thùng rác (trống)",
+            Self::RecycleBinFull => "Thùng rác (đầy)",
+        }
+    }
+
+    pub const fn clsid(self) -> &'static str {
+        match self {
+            Self::ThisPc => "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            Self::UserFiles => "{59031A47-3F72-44A7-89C5-5595FE6B30EE}",
+            Self::Network => "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}",
+            Self::RecycleBinEmpty | Self::RecycleBinFull => {
+                "{645FF040-5081-101B-9F08-00AA002F954E}"
+            }
+        }
+    }
+
+    pub const fn value_name(self) -> &'static str {
+        match self {
+            Self::RecycleBinEmpty => "empty",
+            Self::RecycleBinFull => "full",
+            Self::ThisPc | Self::UserFiles | Self::Network => "",
+        }
+    }
+
+    pub const fn subkey_path(self) -> &'static str {
+        match self {
+            Self::ThisPc => {
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\DefaultIcon"
+            }
+            Self::UserFiles => {
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{59031A47-3F72-44A7-89C5-5595FE6B30EE}\\DefaultIcon"
+            }
+            Self::Network => {
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}\\DefaultIcon"
+            }
+            Self::RecycleBinEmpty | Self::RecycleBinFull => {
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\DefaultIcon"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegIconValue {
+    pub expanded: bool,
+    pub value: String,
+}
+
+pub type SystemIconValue = Option<RegIconValue>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemIconRecord {
+    pub original: SystemIconValue,
+    pub previous: SystemIconValue,
+    pub intended: SystemIconValue,
+    pub pending: bool,
+}
+
+pub type SystemIconRecords = [Option<SystemIconRecord>; SYSTEM_ICON_COUNT];
+
+#[derive(Debug)]
+pub enum SystemIconError {
+    Io(io::Error),
+    Conflict,
+    Verification,
+}
+
+impl From<io::Error> for SystemIconError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+pub trait SystemIconTransaction {
+    fn read(&self, icon: SystemIcon) -> io::Result<SystemIconValue>;
+    fn write(&self, icon: SystemIcon, value: &SystemIconValue) -> io::Result<()>;
+    fn save(&self, records: &SystemIconRecords) -> io::Result<()>;
+}
+
+pub fn system_icon_conflicts(record: &SystemIconRecord, current: &SystemIconValue) -> bool {
+    *current != record.intended && (!record.pending || *current != record.previous)
+}
+
+fn persist_system_icon(
+    backend: &impl SystemIconTransaction,
+    records: &mut SystemIconRecords,
+    icon: SystemIcon,
+    record: Option<SystemIconRecord>,
+) -> Result<(), SystemIconError> {
+    let mut updated = records.clone();
+    updated[icon as usize] = record;
+    backend.save(&updated)?;
+    *records = updated;
+    Ok(())
+}
+
+pub fn apply_system_icon(
+    backend: &impl SystemIconTransaction,
+    records: &mut SystemIconRecords,
+    icon: SystemIcon,
+    desired_path: &str,
+) -> Result<(), SystemIconError> {
+    if desired_path.is_empty() || desired_path.contains(['\0', '\n', '\r', ',']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Đường dẫn tệp ICO không hợp lệ cho biểu tượng hệ thống.",
+        )
+        .into());
+    }
+    let desired = Some(RegIconValue {
+        expanded: false,
+        value: format!("{desired_path},0"),
+    });
+    let current = backend.read(icon)?;
+    let prior = records[icon as usize].clone();
+    if let Some(ref record) = prior {
+        if system_icon_conflicts(record, &current) {
+            return Err(SystemIconError::Conflict);
+        }
+    }
+    if current != desired {
+        let pending = SystemIconRecord {
+            original: prior
+                .as_ref()
+                .map_or_else(|| current.clone(), |r| r.original.clone()),
+            previous: current.clone(),
+            intended: desired.clone(),
+            pending: true,
+        };
+        persist_system_icon(backend, records, icon, Some(pending))?;
+        let recheck = backend.read(icon)?;
+        if recheck != current {
+            let _ = persist_system_icon(backend, records, icon, prior);
+            return Err(SystemIconError::Conflict);
+        }
+        backend.write(icon, &desired)?;
+        if backend.read(icon)? != desired {
+            return Err(SystemIconError::Verification);
+        }
+    }
+    if let Some(mut record) = records[icon as usize].clone() {
+        record.pending = false;
+        record.previous = desired.clone();
+        record.intended = desired.clone();
+        if desired == record.original {
+            persist_system_icon(backend, records, icon, None)?;
+        } else {
+            persist_system_icon(backend, records, icon, Some(record))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn restore_system_icon(
+    backend: &impl SystemIconTransaction,
+    records: &mut SystemIconRecords,
+    icon: SystemIcon,
+    force: bool,
+) -> Result<(), SystemIconError> {
+    let Some(record) = records[icon as usize].clone() else {
+        return Ok(());
+    };
+    let current = backend.read(icon)?;
+    if current == record.original {
+        return persist_system_icon(backend, records, icon, None);
+    }
+    if !force && system_icon_conflicts(&record, &current) {
+        return Err(SystemIconError::Conflict);
+    }
+    persist_system_icon(
+        backend,
+        records,
+        icon,
+        Some(SystemIconRecord {
+            original: record.original.clone(),
+            previous: current.clone(),
+            intended: record.original.clone(),
+            pending: true,
+        }),
+    )?;
+    let recheck = backend.read(icon)?;
+    if recheck != current {
+        let _ = persist_system_icon(backend, records, icon, Some(record));
+        return Err(SystemIconError::Conflict);
+    }
+    backend.write(icon, &record.original)?;
+    if backend.read(icon)? != record.original {
+        return Err(SystemIconError::Verification);
+    }
+    persist_system_icon(backend, records, icon, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +582,98 @@ mod tests {
         let details = report.details();
         assert!(details.contains("locked.lnk"));
         assert!(details.contains("chỉ đọc"));
+    }
+
+    #[test]
+    fn system_icon_transaction_preserves_missing_and_expand_sz_and_detects_conflicts() {
+        use std::cell::RefCell;
+
+        struct FakeSys {
+            values: RefCell<[SystemIconValue; SYSTEM_ICON_COUNT]>,
+            saved: RefCell<SystemIconRecords>,
+            ignore_write: RefCell<bool>,
+        }
+
+        impl SystemIconTransaction for FakeSys {
+            fn read(&self, icon: SystemIcon) -> io::Result<SystemIconValue> {
+                Ok(self.values.borrow()[icon as usize].clone())
+            }
+            fn write(&self, icon: SystemIcon, value: &SystemIconValue) -> io::Result<()> {
+                assert!(self.saved.borrow()[icon as usize].as_ref().unwrap().pending);
+                if !*self.ignore_write.borrow() {
+                    self.values.borrow_mut()[icon as usize] = value.clone();
+                }
+                Ok(())
+            }
+            fn save(&self, records: &SystemIconRecords) -> io::Result<()> {
+                *self.saved.borrow_mut() = records.clone();
+                Ok(())
+            }
+        }
+
+        let initial_expand = Some(RegIconValue {
+            expanded: true,
+            value: "%SystemRoot%\\System32\\imageres.dll,-109".into(),
+        });
+        let fake = FakeSys {
+            values: RefCell::new([None, initial_expand.clone(), None, None, None]),
+            saved: RefCell::new(std::array::from_fn(|_| None)),
+            ignore_write: RefCell::new(false),
+        };
+        let mut records = fake.saved.borrow().clone();
+
+        // Missing -> custom -> second custom -> restore back to Missing
+        apply_system_icon(&fake, &mut records, SystemIcon::ThisPc, r"C:\Icons\pc1.ico").unwrap();
+        apply_system_icon(&fake, &mut records, SystemIcon::ThisPc, r"C:\Icons\pc2.ico").unwrap();
+        assert_eq!(
+            records[SystemIcon::ThisPc as usize]
+                .as_ref()
+                .unwrap()
+                .original,
+            None
+        );
+        restore_system_icon(&fake, &mut records, SystemIcon::ThisPc, false).unwrap();
+        assert_eq!(fake.read(SystemIcon::ThisPc).unwrap(), None);
+        assert!(records[SystemIcon::ThisPc as usize].is_none());
+
+        // REG_EXPAND_SZ -> custom -> external edit -> conflict -> forced restore back to REG_EXPAND_SZ
+        apply_system_icon(
+            &fake,
+            &mut records,
+            SystemIcon::UserFiles,
+            r"C:\Icons\user.ico",
+        )
+        .unwrap();
+        fake.values.borrow_mut()[SystemIcon::UserFiles as usize] = Some(RegIconValue {
+            expanded: false,
+            value: r"C:\Other\ext.ico,0".into(),
+        });
+        assert!(matches!(
+            restore_system_icon(&fake, &mut records, SystemIcon::UserFiles, false),
+            Err(SystemIconError::Conflict)
+        ));
+        restore_system_icon(&fake, &mut records, SystemIcon::UserFiles, true).unwrap();
+        assert_eq!(fake.read(SystemIcon::UserFiles).unwrap(), initial_expand);
+
+        // Verification failure leaves pending record recoverable
+        *fake.ignore_write.borrow_mut() = true;
+        assert!(matches!(
+            apply_system_icon(
+                &fake,
+                &mut records,
+                SystemIcon::RecycleBinEmpty,
+                r"C:\Icons\empty.ico"
+            ),
+            Err(SystemIconError::Verification)
+        ));
+        assert!(
+            records[SystemIcon::RecycleBinEmpty as usize]
+                .as_ref()
+                .unwrap()
+                .pending
+        );
+        *fake.ignore_write.borrow_mut() = false;
+        restore_system_icon(&fake, &mut records, SystemIcon::RecycleBinEmpty, false).unwrap();
+        assert_eq!(fake.read(SystemIcon::RecycleBinEmpty).unwrap(), None);
     }
 }

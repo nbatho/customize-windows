@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::thread::{self, JoinHandle};
 
-use customize_windows_core::icons::Kind;
+use customize_windows_core::icons::{Kind, SystemIcon};
 use windows_sys::Win32::Foundation::{HWND, MAX_PATH, RECT};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Shell::{
@@ -17,7 +17,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 use super::{ICONS_FINISHED, wide};
-use crate::windows::icons::{self, Entry, Item, Job, Outcome, Status, pick_folder_apartment};
+use crate::windows::icons::{
+    self, Entry, Item, Job, Outcome, Status, SystemEntry, SystemStatus, pick_folder_apartment,
+};
 
 pub(super) const SHORTCUT: usize = 151;
 pub(super) const FOLDER: usize = 152;
@@ -32,12 +34,26 @@ pub(super) const RESTORE: usize = 160;
 pub(super) const APPLY: usize = 161;
 pub(super) const DETAILS: usize = 162;
 pub(super) const RESTORE_ALL: usize = 163;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = SHORTCUT..=RESTORE_ALL;
+pub(super) const TAB_FILES: usize = 430;
+pub(super) const TAB_SYSTEM: usize = 431;
+pub(super) const SYS_CARD_BASE: usize = 432;
+pub(super) const SYS_CARD_LAST: usize = SYS_CARD_BASE + SystemIcon::ALL.len() - 1;
+pub(super) const SYS_APPLY: usize = 438;
+pub(super) const SYS_RESTORE: usize = 439;
+pub(super) const SYS_RESTORE_ALL: usize = 440;
+pub(super) const SYS_REFRESH: usize = 441;
+
+pub(super) fn handles_command(id: usize) -> bool {
+    (SHORTCUT..=RESTORE_ALL).contains(&id) || (TAB_FILES..=SYS_REFRESH).contains(&id)
+}
 
 pub(super) struct Panel {
     pub supported: bool,
+    pub system_tab: bool,
     pub rows: Vec<Entry>,
+    pub system_rows: Vec<SystemEntry>,
     pub current: Option<Item>,
+    pub selected_system: SystemIcon,
     pub icon: Option<PathBuf>,
     pub imported: Vec<PathBuf>,
     pub detail: String,
@@ -49,8 +65,11 @@ impl Panel {
     pub(super) fn new(supported: bool) -> Self {
         Self {
             supported,
+            system_tab: false,
             rows: Vec::new(),
+            system_rows: Vec::new(),
             current: None,
+            selected_system: SystemIcon::ThisPc,
             icon: None,
             imported: Vec::new(),
             detail: if supported {
@@ -61,6 +80,16 @@ impl Panel {
             failed: false,
             worker: None,
         }
+    }
+
+    pub(super) fn selected_system_entry(&self) -> Option<&SystemEntry> {
+        self.system_rows
+            .iter()
+            .find(|entry| entry.icon == self.selected_system)
+    }
+
+    pub(super) fn system_saved_count(&self) -> usize {
+        self.system_rows.iter().filter(|e| e.can_restore).count()
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -109,6 +138,9 @@ impl Panel {
         };
         if let Some(rows) = output.rows {
             self.rows = rows;
+        }
+        if let Some(system_rows) = output.system_rows {
+            self.system_rows = system_rows;
         }
         if let Some(item) = output.selected {
             self.current = Some(item);
@@ -234,6 +266,49 @@ impl Panel {
                 self.start(owner, Job::RestoreAll);
                 Ok(())
             }
+            TAB_FILES => {
+                self.system_tab = false;
+                Ok(())
+            }
+            TAB_SYSTEM => {
+                self.system_tab = true;
+                if self.system_rows.is_empty() {
+                    self.refresh(owner);
+                }
+                Ok(())
+            }
+            SYS_CARD_BASE..=SYS_CARD_LAST => {
+                if let Some(&sys) = SystemIcon::ALL.get(id - SYS_CARD_BASE) {
+                    self.selected_system = sys;
+                    self.detail.clear();
+                    self.failed = false;
+                }
+                Ok(())
+            }
+            SYS_APPLY => {
+                if let Some(ico_path) = self.icon.clone() {
+                    self.start(
+                        owner,
+                        Job::ApplySystem {
+                            icon: self.selected_system,
+                            ico_path,
+                        },
+                    );
+                }
+                Ok(())
+            }
+            SYS_RESTORE => {
+                self.start(owner, Job::RestoreSystem(self.selected_system));
+                Ok(())
+            }
+            SYS_RESTORE_ALL => {
+                self.start(owner, Job::RestoreAllSystem);
+                Ok(())
+            }
+            SYS_REFRESH => {
+                self.start(owner, Job::RefreshSystem);
+                Ok(())
+            }
             DETAILS => {
                 let text = wide(&self.detail);
                 // SAFETY: This modal call uses a live owner and a terminated buffer.
@@ -270,6 +345,15 @@ pub(super) fn status_label(entry: &Entry) -> &'static str {
         Status::Pending => "Lần ghi dở dang",
         Status::Conflict => "Cần kiểm tra mục",
         Status::Missing => "Mục không còn tồn tại",
+    }
+}
+
+pub(super) fn system_status_label(status: SystemStatus) -> &'static str {
+    match status {
+        SystemStatus::Default => "Mặc định Windows",
+        SystemStatus::Applied => "Đã tùy biến",
+        SystemStatus::Pending => "Lần ghi dở dang",
+        SystemStatus::Conflict => "Cần kiểm tra",
     }
 }
 

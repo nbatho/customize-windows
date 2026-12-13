@@ -35,20 +35,16 @@ pub(super) const fn label(setting: Setting) -> &'static str {
         Setting::Widgets => "Nút Widgets",
         Setting::TaskView => "Nút Task View",
         Setting::ClockSeconds => "Giây đồng hồ khay",
-    }
-}
-
-pub(super) const fn ui_label(setting: Setting) -> &'static str {
-    match setting {
-        Setting::AutoHide => "Tự động ẩn",
-        Setting::Transparency => "Trong suốt",
-        Setting::Alignment => "Căn chỉnh",
-        Setting::Combine => "Gộp nút",
-        Setting::CombineSecondary => "Gộp nút màn hình phụ",
-        Setting::Search => "Ô tìm kiếm",
-        Setting::Widgets => "Nút Widget",
-        Setting::TaskView => "Nút Task View",
-        Setting::ClockSeconds => "Hiện giây đồng hồ",
+        Setting::AccentOnTaskbar => "Màu nhấn Taskbar & Start",
+        Setting::Animations => "Hoạt ảnh Taskbar",
+        Setting::Badges => "Huy hiệu số thông báo",
+        Setting::ShowDesktopButton => "Nút Show Desktop góc phải",
+        Setting::AeroPeek => "Aero Peek xem nhanh Desktop",
+        Setting::EndTask => "Nút End Task chuột phải",
+        Setting::MultiMonitorEnabled => "Taskbar trên mọi màn hình",
+        Setting::MultiMonitorMode => "Chế độ Taskbar màn phụ",
+        Setting::ThumbnailHoverDelay => "Độ trễ hiện hình thu nhỏ",
+        Setting::JumpListMax => "Số mục tối đa Jump List",
     }
 }
 
@@ -59,6 +55,12 @@ pub(super) fn select_label(setting: Setting, value: Option<Value>) -> String {
         (Setting::Combine | Setting::CombineSecondary, Some(Value::Number(1))) => {
             "Khi thanh đầy".into()
         }
+        (Setting::MultiMonitorMode, Some(Value::Number(0))) => "Mọi màn hình".into(),
+        (Setting::MultiMonitorMode, Some(Value::Number(1))) => "Chính & nơi mở".into(),
+        (Setting::MultiMonitorMode, Some(Value::Number(2))) => "Chỉ nơi mở".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(0))) => "Tức thì (0ms)".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(ms))) => format!("{ms} ms"),
+        (Setting::JumpListMax, Some(Value::Number(n))) => format!("{n} mục"),
         _ => value_label(setting, value),
     }
 }
@@ -81,6 +83,16 @@ pub(super) fn value_label(setting: Setting, value: Option<Value>) -> String {
         (Setting::Search, Some(Value::Number(1))) => "Biểu tượng".into(),
         (Setting::Search, Some(Value::Number(2))) => "Ô tìm kiếm".into(),
         (Setting::Search, Some(Value::Number(3))) => "Biểu tượng kèm nhãn".into(),
+        (Setting::MultiMonitorMode, Some(Value::Number(0))) => "Mọi thanh tác vụ".into(),
+        (Setting::MultiMonitorMode, Some(Value::Number(1))) => "Màn chính & nơi cửa sổ mở".into(),
+        (Setting::MultiMonitorMode, Some(Value::Number(2))) => "Chỉ nơi cửa sổ mở".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(0))) => "Tức thì (0 ms)".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(100))) => "Nhanh (100 ms)".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(400))) => "Mặc định (400 ms)".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(1000))) => "Chậm (1000 ms)".into(),
+        (Setting::ThumbnailHoverDelay, Some(Value::Number(ms))) => format!("{ms} ms"),
+        (Setting::JumpListMax, Some(Value::Number(10))) => "10 mục (Mặc định)".into(),
+        (Setting::JumpListMax, Some(Value::Number(n))) => format!("{n} mục"),
         (_, Some(Value::Number(number))) => format!("Không nhận diện ({number})"),
         (_, None) => "Không dùng được".into(),
     }
@@ -270,10 +282,34 @@ impl Panel {
         self.details.clear();
     }
 
-    pub(super) fn can_apply(&self) -> bool {
+    pub(super) fn set_value(&mut self, setting: Setting, desired: Value) {
+        if !self.available(setting) {
+            return;
+        }
+        let index = setting as usize;
+        let Some(before) = self.current[index] else {
+            return;
+        };
+        self.drafts[index] = (desired != before).then_some(Draft { before, desired });
+        self.feedback.clear();
+        self.details.clear();
+    }
+
+    pub(super) fn discard_drafts(&mut self) {
+        self.drafts = [None; SETTING_COUNT];
+        self.feedback.clear();
+        self.details.clear();
+    }
+
+    pub(super) fn pending_count(&self) -> usize {
         Setting::ALL
             .into_iter()
-            .any(|setting| self.available(setting) && self.drafts[setting as usize].is_some())
+            .filter(|&setting| self.available(setting) && self.drafts[setting as usize].is_some())
+            .count()
+    }
+
+    pub(super) fn can_apply(&self) -> bool {
+        self.pending_count() > 0
     }
 
     pub(super) fn can_restore(&self) -> bool {

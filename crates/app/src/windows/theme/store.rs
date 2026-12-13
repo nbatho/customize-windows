@@ -37,7 +37,9 @@ impl Store {
     pub(super) fn load(&self) -> io::Result<Records> {
         let file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok([None; 3]),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok([None; Setting::ALL.len()]);
+            }
             Err(error) => return Err(error),
         };
         let mut data = Vec::new();
@@ -49,7 +51,7 @@ impl Store {
     }
 
     pub(super) fn save(&self, records: &Records) -> io::Result<()> {
-        let mut data = b"CWH1".to_vec();
+        let mut data = b"CWH2".to_vec();
         for record in records {
             data.push(match record {
                 None => 0,
@@ -135,9 +137,15 @@ fn value(input: &mut &[u8], setting: Setting) -> io::Result<Value> {
 }
 
 fn decode(data: &[u8]) -> io::Result<Records> {
-    let mut input = data.strip_prefix(b"CWH1").ok_or_else(invalid)?;
-    let mut records = [None; 3];
-    for (record, setting) in records.iter_mut().zip(Setting::ALL) {
+    let (mut input, count) = if let Some(rest) = data.strip_prefix(b"CWH2") {
+        (rest, Setting::ALL.len())
+    } else if let Some(rest) = data.strip_prefix(b"CWH1") {
+        (rest, 3)
+    } else {
+        return Err(invalid());
+    };
+    let mut records = [None; Setting::ALL.len()];
+    for (record, setting) in records.iter_mut().zip(Setting::ALL).take(count) {
         let flag = flags(&mut input)?;
         if !matches!(flag, 0..=2) {
             return Err(invalid());
@@ -184,7 +192,8 @@ mod tests {
                     previous: original,
                     intended,
                     pending: true
-                })
+                }),
+                None,
             ]
         );
         bytes.pop();
@@ -212,6 +221,12 @@ mod tests {
             }),
             None,
             None,
+            Some(Record {
+                original: Value::Mode(Some(0)),
+                previous: Value::Mode(Some(0)),
+                intended: Value::Mode(Some(1)),
+                pending: false,
+            }),
         ];
         store.save(&records)?;
         assert_eq!(store.load()?, records);

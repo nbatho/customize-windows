@@ -32,7 +32,26 @@ pub(super) const REFRESH: usize = 179;
 pub(super) const SETTINGS: usize = 180;
 pub(super) const DETAILS: usize = 181;
 pub(super) const RESTORE_ANY: usize = 182;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = APPS_LIGHT..=RESTORE_ANY;
+pub(super) const PRESET_SWATCHES: &[(u32, &str)] = &[
+    (0x8c5cf5, "Tím M3"),
+    (0x0078d6, "Xanh Win11"),
+    (0x0fa682, "Ngọc lục"),
+    (0x1494b8, "Xanh mòng két"),
+    (0xeb941f, "Hổ phách"),
+    (0xe5527a, "Hồng san hô"),
+    (0xd13640, "Đỏ thẫm"),
+    (0x6b758a, "Xám đá"),
+];
+pub(super) const SWATCH_BASE: usize = 183;
+pub(super) const SWATCH_LAST: usize = SWATCH_BASE + PRESET_SWATCHES.len() - 1;
+pub(super) const TITLE_BAR_ON: usize = 420;
+pub(super) const TITLE_BAR_OFF: usize = 421;
+pub(super) const TITLE_BAR_RESTORE: usize = 422;
+pub(super) const AUTO_ACCENT: usize = 423;
+
+pub(super) fn handles_command(id: usize) -> bool {
+    (APPS_LIGHT..=SWATCH_LAST).contains(&id) || (TITLE_BAR_ON..=AUTO_ACCENT).contains(&id)
+}
 
 pub(super) struct Panel {
     pub supported: bool,
@@ -256,10 +275,34 @@ impl Panel {
             SYSTEM_LIGHT | SYSTEM_DARK => {
                 self.set_mode(window, Setting::System, id == SYSTEM_LIGHT)
             }
-            APPS_RESTORE | SYSTEM_RESTORE | COLOR_RESTORE => {
+            TITLE_BAR_ON | TITLE_BAR_OFF => {
+                self.set_mode(window, Setting::TitleBarAccent, id == TITLE_BAR_ON)
+            }
+            AUTO_ACCENT => {
+                if let Some(accent) = self.accent() {
+                    let choice = if accent.is_automatic() {
+                        let rgb = self
+                            .draft
+                            .or_else(|| self.view.as_ref().and_then(|v| v.effective_color))
+                            .or_else(|| accent.selected_rgb())
+                            .unwrap_or(0x0078d4);
+                        Choice::Rgb(rgb)
+                    } else {
+                        self.draft = None;
+                        Choice::AutoAccent
+                    };
+                    self.start(
+                        window,
+                        Job::Apply(Setting::Accent, Value::Accent(accent), choice),
+                        true,
+                    );
+                }
+            }
+            APPS_RESTORE | SYSTEM_RESTORE | COLOR_RESTORE | TITLE_BAR_RESTORE => {
                 let setting = match id {
                     APPS_RESTORE => Setting::Apps,
                     SYSTEM_RESTORE => Setting::System,
+                    TITLE_BAR_RESTORE => Setting::TitleBarAccent,
                     _ => Setting::Accent,
                 };
                 self.start(window, Job::Restore(setting), true);
@@ -301,6 +344,15 @@ impl Panel {
                     };
                     if let Some(setting) = chosen {
                         self.start(window, Job::Restore(setting), true);
+                    }
+                }
+            }
+            SWATCH_BASE..=SWATCH_LAST => {
+                if let Some(&(rgb, _)) = PRESET_SWATCHES.get(id - SWATCH_BASE) {
+                    self.draft = Some(rgb);
+                    if self.failed {
+                        self.message.clear();
+                        self.failed = false;
                     }
                 }
             }
@@ -445,6 +497,11 @@ mod tests {
                     Some("Màu nhấn do chính sách Windows kiểm soát."),
                     false,
                 ),
+                row(
+                    Some(Value::Mode(Some(0))),
+                    Some("Màu nhấn do chính sách Windows kiểm soát."),
+                    false,
+                ),
             ],
         });
         assert!(panel.editable(Setting::Apps));
@@ -478,6 +535,7 @@ mod tests {
                 row(Some(Value::Mode(Some(1))), None, false),
                 row(Some(Value::Mode(Some(0))), None, false),
                 row(Some(Value::Accent(accent)), None, true),
+                row(Some(Value::Mode(None)), None, false),
             ],
         });
         assert!(panel.applies_color());

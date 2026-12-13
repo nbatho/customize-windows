@@ -10,8 +10,6 @@ pub(super) const HOTKEY: usize = 205;
 pub(super) const MAXIMIZED: usize = 206;
 pub(super) const FULLSCREEN: usize = 207;
 pub(super) const TEMPORARY_RESTORE: usize = 208;
-pub(super) const OPEN_BASIC: usize = 209;
-pub(super) const OPEN_ADVANCED: usize = 210;
 
 #[derive(Clone, Copy)]
 pub(super) enum Rule {

@@ -6,16 +6,18 @@ pub enum Setting {
     Apps,
     System,
     Accent,
+    TitleBarAccent,
 }
 
 impl Setting {
-    pub const ALL: [Self; 3] = [Self::Apps, Self::System, Self::Accent];
+    pub const ALL: [Self; 4] = [Self::Apps, Self::System, Self::Accent, Self::TitleBarAccent];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Apps => "Chế độ cho ứng dụng Windows",
             Self::System => "Chế độ cho hệ thống Windows",
             Self::Accent => "Màu nhấn Windows",
+            Self::TitleBarAccent => "Màu nhấn thanh tiêu đề & viền cửa sổ",
         }
     }
 }
@@ -34,7 +36,7 @@ pub fn availability(setting: Setting, policy: PolicyState) -> Result<(), &'stati
     if policy.theme_locked {
         return Err("Chính sách Windows khóa tùy chỉnh màu và chủ đề.");
     }
-    if setting == Setting::Accent && policy.accent_locked {
+    if matches!(setting, Setting::Accent | Setting::TitleBarAccent) && policy.accent_locked {
         return Err("Màu nhấn do chính sách Windows kiểm soát.");
     }
     Ok(())
@@ -90,6 +92,13 @@ impl Accent {
 
     pub fn is_automatic(self) -> bool {
         self.automatic == Some(1)
+    }
+
+    pub fn automatic_mode(self) -> Self {
+        Self {
+            automatic: Some(1),
+            ..self
+        }
     }
 
     fn between(self, previous: Self, intended: Self) -> bool {
@@ -229,6 +238,7 @@ fn persist(
 pub enum Choice {
     Light(bool),
     Rgb(u32),
+    AutoAccent,
 }
 
 pub fn apply(
@@ -269,11 +279,16 @@ fn apply_with(
         return Err(Error::Conflict(current));
     }
     let desired = match (setting, current, choice) {
-        (Setting::Apps | Setting::System, Value::Mode(_), Choice::Light(light)) => {
-            Value::Mode(Some(u32::from(light)))
-        }
+        (
+            Setting::Apps | Setting::System | Setting::TitleBarAccent,
+            Value::Mode(_),
+            Choice::Light(light),
+        ) => Value::Mode(Some(u32::from(light))),
         (Setting::Accent, Value::Accent(current), Choice::Rgb(rgb)) if rgb <= 0xff_ffff => {
             Value::Accent(current.manual(rgb))
+        }
+        (Setting::Accent, Value::Accent(current), Choice::AutoAccent) => {
+            Value::Accent(current.automatic_mode())
         }
         _ => return Err(Error::InvalidChoice),
     };
@@ -395,7 +410,7 @@ mod tests {
     }
 
     struct Fake {
-        actual: Cell<[Value; 3]>,
+        actual: Cell<[Value; Setting::ALL.len()]>,
         saved: Cell<Records>,
         fail_save: Cell<bool>,
         fail_before_write: Cell<bool>,
@@ -411,8 +426,9 @@ mod tests {
                     Value::Mode(None),
                     Value::Mode(Some(0)),
                     Value::Accent(auto()),
+                    Value::Mode(None),
                 ]),
-                saved: Cell::new([None; 3]),
+                saved: Cell::new([None; Setting::ALL.len()]),
                 fail_save: Cell::new(false),
                 fail_before_write: Cell::new(false),
                 ignore_write: Cell::new(false),
@@ -521,7 +537,7 @@ mod tests {
             Err(Error::Io(_))
         ));
         assert_eq!(backend.read(Setting::Apps).unwrap(), Value::Mode(None));
-        assert_eq!(backend.saved.get(), [None; 3]);
+        assert_eq!(backend.saved.get(), [None; Setting::ALL.len()]);
     }
 
     #[test]
@@ -547,7 +563,7 @@ mod tests {
             backend.read(Setting::Accent).unwrap(),
             Value::Accent(auto())
         );
-        assert_eq!(reopened, [None; 3]);
+        assert_eq!(reopened, [None; Setting::ALL.len()]);
     }
 
     #[test]
@@ -602,7 +618,7 @@ mod tests {
             backend.read(Setting::Accent).unwrap(),
             Value::Accent(all_missing_accent())
         );
-        assert_eq!(records, [None; 3]);
+        assert_eq!(records, [None; Setting::ALL.len()]);
     }
 
     #[test]
@@ -766,5 +782,57 @@ mod tests {
                 .unwrap_err()
                 .contains("Màu nhấn")
         );
+        assert!(
+            availability(Setting::TitleBarAccent, accent_policy)
+                .unwrap_err()
+                .contains("Màu nhấn")
+        );
+    }
+
+    #[test]
+    fn title_bar_accent_and_auto_colorization_apply_and_restore_cleanly() {
+        let backend = Fake::new();
+        let manual = all_missing_accent().manual(0x00_78_d6);
+        backend.replace(Setting::Accent, Value::Accent(manual));
+        let mut records = backend.saved.get();
+
+        // Enable TitleBarAccent (DWM\ColorPrevalence) from Missing -> 1 -> restore Missing
+        apply(
+            &backend,
+            &mut records,
+            Setting::TitleBarAccent,
+            Value::Mode(None),
+            Choice::Light(true),
+        )
+        .unwrap();
+        assert_eq!(
+            backend.read(Setting::TitleBarAccent).unwrap(),
+            Value::Mode(Some(1))
+        );
+        restore(&backend, &mut records, Setting::TitleBarAccent).unwrap();
+        assert_eq!(
+            backend.read(Setting::TitleBarAccent).unwrap(),
+            Value::Mode(None)
+        );
+
+        // Enable AutoColorization actively from manual accent -> verify auto -> restore manual
+        apply(
+            &backend,
+            &mut records,
+            Setting::Accent,
+            Value::Accent(manual),
+            Choice::AutoAccent,
+        )
+        .unwrap();
+        let Value::Accent(after_auto) = backend.read(Setting::Accent).unwrap() else {
+            panic!("expected accent");
+        };
+        assert!(after_auto.is_automatic());
+        restore(&backend, &mut records, Setting::Accent).unwrap();
+        assert_eq!(
+            backend.read(Setting::Accent).unwrap(),
+            Value::Accent(manual)
+        );
+        assert_eq!(records, [None; Setting::ALL.len()]);
     }
 }

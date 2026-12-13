@@ -23,6 +23,9 @@ use super::shell::notify_shell;
 const PERSONALIZE: *const u16 =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const ADVANCED: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+const DEVELOPER_SETTINGS: *const u16 = w!(
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings"
+);
 const SEARCH: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Search");
 const WIDGETS_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Dsh");
 const EXPLORER_POLICY: *const u16 = w!("SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer");
@@ -42,6 +45,16 @@ fn registry_location(setting: Setting) -> Option<(*const u16, *const u16)> {
         Setting::Widgets => (ADVANCED, w!("TaskbarDa")),
         Setting::TaskView => (ADVANCED, w!("ShowTaskViewButton")),
         Setting::ClockSeconds => (ADVANCED, w!("ShowSecondsInSystemClock")),
+        Setting::AccentOnTaskbar => (PERSONALIZE, w!("ColorPrevalence")),
+        Setting::Animations => (ADVANCED, w!("TaskbarAnimations")),
+        Setting::Badges => (ADVANCED, w!("TaskbarBadges")),
+        Setting::ShowDesktopButton => (ADVANCED, w!("TaskbarSd")),
+        Setting::AeroPeek => (ADVANCED, w!("DisablePreviewDesktop")),
+        Setting::EndTask => (DEVELOPER_SETTINGS, w!("TaskbarEndTask")),
+        Setting::MultiMonitorEnabled => (ADVANCED, w!("MMTaskbarEnabled")),
+        Setting::MultiMonitorMode => (ADVANCED, w!("MMTaskbarMode")),
+        Setting::ThumbnailHoverDelay => (ADVANCED, w!("ExtendedUIHoverTime")),
+        Setting::JumpListMax => (ADVANCED, w!("JumpListItems_Maximum")),
     })
 }
 
@@ -116,12 +129,14 @@ impl Settings {
     fn write(self, setting: Setting, value: Value) -> io::Result<()> {
         self.check(setting)?;
         if let Some((path, name)) = registry_location(setting) {
-            write_dword(path, name, value)?;
-            notify_shell(if setting == Setting::Transparency {
-                w!("ImmersiveColorSet")
-            } else {
-                w!("TraySettings")
-            });
+            write_setting_dword(setting, path, name, value)?;
+            notify_shell(
+                if matches!(setting, Setting::Transparency | Setting::AccentOnTaskbar) {
+                    w!("ImmersiveColorSet")
+                } else {
+                    w!("TraySettings")
+                },
+            );
             Ok(())
         } else {
             write_auto_hide(value)
@@ -200,12 +215,33 @@ fn write_auto_hide(value: Value) -> io::Result<()> {
 fn decode_setting(setting: Setting, data: Option<u32>) -> io::Result<Value> {
     match (setting, data) {
         (_, None) => Ok(Value::Missing),
+        // DisablePreviewDesktop has inverted semantics: 0 = Aero Peek enabled, 1 = disabled.
+        (Setting::AeroPeek, Some(0)) => Ok(Value::On),
+        (Setting::AeroPeek, Some(1)) => Ok(Value::Off),
         (
-            Setting::Transparency | Setting::Widgets | Setting::TaskView | Setting::ClockSeconds,
+            Setting::Transparency
+            | Setting::Widgets
+            | Setting::TaskView
+            | Setting::ClockSeconds
+            | Setting::AccentOnTaskbar
+            | Setting::Animations
+            | Setting::Badges
+            | Setting::ShowDesktopButton
+            | Setting::EndTask
+            | Setting::MultiMonitorEnabled,
             Some(0),
         ) => Ok(Value::Off),
         (
-            Setting::Transparency | Setting::Widgets | Setting::TaskView | Setting::ClockSeconds,
+            Setting::Transparency
+            | Setting::Widgets
+            | Setting::TaskView
+            | Setting::ClockSeconds
+            | Setting::AccentOnTaskbar
+            | Setting::Animations
+            | Setting::Badges
+            | Setting::ShowDesktopButton
+            | Setting::EndTask
+            | Setting::MultiMonitorEnabled,
             Some(1),
         ) => Ok(Value::On),
         (Setting::Transparency, Some(_)) => Err(io::Error::new(
@@ -216,14 +252,24 @@ fn decode_setting(setting: Setting, data: Option<u32>) -> io::Result<Value> {
     }
 }
 
-fn write_dword(path: *const u16, name: *const u16, value: Value) -> io::Result<()> {
-    let data = match value {
-        Value::Missing => None,
-        Value::Off => Some(0),
-        Value::On => Some(1),
-        Value::Number(number) => Some(number),
-    };
-    write_or_delete_dword(path, name, data)
+fn encode_setting_dword(setting: Setting, value: Value) -> Option<u32> {
+    match (setting, value) {
+        (_, Value::Missing) => None,
+        (Setting::AeroPeek, Value::On) => Some(0),
+        (Setting::AeroPeek, Value::Off) => Some(1),
+        (_, Value::Off) => Some(0),
+        (_, Value::On) => Some(1),
+        (_, Value::Number(number)) => Some(number),
+    }
+}
+
+fn write_setting_dword(
+    setting: Setting,
+    path: *const u16,
+    name: *const u16,
+    value: Value,
+) -> io::Result<()> {
+    write_or_delete_dword(path, name, encode_setting_dword(setting, value))
 }
 
 fn invalid() -> io::Error {
@@ -235,7 +281,8 @@ fn invalid() -> io::Error {
 
 const VALUE_BYTES: usize = 5;
 const ROW_BYTES: usize = 1 + 3 * VALUE_BYTES;
-const LEGACY_CWT2_BYTES: usize = 4 + ROW_BYTES * 8;
+const LEGACY_CWT2_8_BYTES: usize = 4 + ROW_BYTES * 8;
+const LEGACY_CWT2_9_BYTES: usize = 4 + ROW_BYTES * 9;
 const JOURNAL_BYTES: usize = 4 + ROW_BYTES * SETTING_COUNT;
 
 fn decode_value(bytes: &[u8]) -> io::Result<Value> {
@@ -270,7 +317,11 @@ fn read_records(path: &Path) -> io::Result<Records> {
 fn decode_records(bytes: &[u8]) -> io::Result<Records> {
     let value_bytes = match bytes.get(..4) {
         Some(b"CWT1") if bytes.len() == 12 => 1,
-        Some(b"CWT2") if bytes.len() == LEGACY_CWT2_BYTES || bytes.len() == JOURNAL_BYTES => {
+        Some(b"CWT2")
+            if bytes.len() == LEGACY_CWT2_8_BYTES
+                || bytes.len() == LEGACY_CWT2_9_BYTES
+                || bytes.len() == JOURNAL_BYTES =>
+        {
             VALUE_BYTES
         }
         _ => return Err(invalid()),
@@ -478,10 +529,17 @@ mod tests {
             Setting::Combine,
             Setting::CombineSecondary,
             Setting::Search,
+            Setting::MultiMonitorMode,
+            Setting::ThumbnailHoverDelay,
+            Setting::JumpListMax,
         ] {
             assert_eq!(decode_setting(setting, None).unwrap(), Value::Missing);
-            for (number, &value) in setting.choices().iter().enumerate() {
-                assert_eq!(decode_setting(setting, Some(number as u32)).unwrap(), value);
+            for &value in setting.choices() {
+                let Value::Number(number) = value else {
+                    panic!("expected numeric choice");
+                };
+                assert_eq!(decode_setting(setting, Some(number)).unwrap(), value);
+                assert_eq!(encode_setting_dword(setting, value), Some(number));
                 assert!(setting.accepts(value));
             }
             assert_eq!(
@@ -495,22 +553,60 @@ mod tests {
             Setting::Widgets,
             Setting::TaskView,
             Setting::ClockSeconds,
+            Setting::AccentOnTaskbar,
+            Setting::Animations,
+            Setting::Badges,
+            Setting::ShowDesktopButton,
+            Setting::EndTask,
+            Setting::MultiMonitorEnabled,
         ] {
             assert_eq!(decode_setting(setting, Some(0)).unwrap(), Value::Off);
             assert_eq!(decode_setting(setting, Some(1)).unwrap(), Value::On);
+            assert_eq!(encode_setting_dword(setting, Value::Off), Some(0));
+            assert_eq!(encode_setting_dword(setting, Value::On), Some(1));
         }
+        // AeroPeek maps DisablePreviewDesktop with inverted semantics and preserves unknown DWORDs.
+        assert_eq!(
+            decode_setting(Setting::AeroPeek, None).unwrap(),
+            Value::Missing
+        );
+        assert_eq!(
+            decode_setting(Setting::AeroPeek, Some(0)).unwrap(),
+            Value::On
+        );
+        assert_eq!(
+            decode_setting(Setting::AeroPeek, Some(1)).unwrap(),
+            Value::Off
+        );
+        assert_eq!(
+            decode_setting(Setting::AeroPeek, Some(9)).unwrap(),
+            Value::Number(9)
+        );
+        assert_eq!(encode_setting_dword(Setting::AeroPeek, Value::On), Some(0));
+        assert_eq!(encode_setting_dword(Setting::AeroPeek, Value::Off), Some(1));
+        assert_eq!(
+            encode_setting_dword(Setting::AeroPeek, Value::Missing),
+            None
+        );
+        assert_eq!(
+            encode_setting_dword(Setting::AeroPeek, Value::Number(9)),
+            Some(9)
+        );
     }
 
     #[test]
-    fn reads_legacy_8_row_cwt2_without_initializing_clock_seconds() {
-        let mut legacy = [0u8; LEGACY_CWT2_BYTES];
-        legacy[..4].copy_from_slice(b"CWT2");
-        legacy[4] = 1;
-        legacy[5..10].copy_from_slice(&encode_value(Value::Off));
-        legacy[10..15].copy_from_slice(&encode_value(Value::Off));
-        legacy[15..20].copy_from_slice(&encode_value(Value::On));
-        let records = decode_records(&legacy).unwrap();
-        assert!(records[Setting::AutoHide as usize].is_some());
-        assert!(records[Setting::ClockSeconds as usize].is_none());
+    fn reads_legacy_8_and_9_row_cwt2_without_initializing_new_settings() {
+        for len in [LEGACY_CWT2_8_BYTES, LEGACY_CWT2_9_BYTES] {
+            let mut legacy = vec![0u8; len];
+            legacy[..4].copy_from_slice(b"CWT2");
+            legacy[4] = 1;
+            legacy[5..10].copy_from_slice(&encode_value(Value::Off));
+            legacy[10..15].copy_from_slice(&encode_value(Value::Off));
+            legacy[15..20].copy_from_slice(&encode_value(Value::On));
+            let records = decode_records(&legacy).unwrap();
+            assert!(records[Setting::AutoHide as usize].is_some());
+            assert!(records[Setting::AccentOnTaskbar as usize].is_none());
+            assert!(records[Setting::JumpListMax as usize].is_none());
+        }
     }
 }

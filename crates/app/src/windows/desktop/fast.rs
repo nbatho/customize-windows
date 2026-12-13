@@ -43,36 +43,6 @@ impl FastReveal {
         self.supported && (auto_hide_selected || self.can_restore() || self.pending())
     }
 
-    pub(super) fn label(&self) -> &'static str {
-        if self.stopping {
-            return "Hiện nhanh: Đang xử lý…";
-        }
-        match (self.running(), self.pending) {
-            (_, Some(true)) => "Hiện nhanh: Tắt → Bật",
-            (_, Some(false)) => "Hiện nhanh: Bật → Tắt",
-            (true, None) => "Hiện nhanh: Bật",
-            (false, None) => "Hiện nhanh: Tắt",
-        }
-    }
-
-    pub(super) fn status(&self, auto_hide_selected: bool) -> &'static str {
-        if self.stopping {
-            return "Đang xử lý…";
-        }
-        if !self.supported {
-            return "Bản dựng chưa hỗ trợ";
-        }
-        if !self.available(auto_hide_selected) {
-            return "Cần bật tự ẩn Taskbar";
-        }
-        match (self.running(), self.pending) {
-            (_, Some(true)) => "Tắt → Bật",
-            (_, Some(false)) => "Bật → Tắt",
-            (true, None) => "Bật",
-            (false, None) => "Tắt",
-        }
-    }
-
     pub(super) fn selected(&self) -> bool {
         self.pending.unwrap_or_else(|| self.running())
     }
@@ -80,6 +50,10 @@ impl FastReveal {
     pub(super) fn toggle(&mut self) {
         let next = !self.selected();
         self.pending = (next != self.running()).then_some(next);
+    }
+
+    pub(super) fn discard(&mut self) {
+        self.pending = None;
     }
 
     pub(super) fn apply(&mut self, window: HWND, auto_hide: bool) -> io::Result<&'static str> {

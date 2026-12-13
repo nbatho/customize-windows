@@ -106,6 +106,57 @@ impl Config {
     pub fn any_active(&self) -> bool {
         self.auto_resize_center || self.always_on_top_hotkey || self.smart_maximize_hotkey
     }
+
+    pub fn add_exception(&mut self, input: &str) -> Result<String, &'static str> {
+        let trimmed = input.trim();
+        let basename = trimmed
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if basename.is_empty() {
+            return Err("Nhập tên tiến trình (ví dụ: obs64.exe) hoặc chọn tệp .exe.");
+        }
+        if basename.len() > 120
+            || basename
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            return Err("Tên tiến trình chứa ký tự không hợp lệ.");
+        }
+        let normalized = if basename.contains('.') {
+            basename
+        } else {
+            format!("{basename}.exe")
+        };
+        if self.exceptions.len() >= 64 {
+            return Err("Danh sách ngoại lệ đạt giới hạn 64 tiến trình.");
+        }
+        if self.is_excluded(&normalized) {
+            return Err("Ứng dụng này đã có trong danh sách ngoại lệ.");
+        }
+        self.exceptions.push(normalized.clone());
+        self.exceptions.sort();
+        self.exceptions.dedup();
+        Ok(normalized)
+    }
+
+    pub fn remove_exception(&mut self, process_name: &str) -> bool {
+        let before = self.exceptions.len();
+        self.exceptions
+            .retain(|entry| !entry.eq_ignore_ascii_case(process_name.trim()));
+        self.exceptions.len() != before
+    }
+
+    pub fn reset_exceptions(&mut self) {
+        self.exceptions = DEFAULT_EXCEPTIONS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        self.exceptions.sort();
+        self.exceptions.dedup();
+    }
 }
 
 /// Metadata collected from a Win32 window before deciding whether to auto-center/resize it.
@@ -226,6 +277,7 @@ pub fn encode_config(config: &Config) -> String {
             "smart_maximize_hotkey={}",
             u8::from(normalized.smart_maximize_hotkey)
         ),
+        "exceptions_explicit=1".to_string(),
     ];
     for entry in normalized.exceptions {
         lines.push(format!("exception={entry}"));
@@ -247,6 +299,7 @@ pub fn decode_config(text: &str) -> io::Result<Config> {
         ..Config::default()
     };
     let mut saw_exceptions = false;
+    let mut exceptions_explicit = false;
     for line in lines {
         let line = line.trim();
         if line.is_empty() {
@@ -277,6 +330,7 @@ pub fn decode_config(text: &str) -> io::Result<Config> {
             }
             "always_on_top_hotkey" => config.always_on_top_hotkey = parse_bool(value)?,
             "smart_maximize_hotkey" => config.smart_maximize_hotkey = parse_bool(value)?,
+            "exceptions_explicit" => exceptions_explicit = parse_bool(value)?,
             "exception" => {
                 saw_exceptions = true;
                 config.exceptions.push(value.to_string());
@@ -284,7 +338,7 @@ pub fn decode_config(text: &str) -> io::Result<Config> {
             _ => {}
         }
     }
-    if !saw_exceptions {
+    if !saw_exceptions && !exceptions_explicit {
         config.exceptions = DEFAULT_EXCEPTIONS
             .iter()
             .map(|name| (*name).to_string())
@@ -407,5 +461,23 @@ mod tests {
         let encoded = encode_config(&original);
         let decoded = decode_config(&encoded).unwrap();
         assert_eq!(decoded, original.normalized());
+    }
+
+    #[test]
+    fn add_remove_and_empty_exceptions_persist_accurately() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.add_exception("  OBS64 ").unwrap(), "obs64.exe");
+        assert!(cfg.add_exception("obs64.exe").is_err());
+        assert_eq!(
+            cfg.add_exception(r"C:\Program Files\App\Tool.EXE").unwrap(),
+            "tool.exe"
+        );
+        assert!(cfg.remove_exception("obs64.exe"));
+        assert!(!cfg.remove_exception("missing.exe"));
+
+        cfg.exceptions.clear();
+        let encoded = encode_config(&cfg);
+        let decoded = decode_config(&encoded).unwrap();
+        assert!(decoded.exceptions.is_empty());
     }
 }

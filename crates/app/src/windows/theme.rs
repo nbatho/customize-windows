@@ -11,7 +11,7 @@ use windows_sys::w;
 use crate::windows::shell::notify_shell;
 
 pub(super) use registry::{
-    apps_dark, available, high_contrast, read as read_setting, write as write_setting,
+    accent_ramp, apps_dark, available, high_contrast, read as read_setting, write as write_setting,
 };
 
 pub(super) struct Row {
@@ -23,7 +23,7 @@ pub(super) struct Row {
 }
 
 pub(super) struct View {
-    pub rows: [Row; 3],
+    pub rows: [Row; Setting::ALL.len()],
     pub effective_color: Option<u32>,
 }
 

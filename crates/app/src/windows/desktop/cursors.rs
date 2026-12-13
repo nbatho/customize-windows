@@ -29,7 +29,31 @@ pub(super) const CLEAR_ROLE: usize = 243;
 pub(super) const APPLY: usize = 244;
 pub(super) const RESTORE: usize = 245;
 pub(super) const DETAILS: usize = 246;
-pub(super) const COMMANDS: std::ops::RangeInclusive<usize> = PICK_SCHEME..=DETAILS;
+pub(super) const FEATURED_ROLES: [Role; 6] = [
+    Role::Arrow,
+    Role::Hand,
+    Role::IBeam,
+    Role::Wait,
+    Role::Crosshair,
+    Role::SizeAll,
+];
+pub(super) const ROLE_CARD_BASE: usize = 292;
+pub(super) const ROLE_CARD_LAST: usize = ROLE_CARD_BASE + FEATURED_ROLES.len() - 1;
+pub(super) const COMMANDS: &[usize] = &[
+    PICK_SCHEME,
+    PICK_ROLE,
+    PICK_FILE,
+    CLEAR_ROLE,
+    APPLY,
+    RESTORE,
+    DETAILS,
+    ROLE_CARD_BASE,
+    ROLE_CARD_BASE + 1,
+    ROLE_CARD_BASE + 2,
+    ROLE_CARD_BASE + 3,
+    ROLE_CARD_BASE + 4,
+    ROLE_CARD_BASE + 5,
+];
 
 pub(super) struct Panel {
     pub supported: bool,
@@ -225,6 +249,11 @@ impl Panel {
                             self.failed = false;
                         }
                     }
+                }
+            }
+            ROLE_CARD_BASE..=ROLE_CARD_LAST => {
+                if let Some(&role) = FEATURED_ROLES.get(id - ROLE_CARD_BASE) {
+                    self.selected_role = role;
                 }
             }
             PICK_ROLE => {

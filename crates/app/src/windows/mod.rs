@@ -5,6 +5,7 @@ mod explorer_settings;
 mod icons;
 mod journal;
 mod live_wallpaper;
+mod profiles;
 mod registry;
 mod reveal;
 mod shell;

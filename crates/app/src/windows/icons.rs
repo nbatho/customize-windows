@@ -1,18 +1,20 @@
 mod backend;
 mod com;
 mod store;
+pub(super) mod system;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use customize_windows_core::icons::{Kind, Record, RestoreReport};
-use customize_windows_core::taskbar::WindowsBuild;
+use customize_windows_core::icons::{Kind, Record, RestoreReport, SystemIcon};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 use self::backend::{extension, read, refresh, requested, target, validate_icon, write};
 use self::com::Apartment;
 use self::store::{Journal, Records};
+pub(super) use self::system::{SystemEntry, SystemStatus};
+use customize_windows_core::taskbar::WindowsBuild;
 
 pub(super) fn pick_folder_apartment() -> io::Result<(Apartment, com::TaskMem<ITEMIDLIST>)> {
     Ok((Apartment::open()?, com::TaskMem(std::ptr::null_mut())))
@@ -59,11 +61,19 @@ pub(super) enum Job {
     Restore(Item),
     RestoreAll,
     Refresh(Item),
+    ApplySystem {
+        icon: SystemIcon,
+        ico_path: PathBuf,
+    },
+    RestoreSystem(SystemIcon),
+    RestoreAllSystem,
+    RefreshSystem,
 }
 
 #[derive(Default)]
 pub(super) struct Outcome {
     pub rows: Option<Vec<Entry>>,
+    pub system_rows: Option<Vec<SystemEntry>>,
     pub selected: Option<Item>,
     pub imports: Option<Vec<PathBuf>>,
     pub detail: String,
@@ -146,10 +156,36 @@ fn run(job: Job, output: &mut Outcome) -> io::Result<()> {
             output.detail = "Đã yêu cầu Explorer làm mới. Start có thể cập nhật chậm.".into();
             Ok(())
         }
+        Job::ApplySystem { icon, ico_path } => {
+            let (entries, detail) = system::apply(icon, &ico_path)?;
+            output.system_rows = Some(entries);
+            output.detail = detail;
+            return Ok(());
+        }
+        Job::RestoreSystem(icon) => {
+            let (entries, detail) = system::restore(icon)?;
+            output.system_rows = Some(entries);
+            output.detail = detail;
+            return Ok(());
+        }
+        Job::RestoreAllSystem => {
+            let (entries, detail, failed) = system::restore_all()?;
+            output.system_rows = Some(entries);
+            output.detail = detail;
+            output.failed = failed;
+            return Ok(());
+        }
+        Job::RefreshSystem => {
+            system::notify_icons_changed();
+            output.system_rows = system::read_entries().ok();
+            output.detail = "Đã yêu cầu Explorer làm mới bộ đệm biểu tượng hệ thống.".into();
+            return Ok(());
+        }
         Job::Import(_) => unreachable!(),
     };
     // The on-disk record is authoritative after a failed write or commit.
     output.rows = Some(rows(&journal.read()?));
+    output.system_rows = system::read_entries().ok();
     operation
 }
 

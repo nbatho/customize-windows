@@ -26,6 +26,7 @@ const PERSONALIZE_POLICY: *const u16 =
     w!("Software\\Policies\\Microsoft\\Windows\\Personalization");
 const APPS: *const u16 = w!("AppsUseLightTheme");
 const SYSTEM: *const u16 = w!("SystemUsesLightTheme");
+const COLOR_PREVALENCE: *const u16 = w!("ColorPrevalence");
 const PALETTE: *const u16 = w!("AccentPalette");
 const DWORDS: [(*const u16, *const u16); 6] = [
     (DESKTOP, w!("AutoColorization")),
@@ -196,8 +197,21 @@ fn missing(status: u32) -> bool {
 
 pub(in crate::windows) fn read(setting: Setting) -> io::Result<Value> {
     match setting {
-        Setting::Apps => read_mode(APPS),
-        Setting::System => read_mode(SYSTEM),
+        Setting::Apps => read_flag(
+            PERSONALIZE,
+            APPS,
+            "Chế độ sáng/tối của Windows chưa được nhận diện.",
+        ),
+        Setting::System => read_flag(
+            PERSONALIZE,
+            SYSTEM,
+            "Chế độ sáng/tối của Windows chưa được nhận diện.",
+        ),
+        Setting::TitleBarAccent => read_flag(
+            DWM,
+            COLOR_PREVALENCE,
+            "Trạng thái màu nhấn thanh tiêu đề chưa được nhận diện.",
+        ),
         Setting::Accent => {
             let mut words = [None; DWORDS.len()];
             for (word, (path, name)) in words.iter_mut().zip(DWORDS) {
@@ -213,18 +227,23 @@ pub(in crate::windows) fn read(setting: Setting) -> io::Result<Value> {
     }
 }
 
-fn read_mode(name: *const u16) -> io::Result<Value> {
-    let value = read_dword(HKEY_CURRENT_USER, PERSONALIZE, name)?;
+fn read_flag(path: *const u16, name: *const u16, err_msg: &'static str) -> io::Result<Value> {
+    let value = read_dword(HKEY_CURRENT_USER, path, name)?;
     match value {
         None | Some(0 | 1) => Ok(Value::Mode(value)),
-        _ => Err(io::Error::other(
-            "Chế độ sáng/tối của Windows chưa được nhận diện.",
-        )),
+        _ => Err(io::Error::other(err_msg)),
     }
 }
 
 fn read_palette() -> io::Result<Option<[u8; 32]>> {
     read_palette_at(SHELL)
+}
+
+/// The accent ramp Windows keeps for the shell, or `None` when the value is
+/// missing or unreadable. Callers that only tint a window treat either as
+/// "use the built-in accent" instead of surfacing an error.
+pub(in crate::windows) fn accent_ramp() -> Option<[u8; 32]> {
+    read_palette().ok().flatten()
 }
 
 fn read_palette_at(path: *const u16) -> io::Result<Option<[u8; 32]>> {
@@ -324,6 +343,9 @@ pub(in crate::windows) fn write(
         }
         (Setting::System, Value::Mode(old), Value::Mode(new)) => {
             checked_dword(PERSONALIZE, SYSTEM, old, new, wrote)
+        }
+        (Setting::TitleBarAccent, Value::Mode(old), Value::Mode(new)) => {
+            checked_dword(DWM, COLOR_PREVALENCE, old, new, wrote)
         }
         (Setting::Accent, Value::Accent(old), Value::Accent(new)) => write_accent(old, new, wrote),
         _ => Err(io::Error::other("Kiểu dữ liệu của mục chủ đề không khớp.")),

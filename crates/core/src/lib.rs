@@ -1,7 +1,9 @@
+pub mod clock;
 pub mod cursors;
 pub mod explorer_settings;
 pub mod icons;
 pub mod live_wallpaper;
+pub mod profiles;
 pub mod setting_tx;
 pub mod start_settings;
 pub mod taskbar;

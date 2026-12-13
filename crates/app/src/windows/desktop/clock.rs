@@ -1,7 +1,10 @@
 //! A non-activating desktop clock owned by the desktop application's GUI thread.
+use std::cell::Cell;
+use std::fs;
 use std::io;
 use std::ptr::{null, null_mut};
 
+use customize_windows_core::clock::{ClockConfig, decode_config, encode_config};
 use windows_sys::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, SYSTEMTIME, WPARAM,
 };
@@ -16,18 +19,49 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
+use crate::windows::journal::{directory, write_verified};
+
 const CLASS: *const u16 = w!("CustomizeWindows.DesktopClock");
+const CONFIG_FILE: &str = "clock-widget-v1.txt";
 const CLOCK_TIMER: usize = 1;
 const MINUTE_BOUNDARY_MARGIN_MS: u32 = 100;
 const REFLOW: u32 = WM_APP + 1;
-pub(super) const WIDTH: i32 = 268;
-pub(super) const HEIGHT: i32 = 111;
+
+thread_local! {
+    static CLOCK_CONFIG: Cell<ClockConfig> = Cell::new(ClockConfig::default());
+}
+
+pub(super) fn load_config() -> ClockConfig {
+    let Ok(dir) = directory() else {
+        return ClockConfig::default();
+    };
+    match fs::read_to_string(dir.join(CONFIG_FILE)) {
+        Ok(text) => decode_config(&text).unwrap_or_default(),
+        Err(_) => ClockConfig::default(),
+    }
+}
+
+pub(super) fn save_config(config: &ClockConfig) -> io::Result<()> {
+    let dir = directory()?;
+    fs::create_dir_all(&dir)?;
+    write_verified(&dir.join(CONFIG_FILE), encode_config(config).as_bytes())
+}
 
 pub(super) struct Clock(HWND);
 
 impl Clock {
-    pub(super) fn show(owner: HWND) -> io::Result<Self> {
+    pub(super) fn show(owner: HWND, config: ClockConfig) -> io::Result<Self> {
+        CLOCK_CONFIG.set(config);
         Self::show_with_timer(owner, arm_timer)
+    }
+
+    pub(super) fn update_config(&self, config: ClockConfig) -> io::Result<()> {
+        CLOCK_CONFIG.set(config);
+        let area = work_area()?;
+        position(self.0, area, SWP_NOZORDER)?;
+        // SAFETY: Invalidating the widget's own client rect repaints immediately with new style.
+        unsafe { InvalidateRect(self.0, null(), 1) };
+        Ok(())
     }
 
     fn show_with_timer(owner: HWND, arm: impl FnOnce(HWND) -> io::Result<()>) -> io::Result<Self> {
@@ -117,18 +151,25 @@ fn work_area() -> io::Result<RECT> {
 }
 
 fn position(window: HWND, area: RECT, flags: u32) -> io::Result<()> {
+    let config = CLOCK_CONFIG.get();
+    let (dip_w, dip_h) = config.dimensions();
     // SAFETY: The GUI thread owns the widget. Coordinates fit within the work area.
     let positioned = unsafe {
         let dpi = GetDpiForWindow(window).max(96);
         let pixels = |value: i32| (f64::from(value) * f64::from(dpi) / 96.0).round() as i32;
         let margin = pixels(24);
-        let width = pixels(WIDTH).min(area.right - area.left);
-        let height = pixels(HEIGHT).min(area.bottom - area.top);
+        let width = pixels(dip_w).min(area.right - area.left);
+        let height = pixels(dip_h).min(area.bottom - area.top);
+        let (x, y) = config.compute_origin(
+            [area.left, area.top, area.right, area.bottom],
+            (width, height),
+            margin,
+        );
         SetWindowPos(
             window,
             HWND_BOTTOM,
-            (area.right - margin - width).max(area.left),
-            (area.top + margin).min(area.bottom - height),
+            x,
+            y,
             width,
             height,
             flags | SWP_NOACTIVATE,
@@ -253,6 +294,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_PAINT => {
             let (clock, date) = clock_text();
+            let config = CLOCK_CONFIG.get();
             // SAFETY: The paint struct and client rect live until EndPaint on
             // the GUI thread. The HDC is borrowed only for that paint cycle.
             unsafe {
@@ -260,7 +302,7 @@ unsafe extern "system" fn window_proc(
                 let dc = BeginPaint(window, &mut paint);
                 let mut rect = RECT::default();
                 if !dc.is_null() && GetClientRect(window, &mut rect) != 0 {
-                    super::paint::draw_clock(dc, rect, &clock, &date);
+                    super::paint::draw_clock(dc, rect, &clock, &date, config);
                 }
                 EndPaint(window, &paint);
             }
@@ -407,7 +449,7 @@ mod tests {
         // SAFETY: IsWindow accepts a previously destroyed HWND for validation.
         assert_eq!(unsafe { IsWindow(failed_window.get()) }, 0);
         for _ in 0..2 {
-            let clock = Clock::show(null_mut())?;
+            let clock = Clock::show(null_mut(), ClockConfig::default())?;
             let window = clock.handle();
             // SAFETY: The clock belongs to the isolated desktop on this test thread.
             unsafe {
@@ -453,7 +495,7 @@ mod tests {
         use windows_sys::Win32::Foundation::POINT;
 
         let _desktop = TestDesktop::attach("hit-test")?;
-        let clock = Clock::show(null_mut())?;
+        let clock = Clock::show(null_mut(), ClockConfig::default())?;
         // SAFETY: All HWNDs are local to the test thread and its isolated
         // desktop. The sentinel is destroyed before leaving the test.
         let (beneath, hit) = unsafe {
@@ -528,7 +570,7 @@ mod tests {
 
     fn sample_clock(visible: bool) -> io::Result<()> {
         let _desktop = TestDesktop::attach(if visible { "visible" } else { "hidden" })?;
-        let clock = Clock::show(null_mut())?;
+        let clock = Clock::show(null_mut(), ClockConfig::default())?;
         let window = clock.handle();
         let _clock = if visible {
             Some(clock)

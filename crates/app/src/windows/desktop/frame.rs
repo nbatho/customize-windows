@@ -8,6 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use super::paint::Rect;
 use super::{CAPTION_HEIGHT, HEIGHT, WIDTH};
 
 pub(super) struct Viewport {
@@ -53,7 +54,7 @@ fn client_rect(window: HWND) -> RECT {
     rect
 }
 
-pub(super) fn hit_test(window: HWND, lparam: LPARAM) -> i32 {
+pub(super) fn hit_test(window: HWND, lparam: LPARAM, rail_px: i32, maximize: Rect) -> i32 {
     let mut cursor = POINT {
         x: lparam as i16 as i32,
         y: (lparam >> 16) as i16 as i32,
@@ -100,7 +101,16 @@ pub(super) fn hit_test(window: HWND, lparam: LPARAM) -> i32 {
     let viewport = Viewport::for_window(window);
     let x = f64::from(cursor.x) / viewport.scale;
     let y = f64::from(cursor.y) / viewport.scale;
-    if y < f64::from(CAPTION_HEIGHT) && x < f64::from(viewport.width - 130) {
+    // Windows 11 shows its Snap Layouts flyout when the top-level window claims
+    // the cursor is over the maximize button, so report it over the same box the
+    // caption button paints. The button itself returns HTTRANSPARENT to get here.
+    let Rect(bx, by, bw, bh) = maximize;
+    if (f64::from(bx)..f64::from(bx + bw)).contains(&x)
+        && (f64::from(by)..f64::from(by + bh)).contains(&y)
+    {
+        return HTMAXBUTTON as i32;
+    }
+    if cursor.x >= rail_px && y < f64::from(CAPTION_HEIGHT) && x < f64::from(viewport.width - 118) {
         HTCAPTION as i32
     } else {
         HTCLIENT as i32
@@ -134,9 +144,13 @@ pub(super) fn track_sizes(window: HWND, sizes: &mut MINMAXINFO) {
         x: width,
         y: height,
     };
+    // The whole UI is one uniformly scaled 1200x680 DIP layout, so a smaller
+    // window shrinks every glyph instead of reflowing. Keep the floor at the
+    // design size (clamped to the work area) so 11 DIP text never drops below
+    // 11 px; a monitor too small for it still scales down as before.
     sizes.ptMinTrackSize = POINT {
-        x: (820 * dpi / 96).min(width),
-        y: (500 * dpi / 96).min(height),
+        x: (WIDTH * dpi / 96).min(width),
+        y: (HEIGHT * dpi / 96).min(height),
     };
 }
 
@@ -147,8 +161,8 @@ mod tests {
 
     #[test]
     fn sidebar_dips_follow_monitor_dpi_when_window_is_resized() {
-        for (dpi, expanded, collapsed) in [(96, 232, 64), (144, 348, 96), (192, 464, 128)] {
-            for (width, height) in [(820, 500), (1200, 620), (1920, 1080)] {
+        for (dpi, expanded, collapsed) in [(96, 252, 64), (144, 378, 96), (192, 504, 128)] {
+            for (width, height) in [(820, 500), (1200, 680), (1920, 1080)] {
                 let viewport = Viewport::from_client(width, height, dpi);
                 assert_eq!(viewport.dip_to_px(SIDEBAR_EXPANDED), expanded);
                 assert_eq!(viewport.dip_to_px(SIDEBAR_COLLAPSED), collapsed);

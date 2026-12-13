@@ -52,6 +52,19 @@ impl Setting {
     pub const fn is_switch(self) -> bool {
         !matches!(self, Self::Layout)
     }
+
+    pub const fn key_name(self) -> &'static str {
+        match self {
+            Self::Layout => "layout",
+            Self::TrackProgs => "track_progs",
+            Self::TrackDocs => "track_docs",
+            Self::ShowRecentList => "show_recent_list",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key_name() == key)
+    }
 }
 
 impl SettingSpec for Setting {
