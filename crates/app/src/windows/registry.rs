@@ -1,13 +1,73 @@
-//! Shared Win32 Registry helpers used across personalization adapters.
+//! Shared Win32 Registry and system appearance helpers used across personalization adapters.
 use std::io;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
-    RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegDeleteKeyValueW,
+    RegGetValueW, RegSetKeyValueW,
 };
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+use windows_sys::w;
+
+const PERSONALIZE: *const u16 =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+const SHELL_ACCENT: *const u16 =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent");
+const APPS_LIGHT_THEME: *const u16 = w!("AppsUseLightTheme");
+const ACCENT_PALETTE: *const u16 = w!("AccentPalette");
+
+pub(in crate::windows) fn apps_dark() -> bool {
+    read_dword(HKEY_CURRENT_USER, PERSONALIZE, APPS_LIGHT_THEME)
+        .ok()
+        .flatten()
+        == Some(0)
+}
+
+/// The accent ramp Windows keeps for the shell, or `None` when the value is
+/// missing or unreadable. Callers that only tint a window treat either as
+/// "use the built-in accent" instead of surfacing an error.
+pub(in crate::windows) fn accent_ramp() -> Option<[u8; 32]> {
+    let mut data = [0u8; 32];
+    let mut bytes = data.len() as u32;
+    // SAFETY: Static NUL-terminated names and exact binary buffer length.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            SHELL_ACCENT,
+            ACCENT_PALETTE,
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    (status == ERROR_SUCCESS && bytes == data.len() as u32).then_some(data)
+}
+
+pub(in crate::windows) fn high_contrast() -> io::Result<bool> {
+    let size = size_of::<HIGHCONTRASTW>() as u32;
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size,
+        ..HIGHCONTRASTW::default()
+    };
+    // SAFETY: The structure and advertised byte size match. Only dwFlags is
+    // read; User32 retains ownership of the optional scheme pointer.
+    if unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size,
+            (&mut contrast as *mut HIGHCONTRASTW).cast(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(contrast.dwFlags & HCF_HIGHCONTRASTON != 0)
+}
 
 pub(in crate::windows) fn registry_result(status: u32) -> io::Result<()> {
     if status == ERROR_SUCCESS {

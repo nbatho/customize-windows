@@ -18,7 +18,7 @@ impl Theme {
         match self {
             Self::Light => false,
             Self::Dark => true,
-            Self::Windows => super::super::theme::apps_dark(),
+            Self::Windows => super::super::registry::apps_dark(),
         }
     }
 }

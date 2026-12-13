@@ -1,27 +1,12 @@
-use std::cell::{Cell, RefCell};
-use std::fs;
+use std::cell::Cell;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::ptr::{copy_nonoverlapping, null, null_mut};
-use std::time::SystemTime;
+use std::ptr::{copy_nonoverlapping, null_mut};
 
-use customize_windows_core::clock::{ClockConfig, Corner as ClockCorner, FontScale as ClockScale};
-use customize_windows_core::cursors::Role as CursorRole;
 use customize_windows_core::explorer_settings::Setting as ExplorerSetting;
-use customize_windows_core::start_settings::{Setting as StartSetting, Value as StartValue};
+use customize_windows_core::setting_tx::Value as TxValue;
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
-use customize_windows_core::theme::Setting as ThemeSetting;
-use customize_windows_core::wallpaper::{Source, SourceChoice};
-use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, RECT, SYSTEMTIME};
+use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectRectI,
-    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipLoadImageFromFile,
-    GdipSetInterpolationMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
-    InterpolationModeHighQualityBicubic, Ok as GDIP_OK, UnitPixel,
-};
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::w;
@@ -36,10 +21,9 @@ use super::{
 
 // Windows 11 dark palette. Values are the WinUI 3 / Fluent system colours the
 // shell itself draws with, named after their token so they can be checked
-// against the Windows design docs. The module keeps its name because
-// desktop_mode::palette imports these constants.
+// against the Windows design docs.
 // RGB hex values are converted to Win32 COLORREF (0x00BBGGRR) only at the GDI boundary.
-pub(super) mod m3 {
+mod m3 {
     /// SolidBackgroundFillColorSecondary: title bar.
     pub const LOWEST: u32 = 0x1d1d1d;
     /// SolidBackgroundFillColorBase: window.
@@ -158,7 +142,7 @@ fn accent_ramp() -> Option<[u8; 32]> {
     ACCENT_RAMP.with(|slot| match slot.get() {
         Some(cached) => cached,
         None => {
-            let ramp = super::super::theme::accent_ramp();
+            let ramp = super::super::registry::accent_ramp();
             slot.set(Some(ramp));
             ramp
         }
@@ -263,14 +247,11 @@ pub(super) enum Icon {
     ChevronDown,
     ChevronRight,
     Clock,
-    Cursor,
     EyeOff,
     Folder,
     Home,
-    Icons,
     Info,
     Keyboard,
-    Live,
     Menu,
     Monitor,
     Moon,
@@ -281,13 +262,8 @@ pub(super) enum Icon {
     Settings,
     Shield,
     Sparkles,
-    Start,
     Sun,
     Taskbar,
-    Theme,
-    ThemePack,
-    Wallpaper,
-    Widgets,
 }
 
 impl Icon {
@@ -301,14 +277,11 @@ impl Icon {
             Self::ChevronDown => m3_icon!("chevron_down"),
             Self::ChevronRight => m3_icon!("chevron_right"),
             Self::Clock => m3_icon!("clock"),
-            Self::Cursor => m3_icon!("cursor"),
             Self::EyeOff => m3_icon!("eyeoff"),
             Self::Folder => m3_icon!("folder"),
             Self::Home => m3_icon!("home"),
-            Self::Icons => m3_icon!("icons"),
             Self::Info => m3_icon!("info"),
             Self::Keyboard => m3_icon!("keyboard"),
-            Self::Live => m3_icon!("live"),
             Self::Menu => m3_icon!("menu"),
             Self::Monitor => m3_icon!("monitor"),
             Self::Moon => m3_icon!("moon"),
@@ -319,13 +292,8 @@ impl Icon {
             Self::Settings => m3_icon!("settings"),
             Self::Shield => m3_icon!("shield"),
             Self::Sparkles => m3_icon!("sparkles"),
-            Self::Start => m3_icon!("start"),
             Self::Sun => m3_icon!("sun"),
             Self::Taskbar => m3_icon!("taskbar"),
-            Self::Theme => m3_icon!("theme"),
-            Self::ThemePack => m3_icon!("themepack"),
-            Self::Wallpaper => m3_icon!("wallpaper"),
-            Self::Widgets => m3_icon!("widgets"),
         }
     }
 }
@@ -363,18 +331,10 @@ pub(super) enum CaptionKind {
 
 #[derive(Clone, Copy)]
 pub(super) enum SwitchNote {
-    None,
     Static(&'static str),
     AltTab,
     FastReveal,
     WindowBorder,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum StartLayoutCard {
-    MorePins,
-    Default,
-    MoreRecommendations,
 }
 
 #[derive(Clone, Copy)]
@@ -396,33 +356,11 @@ pub(super) enum Style {
         outer: Surface,
         highlight_when_on: bool,
     },
-    WallpaperPosition,
-    WallpaperMonitor,
-    SelectPill {
-        outer: Surface,
-    },
     Segment {
         active: bool,
     },
     Tab {
         active: bool,
-    },
-    PresetCard {
-        kind: StartLayoutCard,
-        active: bool,
-    },
-    ShortcutCard {
-        icon: Icon,
-        subtitle: &'static str,
-    },
-    ColorSwatch {
-        rgb: u32,
-        selected: bool,
-    },
-    CursorCard {
-        role: CursorRole,
-        custom: bool,
-        selected: bool,
     },
     IconTile {
         icon: Icon,
@@ -543,20 +481,9 @@ fn switch_pixels(width: i32, height: i32, on: bool, colors: [u32; 4]) -> Vec<u32
 }
 
 pub(super) fn total_restore_count(desktop: &Desktop) -> usize {
-    let taskbar = Setting::ALL
-        .into_iter()
-        .filter(|&setting| desktop.taskbar.saved(setting).is_some())
-        .count()
-        + usize::from(desktop.fast.can_restore())
-        + usize::from(desktop.switch_event.is_some());
-    let explorer = desktop.explorer.saved_count();
-    let start = desktop.start.saved_count();
-    let wallpaper = usize::from(desktop.wallpaper.restore_available());
-    let theme =
-        desktop.theme.restorable_settings().len() + usize::from(desktop.theme_pack.active());
-    let icons = desktop.icons.rows.len() + desktop.icons.system_saved_count();
-    let cursors = usize::from(desktop.cursors.view.as_ref().is_some_and(|v| v.restore));
-    taskbar + explorer + start + wallpaper + theme + icons + cursors
+    taskbar_restore_count(desktop)
+        + desktop.explorer.saved_count()
+        + desktop.window_manager.border_saved_count()
 }
 
 pub(super) fn taskbar_restore_count(desktop: &Desktop) -> usize {
@@ -623,34 +550,6 @@ pub(super) fn process_memory_mib() -> f64 {
     }
 }
 
-fn local_clock_strings() -> (String, String, String) {
-    let mut st = SYSTEMTIME::default();
-    // SAFETY: GetLocalTime writes into the stack-allocated SYSTEMTIME struct.
-    unsafe { GetLocalTime(&mut st) };
-    let hhmm = format!("{:02}:{:02}", st.wHour, st.wMinute);
-    let weekday_short = match st.wDayOfWeek {
-        0 => "CN",
-        1 => "T2",
-        2 => "T3",
-        3 => "T4",
-        4 => "T5",
-        5 => "T6",
-        _ => "T7",
-    };
-    let weekday_full = match st.wDayOfWeek {
-        0 => "Chủ Nhật",
-        1 => "Thứ Hai",
-        2 => "Thứ Ba",
-        3 => "Thứ Tư",
-        4 => "Thứ Năm",
-        5 => "Thứ Sáu",
-        _ => "Thứ Bảy",
-    };
-    let short_date = format!("{hhmm} · {weekday_short} {:02}/{:02}", st.wDay, st.wMonth);
-    let long_date = format!("{weekday_full}, {} Tháng {}", st.wDay, st.wMonth);
-    (hhmm, short_date, long_date)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SidebarPalette {
     pub rail: COLORREF,
@@ -666,7 +565,7 @@ impl SidebarPalette {
     pub(super) fn read(dark: bool) -> Self {
         // SAFETY: GetSysColor reads the palette of the active contrast theme.
         unsafe {
-            if super::super::theme::high_contrast().unwrap_or(false) {
+            if super::super::registry::high_contrast().unwrap_or(false) {
                 let rail = GetSysColor(COLOR_WINDOW);
                 let text = GetSysColor(COLOR_WINDOWTEXT);
                 let selected_text = GetSysColor(COLOR_HIGHLIGHTTEXT);
@@ -983,30 +882,6 @@ impl Canvas {
         }
     }
 
-    fn rounded_bitmap(&self, rect: Rect, image: &[u8], radius: i32) {
-        let radius = fluent_radius(radius, rect.3);
-        let scaled = rect.scaled(self.scale);
-        let r_px = (f64::from(radius * 2) * self.scale).round() as i32;
-        // SAFETY: Clip region is restored and deleted before returning.
-        unsafe {
-            let saved = SaveDC(self.dc);
-            let rgn = CreateRoundRectRgn(
-                scaled.left,
-                scaled.top,
-                scaled.right + 1,
-                scaled.bottom + 1,
-                r_px,
-                r_px,
-            );
-            if !rgn.is_null() {
-                ExtSelectClipRgn(self.dc, rgn, RGN_AND);
-                DeleteObject(rgn);
-            }
-            self.bitmap(rect, image, 255, None);
-            RestoreDC(self.dc, saved);
-        }
-    }
-
     fn surface_card(&self, rect: Rect) {
         self.card_rgb(
             rect,
@@ -1255,33 +1130,25 @@ impl Canvas {
         }
     }
 
-    fn draw_wallpaper_thumbnail(&self, rect: Rect, desktop: &Desktop, radius: i32) {
-        let p = self.palette;
-        let path = active_wallpaper_path(desktop);
-        if let Some(bytes) = path.and_then(cached_wallpaper_preview) {
-            self.rounded_bitmap(rect, &bytes, radius);
-        } else {
-            // Crisp dark Material 3 twilight desktop backdrop when wallpaper isn't cached yet.
-            self.card_rgb(rect, 0x261c42, 0x261c42, radius);
-            self.card_rgb(
-                Rect(rect.0 + 16, rect.1 + 12, rect.2 - 32, (rect.3 / 2).max(16)),
-                0x3b2868,
-                0x3b2868,
-                radius,
-            );
-            self.card_rgb(
-                Rect(
-                    rect.0 + rect.2 / 4,
-                    rect.1 + rect.3 / 3,
-                    rect.2 / 2,
-                    rect.3 / 2,
-                ),
-                0x4a337d,
-                0x4a337d,
-                radius,
-            );
-        }
-        let _ = p;
+    fn draw_workspace_backdrop(&self, rect: Rect, radius: i32) {
+        self.card_rgb(rect, 0x261c42, 0x261c42, radius);
+        self.card_rgb(
+            Rect(rect.0 + 16, rect.1 + 12, rect.2 - 32, (rect.3 / 2).max(16)),
+            0x3b2868,
+            0x3b2868,
+            radius,
+        );
+        self.card_rgb(
+            Rect(
+                rect.0 + rect.2 / 4,
+                rect.1 + rect.3 / 3,
+                rect.2 / 2,
+                rect.3 / 2,
+            ),
+            0x4a337d,
+            0x4a337d,
+            radius,
+        );
     }
 
     pub(super) fn button(
@@ -1458,19 +1325,13 @@ impl Canvas {
             }
             Style::Nav(page) => {
                 let palette = desktop.sidebar_palette;
-                let active = desktop.page.sidebar_page() == page;
+                let active = desktop.page == page;
                 self.fill_color(bounds, palette.rail);
                 let icon = match page {
                     Page::Home => Icon::Home,
                     Page::Taskbar => Icon::Taskbar,
                     Page::WindowManager => Icon::Monitor,
                     Page::Explorer => Icon::Folder,
-                    Page::Start => Icon::Start,
-                    Page::Wallpaper | Page::LiveWallpaper => Icon::Wallpaper,
-                    Page::Theme => Icon::Theme,
-                    Page::Icons => Icon::Icons,
-                    Page::Cursors => Icon::Cursor,
-                    Page::Widgets => Icon::Widgets,
                     Page::Profiles => Icon::Sparkles,
                     Page::Restore => Icon::Restore,
                     Page::Appearance => Icon::Settings,
@@ -1621,7 +1482,6 @@ impl Canvas {
                 };
                 self.card_rgb(bounds, card_bg, border, 12);
                 let dynamic_note: Option<String> = match note {
-                    SwitchNote::None => None,
                     SwitchNote::Static(text) => Some((*text).into()),
                     SwitchNote::AltTab => {
                         if !desktop.fast.supported() {
@@ -1641,16 +1501,15 @@ impl Canvas {
                     } else {
                         "Phản hồi tương đương KDE Plasma.".into()
                     }),
-                    SwitchNote::WindowBorder => Some(if desktop.theme.busy() {
-                        "Đang đọc hoặc cập nhật màu nhấn…".into()
-                    } else if desktop.locks().lock_individuals {
-                        "Gói chủ đề đang quản lý màu nhấn.".into()
-                    } else if !desktop.theme.supported {
+                    SwitchNote::WindowBorder => Some(if desktop.window_manager.border_busy() {
+                        "Đang đọc hoặc cập nhật viền cửa sổ…".into()
+                    } else if !desktop.window_manager.border_supported {
                         "Cần Windows 11 25H2 hoặc 26H2 x64.".into()
                     } else if let Some(reason) = desktop
-                        .theme
-                        .row(ThemeSetting::TitleBarAccent)
-                        .and_then(|row| row.unavailable.as_ref())
+                        .window_manager
+                        .border_view
+                        .as_ref()
+                        .and_then(|view| view.unavailable.as_ref())
                     {
                         reason.clone()
                     } else {
@@ -1666,70 +1525,6 @@ impl Canvas {
                     (button.enabled, on && highlight_when_on),
                 );
                 self.draw_switch(bounds, card_bg, on, button.enabled);
-            }
-            Style::WallpaperPosition => {
-                self.fill_rgb(bounds, p.surface);
-                let card_bg = if button.enabled {
-                    self.state_tint(p.container, p.ink, hovered, pressed)
-                } else {
-                    p.container
-                };
-                self.card_rgb(bounds, card_bg, p.outline_variant, 12);
-                self.draw_row_with_icon(
-                    bounds,
-                    Icon::Sparkles,
-                    &button.label,
-                    Some("Lấp đầy, Vừa khung, Kéo giãn, Lát, Giữa hoặc Trải rộng."),
-                    198,
-                    (button.enabled, false),
-                );
-                let value = desktop
-                    .wallpaper
-                    .selected_position()
-                    .map_or("Lấp đầy", super::wallpaper::position_label);
-                self.m3_select(
-                    Rect(width - 188, (height - 34) / 2, 174, 34),
-                    value,
-                    button.enabled,
-                    hovered,
-                );
-            }
-            Style::WallpaperMonitor => {
-                self.fill_rgb(bounds, p.surface);
-                let card_bg = if button.enabled {
-                    self.state_tint(p.container, p.ink, hovered, pressed)
-                } else {
-                    p.container
-                };
-                self.card_rgb(bounds, card_bg, p.outline_variant, 12);
-                let count = desktop
-                    .wallpaper
-                    .view
-                    .as_ref()
-                    .map_or(1, |v| v.monitors.len().max(1));
-                let shown = if desktop.wallpaper.monitor.is_some() {
-                    desktop.wallpaper.monitor_text()
-                } else {
-                    format!("Tất cả màn hình ({count})")
-                };
-                self.draw_row_with_icon(
-                    bounds,
-                    Icon::Monitor,
-                    &button.label,
-                    Some("Áp chung cho tất cả hoặc chọn riêng từng màn hình đang kết nối."),
-                    198,
-                    (button.enabled, false),
-                );
-                self.m3_select(
-                    Rect(width - 188, (height - 34) / 2, 174, 34),
-                    &shown,
-                    button.enabled,
-                    hovered,
-                );
-            }
-            Style::SelectPill { outer } => {
-                self.fill_rgb(bounds, self.bg_rgb(outer));
-                self.m3_select(bounds, &button.label, button.enabled, hovered);
             }
             Style::Segment { active } => {
                 let (fill, ink, weight) = if active {
@@ -1759,232 +1554,6 @@ impl Canvas {
                 };
                 self.fill_rgb(bounds, fill);
                 self.text_rgb(bounds, &button.label, 12, weight, ink, DT_CENTER);
-            }
-            Style::PresetCard { kind, active } => {
-                self.fill_rgb(bounds, p.surface);
-                let (fill, border, title_ink, desc_ink) = if active {
-                    (
-                        self.state_tint(
-                            p.primary_container,
-                            p.on_primary_container,
-                            hovered && button.enabled,
-                            pressed && button.enabled,
-                        ),
-                        p.primary,
-                        p.on_primary_container,
-                        p.on_primary_container,
-                    )
-                } else {
-                    (
-                        self.state_tint(
-                            p.container,
-                            p.ink,
-                            hovered && button.enabled,
-                            pressed && button.enabled,
-                        ),
-                        p.outline_variant,
-                        if button.enabled {
-                            p.ink
-                        } else {
-                            blend(p.container, p.ink, 650)
-                        },
-                        if button.enabled {
-                            p.quiet
-                        } else {
-                            blend(p.container, p.quiet, 650)
-                        },
-                    )
-                };
-                if active {
-                    self.thick_card_rgb(bounds, color(fill), color(border), 2, 14);
-                } else {
-                    self.card_rgb(bounds, fill, border, 14);
-                }
-                match kind {
-                    StartLayoutCard::MorePins
-                    | StartLayoutCard::Default
-                    | StartLayoutCard::MoreRecommendations => {
-                        let preview = Rect(14, 12, width - 28, 48);
-                        self.card_rgb(preview, p.lowest, p.lowest, 10);
-                        let pin_count = if matches!(kind, StartLayoutCard::MorePins) {
-                            6
-                        } else {
-                            4
-                        };
-                        let pin_rgb = if active { p.primary } else { 0x746596 };
-                        for i in 0..pin_count {
-                            self.card_rgb(
-                                Rect(preview.0 + 12 + i * 22, preview.1 + 10, 16, 16),
-                                pin_rgb,
-                                pin_rgb,
-                                4,
-                            );
-                        }
-                        let (bar_w, bar_h) = if matches!(kind, StartLayoutCard::MoreRecommendations)
-                        {
-                            (74, 10)
-                        } else {
-                            (52, 6)
-                        };
-                        self.card_rgb(
-                            Rect(preview.0 + 12, preview.1 + 32, bar_w, bar_h),
-                            0x6d677c,
-                            0x6d677c,
-                            3,
-                        );
-                        self.card_rgb(
-                            Rect(preview.0 + 18 + bar_w, preview.1 + 32, bar_w, bar_h),
-                            0x6d677c,
-                            0x6d677c,
-                            3,
-                        );
-                        self.label(
-                            Rect(14, 68, width - 102, 20),
-                            &button.label,
-                            13,
-                            600,
-                            title_ink,
-                        );
-                        if active {
-                            self.pill_badge(
-                                Rect(width - 88, 67, 74, 21),
-                                "Đang dùng",
-                                p.primary,
-                                p.on_primary,
-                            );
-                        }
-                        let desc = match kind {
-                            StartLayoutCard::MorePins => {
-                                "Ưu tiên 4 hàng ứng dụng đã ghim, thu gọn đề xuất."
-                            }
-                            StartLayoutCard::Default => {
-                                "Cân bằng giữa ứng dụng đã ghim và mục đề xuất."
-                            }
-                            _ => "Mở rộng danh sách tệp và ứng dụng dùng gần đây.",
-                        };
-                        self.label(Rect(14, 94, width - 28, 16), desc, 11, 400, desc_ink);
-                    }
-                }
-            }
-            Style::ShortcutCard { icon, subtitle } => {
-                self.fill_rgb(bounds, p.surface);
-                let fill = self.state_tint(p.low, p.ink, hovered, pressed);
-                let border = if hovered {
-                    p.outline
-                } else {
-                    p.outline_variant
-                };
-                self.card_rgb(bounds, fill, border, 12);
-                self.icon(Rect(12, (height - 18) / 2, 18, 18), icon, p.primary);
-                self.label(Rect(38, 10, width - 64, 17), &button.label, 12, 600, p.ink);
-                self.label(Rect(38, 28, width - 64, 15), subtitle, 11, 400, p.quiet);
-                self.icon(
-                    Rect(width - 24, (height - 15) / 2, 15, 15),
-                    Icon::ChevronRight,
-                    if hovered { p.ink } else { p.quiet },
-                );
-            }
-            Style::ColorSwatch { rgb, selected } => {
-                self.fill_rgb(bounds, p.container);
-                let fill = if button.enabled {
-                    rgb
-                } else {
-                    blend(p.container, rgb, 450)
-                };
-                if selected {
-                    self.thick_card_rgb(bounds, color(fill), color(0xffffff), 2, 9);
-                    self.text_rgb(bounds, "✓", 14, 700, 0xffffff, DT_CENTER);
-                } else {
-                    let border = if hovered && button.enabled {
-                        p.ink
-                    } else {
-                        fill
-                    };
-                    self.card_rgb(bounds, fill, border, 9);
-                }
-            }
-            Style::CursorCard {
-                role,
-                custom,
-                selected,
-            } => {
-                self.fill_rgb(bounds, p.surface);
-                let (fill, border, title_ink) = if selected {
-                    (
-                        self.state_tint(
-                            p.primary_container,
-                            p.on_primary_container,
-                            hovered && button.enabled,
-                            pressed && button.enabled,
-                        ),
-                        p.primary,
-                        p.on_primary_container,
-                    )
-                } else {
-                    (
-                        self.state_tint(
-                            p.container,
-                            p.ink,
-                            hovered && button.enabled,
-                            pressed && button.enabled,
-                        ),
-                        p.outline_variant,
-                        p.ink,
-                    )
-                };
-                if selected {
-                    self.thick_card_rgb(bounds, color(fill), color(border), 2, 12);
-                } else {
-                    self.card_rgb(bounds, fill, border, 12);
-                }
-                let box_rect = Rect((width - 44) / 2, 10, 44, 44);
-                self.card_rgb(box_rect, p.lowest, p.lowest, 10);
-                let glyph = match role {
-                    CursorRole::Arrow => "↖",
-                    CursorRole::Hand => "☝",
-                    CursorRole::IBeam => "I",
-                    CursorRole::Wait => "⌛",
-                    CursorRole::Crosshair => "+",
-                    CursorRole::SizeAll => "✥",
-                    _ => "↖",
-                };
-                self.text_rgb(
-                    box_rect,
-                    glyph,
-                    20,
-                    600,
-                    if selected || custom { p.primary } else { p.ink },
-                    DT_CENTER,
-                );
-                let short_name = match role {
-                    CursorRole::Arrow => "Mũi tên chính",
-                    CursorRole::Hand => "Chọn liên kết",
-                    CursorRole::IBeam => "Nhập chữ",
-                    CursorRole::Wait => "Đang bận",
-                    CursorRole::Crosshair => "Chính xác",
-                    CursorRole::SizeAll => "Di chuyển",
-                    _ => role.label(),
-                };
-                self.text_rgb(
-                    Rect(6, 60, width - 12, 16),
-                    short_name,
-                    11,
-                    600,
-                    title_ink,
-                    DT_CENTER,
-                );
-                self.text_rgb(
-                    Rect(6, 77, width - 12, 14),
-                    if custom {
-                        "Tùy chỉnh"
-                    } else {
-                        "Mặc định"
-                    },
-                    10,
-                    500,
-                    if custom { p.primary } else { p.quiet },
-                    DT_CENTER,
-                );
             }
             Style::IconTile {
                 icon,
@@ -2262,18 +1831,11 @@ impl Canvas {
             | Style::ListExpander { .. } => (1, CONTROL_RADIUS, color(self.palette.primary)),
             Style::Segment { .. } | Style::Tab { .. } => (1, 0, color(self.palette.primary)),
             Style::FilterPill { .. } => (1, (height - 2) / 2, color(self.palette.primary)),
-            Style::SelectPill { .. } | Style::WallpaperPosition | Style::WallpaperMonitor => {
-                (1, 0, color(self.palette.primary))
-            }
             Style::Setting { setting, .. } if has_dropdown(setting) => {
                 (1, 0, color(self.palette.primary))
             }
-            Style::ColorSwatch { .. } => (1, 9, color(self.palette.primary)),
-            Style::PresetCard { .. } => (1, 14, color(self.palette.primary)),
             Style::Setting { .. }
             | Style::SwitchRow { .. }
-            | Style::ShortcutCard { .. }
-            | Style::CursorCard { .. }
             | Style::IconTile { .. }
             | Style::ExpanderHeader { .. }
             | Style::SearchResult { .. } => (1, 12, color(self.palette.primary)),
@@ -2359,39 +1921,9 @@ impl Canvas {
         let hero = Rect(x, 122, width, 166);
         self.card_rgb(hero, p.container, p.outline_variant, 16);
 
-        // Live Desktop Mockup (left 244 x 138)
+        // Taskbar preview
         let mock = Rect(x + 16, 136, 244, 138);
-        self.card_rgb(mock, p.lowest, p.outline, 12);
-        self.draw_wallpaper_thumbnail(
-            Rect(mock.0 + 1, mock.1 + 1, mock.2 - 2, mock.3 - 2),
-            desktop,
-            11,
-        );
-        // Top AppBar pill indicator
-        if desktop.desktop_mode.is_some() {
-            self.card_rgb(
-                Rect(mock.0 + 54, mock.1 + 7, 136, 12),
-                p.lowest,
-                p.primary,
-                6,
-            );
-        } else {
-            self.card_rgb(
-                Rect(mock.0 + 54, mock.1 + 7, 136, 11),
-                p.lowest,
-                p.outline_variant,
-                6,
-            );
-        }
-        let (hhmm, _, _) = local_clock_strings();
-        self.text_rgb(
-            Rect(mock.0, mock.1 + 30, mock.2, 30),
-            &hhmm,
-            22,
-            700,
-            0xffffff,
-            DT_CENTER,
-        );
+        self.card_rgb(mock, p.primary_container, p.outline, 12);
         // Bottom mini taskbar
         self.fill_rgb(
             Rect(mock.0 + 1, mock.1 + mock.3 - 21, mock.2 - 2, 20),
@@ -2414,10 +1946,7 @@ impl Canvas {
         let rw = (width - 294).max(200);
         let active_count = usize::from(desktop.window_manager.config.auto_resize_center)
             + usize::from(desktop.window_manager.config.always_on_top_hotkey)
-            + usize::from(desktop.desktop_mode.is_some())
-            + usize::from(desktop.clock.is_some())
-            + usize::from(desktop.fast.running())
-            + usize::from(desktop.live.active());
+            + usize::from(desktop.fast.running());
         self.label(
             Rect(rx, 152, 240, 22),
             "Không gian làm việc hiện tại",
@@ -2432,10 +1961,6 @@ impl Canvas {
             p.on_primary_container,
         );
 
-        let wall_name = active_wallpaper_path(desktop)
-            .and_then(|path| path.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Mặc định Windows".into());
         let theme_mode = if desktop.dark { "Tối" } else { "Sáng" };
         let tb_state = if desktop.taskbar.auto_hide() {
             if desktop.fast.running() {
@@ -2446,8 +1971,7 @@ impl Canvas {
         } else {
             "Cố định"
         };
-        let status_line =
-            format!("Hình nền: {wall_name} · Giao diện: {theme_mode} · Taskbar: {tb_state}");
+        let status_line = format!("Giao diện: {theme_mode} · Taskbar: {tb_state}");
         self.label(Rect(rx, 184, rw, 18), &status_line, 12, 400, p.quiet);
         self.label(Rect(rx, 218, 124, 32), "Thao tác nhanh:", 12, 500, p.quiet);
 
@@ -2455,15 +1979,6 @@ impl Canvas {
         self.label(
             Rect(x, 302, width, 20),
             "Bật tắt nhanh mô-đun (Áp dụng tức thì)",
-            14,
-            600,
-            p.ink,
-        );
-
-        // Section 2 title
-        self.label(
-            Rect(x, 474, width, 20),
-            "Lối tắt thường dùng",
             14,
             600,
             p.ink,
@@ -2512,7 +2027,7 @@ impl Canvas {
             } else if desktop.taskbar.adaptive_saved() && !desktop.advanced.watching() {
                 "Có mốc tự ẩn tạm thời. Khôi phục trước khi bật quy tắc mới."
             } else {
-                "Các quy tắc thay đổi tự ẩn tạm thời trong phiên hiện tại · Phím tắt chuyển nhanh: Ctrl+Alt+Shift+F9."
+                "Các quy tắc dùng cài đặt tự ẩn chung của Windows, có thể ảnh hưởng các màn hình khác."
             };
             let hint_y = super::taskbar_group_content_y(super::TASKBAR_RULES_GROUP)
                 + super::TASKBAR_RULES_HINT_OFFSET;
@@ -2539,11 +2054,7 @@ impl Canvas {
         // Mini workspace preview (254 x 122)
         let mock = Rect(x + 16, 133, 254, 122);
         self.card_rgb(mock, p.lowest, p.outline_variant, 12);
-        self.draw_wallpaper_thumbnail(
-            Rect(mock.0 + 1, mock.1 + 1, mock.2 - 2, mock.3 - 2),
-            desktop,
-            11,
-        );
+        self.draw_workspace_backdrop(Rect(mock.0 + 1, mock.1 + 1, mock.2 - 2, mock.3 - 2), 11);
         let width_percent = i32::from(panel.config.width_percent);
         let height_percent = i32::from(panel.config.height_percent);
         let win_w = (mock.2 - 16) * width_percent / 100;
@@ -2696,998 +2207,6 @@ impl Canvas {
         }
     }
 
-    fn start(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let panel = &desktop.start;
-        self.draw_page_header(
-            x,
-            width,
-            "Menu Start",
-            "Chọn mật độ bố cục và kiểm soát mục gợi ý trực tiếp trong ứng dụng — tự động lưu mốc khôi phục.",
-            Some(("Tự ghi trực tiếp", p.primary_container, p.on_primary_container)),
-            136,
-        );
-
-        self.label(
-            Rect(x, 118, width, 19),
-            "Bố cục Menu Start (Start_Layout)",
-            13,
-            600,
-            p.ink,
-        );
-        self.label(
-            Rect(x, 274, width, 19),
-            "Hiển thị nội dung trong Start",
-            13,
-            600,
-            p.ink,
-        );
-
-        self.info_banner(
-            Rect(x, 494, width, 38),
-            Icon::Info,
-            "Phạm vi an toàn: Chỉ ghi 4 khóa HKCU công khai. Danh sách ứng dụng ghim (start2.bin) được giữ nguyên.",
-            false,
-        );
-
-        if !panel.message.is_empty() {
-            self.wrap_label(
-                Rect(x, 538, width, 54),
-                &panel.message,
-                11,
-                500,
-                if panel.failed { p.amber } else { p.primary },
-            );
-        }
-    }
-
-    fn wallpaper(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let panel = &desktop.wallpaper;
-        let view = panel.view.as_ref();
-
-        let show_live_tab =
-            super::SHOW_HIGH_RISK_FEATURES || desktop.live.active() || desktop.live.stale;
-        if show_live_tab {
-            self.draw_page_header(
-                x,
-                width,
-                "Hình nền",
-                "Quản lý hình nền tĩnh và hình nền động ngay trong cùng một trang, hỗ trợ xem trước trực tiếp.",
-                None,
-                318,
-            );
-            // Header segmented tab track (Hình nền tĩnh | Hình nền động)
-            self.segmented_track(Rect(x + width - 310, 66, 310, 34));
-        } else {
-            self.draw_page_header(
-                x,
-                width,
-                "Hình nền",
-                "Đặt ảnh tĩnh, trình chiếu thư mục hoặc màu đặc theo từng màn hình với xem trước trực tiếp.",
-                Some((
-                    "Rủi ro: Thấp · IDesktopWallpaper",
-                    p.primary_container,
-                    p.on_primary_container,
-                )),
-                240,
-            );
-        }
-
-        // Hero Preview Card (y = 122, h = 166)
-        let hero = Rect(x, 122, width, 166);
-        self.card_rgb(hero, p.container, p.outline_variant, 16);
-
-        let solid_rgb = panel
-            .selected_color()
-            .map(|bgr| ((bgr & 0xff) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 0xff));
-        let active_source = panel.active_source();
-        let active_path = active_wallpaper_path(desktop);
-
-        let preview = Rect(x + 16, 136, 250, 138);
-        self.thick_card_rgb(preview, color(p.lowest), color(p.primary), 2, 12);
-        let inner = Rect(preview.0 + 2, preview.1 + 2, preview.2 - 4, preview.3 - 4);
-        if let Some(fill) =
-            solid_rgb.filter(|_| active_source == super::wallpaper::ActiveSource::Solid)
-        {
-            self.card_rgb(inner, fill, fill, 10);
-            self.fill_rgb(Rect(inner.0, inner.1 + inner.3 - 16, inner.2, 16), p.lowest);
-            self.pill_badge(
-                Rect(preview.0 + 10, preview.1 + 10, 88, 22),
-                &format!("#{fill:06X}"),
-                p.lowest,
-                p.ink,
-            );
-        } else if let Some(bytes) = active_path.and_then(cached_wallpaper_preview) {
-            self.rounded_bitmap(inner, &bytes, 10);
-            self.fill_rgb(Rect(inner.0, inner.1 + inner.3 - 16, inner.2, 16), p.lowest);
-            let mon_badge = view
-                .and_then(|v| v.monitors.first())
-                .map(|m| {
-                    format!(
-                        "Màn hình 1 · {}×{}",
-                        m.bounds[2] - m.bounds[0],
-                        m.bounds[3] - m.bounds[1]
-                    )
-                })
-                .unwrap_or_else(|| "Màn hình chính".into());
-            self.pill_badge(
-                Rect(preview.0 + 10, preview.1 + 10, 154, 21),
-                &mon_badge,
-                p.lowest,
-                p.ink,
-            );
-        } else {
-            self.icon(
-                Rect(inner.0 + (inner.2 - 20) / 2, inner.1 + 42, 20, 20),
-                Icon::Wallpaper,
-                p.quiet,
-            );
-            self.text_rgb(
-                Rect(inner.0, inner.1 + 68, inner.2, 20),
-                "Chưa có bản xem trước",
-                11,
-                400,
-                p.quiet,
-                DT_CENTER,
-            );
-        }
-
-        // Right column of preview hero
-        let rx = x + 284;
-        let rw = (width - 300).max(200);
-        self.label(
-            Rect(rx, 140, rw - 156, 22),
-            "Xem trước hình nền",
-            13,
-            600,
-            p.ink,
-        );
-        let detail_line = match active_source {
-            super::wallpaper::ActiveSource::Solid => solid_rgb.map_or_else(
-                || "Đang chọn: Màu nền đơn sắc".into(),
-                |rgb| format!("Đang chọn: Màu đặc #{rgb:06X} · {}", panel.monitor_text()),
-            ),
-            super::wallpaper::ActiveSource::Slideshow => {
-                let interval = panel.interval_text().unwrap_or_else(|| "10 phút".into());
-                let order = if panel.slide().is_some_and(|s| s.shuffle) {
-                    "Ngẫu nhiên"
-                } else {
-                    "Theo thứ tự"
-                };
-                format!(
-                    "Trình chiếu ({interval} · {order}) · {}",
-                    panel.monitor_text()
-                )
-            }
-            super::wallpaper::ActiveSource::Picture => active_path
-                .map(|path| format!("Đang chọn: {} · {}", path.display(), panel.monitor_text()))
-                .unwrap_or_else(|| format!("Chưa chọn tệp ảnh · {}", panel.monitor_text())),
-        };
-        self.label(Rect(rx, 176, rw, 18), &detail_line, 11, 400, p.quiet);
-
-        // Row 1: Nguồn hình nền card (y = 300, h = 58) with segmented track
-        let src_row = Rect(x, 300, width, 58);
-        self.surface_card(src_row);
-        self.draw_row_with_icon(
-            src_row,
-            Icon::Wallpaper,
-            "Nguồn hình nền",
-            Some("Chọn một ảnh tĩnh, trình chiếu thư mục hoặc màu đơn sắc."),
-            274,
-            (panel.enabled(), false),
-        );
-        self.segmented_track(Rect(x + width - 262, 312, 248, 33));
-
-        // Status / lock note at y = 502
-        let note = if panel.busy() {
-            "Đang xử lý hình nền…"
-        } else if desktop.locks().lock_individuals {
-            "Đang dùng gói chủ đề .theme. Khôi phục gói ở trang Chủ đề Windows trước khi sửa hình nền."
-        } else if desktop.live.active() {
-            "Tắt hình nền động trước khi áp dụng hoặc khôi phục hình nền tĩnh."
-        } else if !panel.status.is_empty() {
-            &panel.status
-        } else if view.is_some_and(|v| v.pending) {
-            "Lần ghi trước bị gián đoạn. Mốc khôi phục vẫn còn."
-        } else {
-            ""
-        };
-        if !note.is_empty() {
-            self.label(Rect(x, 502, width, 18), note, 11, 500, p.amber);
-        }
-    }
-
-    fn live_wallpaper(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let live = &desktop.live;
-        self.draw_page_header(
-            x,
-            width,
-            "Hình nền",
-            "Kết xuất video nền nhẹ trong tiến trình riêng và tự tạm dừng thông minh để tiết kiệm pin & GPU.",
-            None,
-            318,
-        );
-        self.segmented_track(Rect(x + width - 310, 66, 310, 34));
-
-        self.info_banner(
-            Rect(x, 116, width, 36),
-            Icon::Info,
-            "THỬ NGHIỆM · HIỂN THỊ — Hỗ trợ Windows 11 25H2/26H2 x64 (26200/26300). Nếu gắn WorkerW thất bại, tự về Hình nền tĩnh.",
-            true,
-        );
-
-        // Video Source Hero Card (y = 162, h = 114)
-        let card = Rect(x, 162, width, 114);
-        self.card_rgb(card, p.container, p.outline_variant, 14);
-        let thumb = Rect(x + 14, 174, 180, 90);
-        self.card_rgb(thumb, 0x261f4d, p.primary, 10);
-        self.card_rgb(
-            Rect(thumb.0 + 72, thumb.1 + 27, 36, 36),
-            p.lowest,
-            p.lowest,
-            18,
-        );
-        self.icon(
-            Rect(thumb.0 + 81, thumb.1 + 36, 18, 18),
-            Icon::Live,
-            p.primary,
-        );
-        self.pill_badge(
-            Rect(thumb.0 + 8, thumb.1 + 8, 92, 20),
-            "WorkerW · GPU",
-            p.lowest,
-            p.ink,
-        );
-
-        let rx = x + 210;
-        let rw = (width - 226).max(200);
-        let src_name = live
-            .source
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Chưa chọn tệp video hoặc thư mục ảnh".into());
-        self.label(Rect(rx, 174, rw - 118, 22), &src_name, 14, 600, p.ink);
-        let (st_text, st_bg, st_ink) = if live.active() {
-            ("Đang phát", p.primary_container, p.on_primary_container)
-        } else if live.stale {
-            ("Cần dọn mốc", p.tertiary_container, p.on_tertiary_container)
-        } else if live.source.is_some() {
-            ("Sẵn sàng phát", p.primary_container, p.on_primary_container)
-        } else {
-            ("Chưa chọn nguồn", p.high, p.quiet)
-        };
-        self.pill_badge(Rect(x + width - 122, 174, 108, 22), st_text, st_bg, st_ink);
-
-        let note = if !live.message.is_empty() {
-            live.message.as_str()
-        } else {
-            "Mốc live-wallpaper.bin được lưu trước khi gắn tiến trình kết xuất vào WorkerW."
-        };
-        self.label(Rect(rx, 202, rw, 18), note, 11, 400, p.quiet);
-
-        self.label(
-            Rect(x, 286, width, 19),
-            "Quy tắc tự tạm dừng để giữ GPU & pin ở mức thấp",
-            13,
-            600,
-            p.ink,
-        );
-    }
-
-    fn theme(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let panel = &desktop.theme;
-        let effective = panel.view.as_ref().and_then(|view| view.effective_color);
-        let accent_rgb = panel
-            .draft
-            .or_else(|| {
-                panel.accent().and_then(|accent| {
-                    if accent.is_automatic() {
-                        effective.or_else(|| accent.selected_rgb())
-                    } else {
-                        accent.selected_rgb()
-                    }
-                })
-            })
-            .or(effective)
-            .unwrap_or(p.primary);
-
-        let apps_dark = panel.current(ThemeSetting::Apps)
-            == Some(customize_windows_core::theme::Value::Mode(Some(0)));
-        let mode_badge = format!(
-            "{} · #{accent_rgb:06X}",
-            if apps_dark { "Tối" } else { "Sáng" }
-        );
-        self.draw_page_header(
-            x,
-            width,
-            "Chủ đề Windows & Gói .theme",
-            "Đổi chế độ Sáng/Tối riêng cho Ứng dụng và Hệ thống, chọn màu nhấn trực quan hoặc áp gói .theme an toàn.",
-            Some((&mode_badge, p.primary_container, p.on_primary_container)),
-            156,
-        );
-
-        let half = (width - 12) / 2;
-        let locks = desktop.locks();
-        let unlocked = !locks.lock_individuals;
-
-        // Left Mode Card: Ứng dụng (y = 122, h = 62)
-        let left_card = Rect(x, 122, half, 62);
-        self.surface_card(left_card);
-        let apps_icon = if matches!(
-            panel.current(ThemeSetting::Apps),
-            Some(customize_windows_core::theme::Value::Mode(Some(1)))
-        ) {
-            Icon::Sun
-        } else {
-            Icon::Moon
-        };
-        self.draw_row_with_icon(
-            left_card,
-            apps_icon,
-            "Chế độ Ứng dụng",
-            Some("Áp dụng cho app Windows & hộp thoại."),
-            122,
-            (panel.editable(ThemeSetting::Apps) && unlocked, false),
-        );
-        self.segmented_track(Rect(x + half - 116, 136, 102, 33));
-
-        // Right Mode Card: Hệ thống (y = 122, h = 62)
-        let rx = x + half + 12;
-        let right_card = Rect(rx, 122, half, 62);
-        self.surface_card(right_card);
-        self.draw_row_with_icon(
-            right_card,
-            Icon::Taskbar,
-            "Chế độ Hệ thống",
-            Some("Áp dụng cho Taskbar, Start & khay."),
-            122,
-            (panel.editable(ThemeSetting::System) && unlocked, false),
-        );
-        self.segmented_track(Rect(rx + half - 116, 136, 102, 33));
-
-        // Accent Color Card (y = 190, h = 98)
-        let accent_card = Rect(x, 190, width, 98);
-        self.surface_card(accent_card);
-        self.icon(Rect(x + 16, 203, 18, 18), Icon::Palette, p.primary);
-        self.label(
-            Rect(x + 42, 201, 240, 22),
-            "Màu nhấn Windows (Accent Color)",
-            13,
-            600,
-            p.ink,
-        );
-        let swatch_name = super::theme::PRESET_SWATCHES
-            .iter()
-            .find(|&&(rgb, _)| rgb == accent_rgb)
-            .map_or("Tùy chỉnh", |&(_, name)| name);
-        let auto_on = panel.accent().is_some_and(|a| a.is_automatic());
-        let hex_label = if panel.draft.is_some() {
-            format!("#{accent_rgb:06X} · {swatch_name} (chờ áp dụng)")
-        } else if auto_on {
-            format!("#{accent_rgb:06X} · Tự động theo nền")
-        } else {
-            format!("#{accent_rgb:06X} · {swatch_name}")
-        };
-        self.text_rgb(
-            Rect(x + width - 538, 201, 224, 22),
-            &hex_label,
-            12,
-            500,
-            p.primary,
-            DT_RIGHT,
-        );
-
-        // Title bar & window border accent card (y = 296, h = 56)
-        let tb_card = Rect(x, 296, width, 56);
-        self.surface_card(tb_card);
-        let tb_sub = match panel.current(ThemeSetting::TitleBarAccent) {
-            Some(customize_windows_core::theme::Value::Mode(Some(1))) => {
-                "DWM\\ColorPrevalence · Đang bật màu nhấn trên thanh tiêu đề & viền cửa sổ."
-            }
-            Some(customize_windows_core::theme::Value::Mode(Some(0))) => {
-                "DWM\\ColorPrevalence · Đang tắt (thanh tiêu đề dùng màu trung tính)."
-            }
-            _ => "DWM\\ColorPrevalence · Mặc định Windows (chưa thiết lập).",
-        };
-        self.draw_row_with_icon(
-            tb_card,
-            Icon::Sparkles,
-            "Màu nhấn thanh tiêu đề & viền cửa sổ",
-            Some(tb_sub),
-            126,
-            (
-                panel.editable(ThemeSetting::TitleBarAccent) && unlocked,
-                panel.current(ThemeSetting::TitleBarAccent)
-                    == Some(customize_windows_core::theme::Value::Mode(Some(1))),
-            ),
-        );
-        self.segmented_track(Rect(x + width - 116, 307, 102, 33));
-
-        // Theme Pack Container (y = 360, h = 180)
-        let pack_outer = Rect(x, 360, width, 180);
-        self.low_card(pack_outer, 14);
-        let pack_row = Rect(x + 14, 372, width - 28, 56);
-        self.surface_card(pack_row);
-        self.draw_row_with_icon(
-            pack_row,
-            Icon::ThemePack,
-            "Gói chủ đề Windows (.theme)",
-            Some("Áp đồng bộ Hình nền + Màu + Con trỏ từ một tệp .theme (không sửa âm thanh)."),
-            154,
-            (
-                desktop.theme_pack.supported && !locks.lock_pack,
-                desktop.theme_pack.active(),
-            ),
-        );
-
-        // Selected file bar (y = 438, h = 44)
-        let sel_bar = Rect(x + 14, 438, width - 28, 44);
-        self.card_rgb(sel_bar, p.container, p.container, 10);
-        let tag = if desktop.theme_pack.active() {
-            "Đang áp dụng"
-        } else {
-            "Trạng thái gói"
-        };
-        self.pill_badge(
-            Rect(sel_bar.0 + 10, sel_bar.1 + 11, 96, 22),
-            tag,
-            p.tonal,
-            p.on_tonal,
-        );
-        self.label(
-            Rect(sel_bar.0 + 116, sel_bar.1, sel_bar.2 - 348, sel_bar.3),
-            &desktop.theme_pack.status_line(),
-            12,
-            500,
-            p.ink,
-        );
-
-        // Cross-lock warning banner (y = 492, h = 40)
-        self.info_banner(
-            Rect(x + 14, 492, width - 28, 40),
-            Icon::Info,
-            "Lưu ý khóa chéo: Khi gói .theme đang hoạt động, các trang Hình nền, Màu lẻ và Con trỏ chuột tạm khóa cho tới khi khôi phục gói.",
-            true,
-        );
-
-        let (msg, warn) = if !desktop.theme_pack.message.is_empty() {
-            (
-                desktop
-                    .theme_pack
-                    .message
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .into(),
-                desktop.theme_pack.failed,
-            )
-        } else {
-            panel.banner_message()
-        };
-        if !msg.is_empty() {
-            self.label(
-                Rect(x, 548, width, 18),
-                &msg,
-                11,
-                500,
-                if warn { p.amber } else { p.quiet },
-            );
-        }
-    }
-
-    fn icons(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let panel = &desktop.icons;
-        self.draw_page_header(
-            x,
-            width,
-            "Biểu tượng ứng dụng, thư mục & hệ thống",
-            "Đổi nhanh icon lối tắt (.lnk), thư mục hoặc biểu tượng hệ thống (This PC, Thùng rác, Mạng) với khôi phục an toàn.",
-            None,
-            148,
-        );
-
-        if !panel.system_tab {
-            let entry = panel.selected_entry();
-            // Before -> After Preview Hero Card (y = 148, h = 122)
-            let hero = Rect(x, 148, width, 122);
-            self.card_rgb(hero, p.container, p.outline_variant, 14);
-
-            // Box 1: Hiện tại
-            let b1 = Rect(x + 16, 162, 126, 94);
-            self.card_rgb(b1, p.lowest, p.outline_variant, 12);
-            self.card_rgb(Rect(b1.0 + 43, b1.1 + 10, 40, 40), p.high, p.high, 10);
-            self.icon(Rect(b1.0 + 52, b1.1 + 19, 22, 22), Icon::Folder, p.quiet);
-            self.text_rgb(
-                Rect(b1.0 + 6, b1.1 + 54, b1.2 - 12, 16),
-                "Hiện tại",
-                11,
-                600,
-                p.ink,
-                DT_CENTER,
-            );
-            let cur_sub = if panel.current.is_some() {
-                entry.map_or("Mặc định Windows", super::icons::status_label)
-            } else {
-                "Chưa chọn mục"
-            };
-            self.text_rgb(
-                Rect(b1.0 + 6, b1.1 + 71, b1.2 - 12, 14),
-                cur_sub,
-                10,
-                400,
-                p.quiet,
-                DT_CENTER,
-            );
-
-            // Arrow
-            self.icon(Rect(x + 150, 199, 20, 20), Icon::ChevronRight, p.quiet);
-
-            // Box 2: Icon mới
-            let b2 = Rect(x + 178, 162, 126, 94);
-            self.thick_card_rgb(b2, color(p.lowest), color(p.primary), 2, 12);
-            self.card_rgb(
-                Rect(b2.0 + 43, b2.1 + 10, 40, 40),
-                p.primary_container,
-                p.primary_container,
-                10,
-            );
-            self.icon(
-                Rect(b2.0 + 52, b2.1 + 19, 22, 22),
-                Icon::Icons,
-                p.on_primary_container,
-            );
-            self.text_rgb(
-                Rect(b2.0 + 6, b2.1 + 54, b2.2 - 12, 16),
-                "Icon mới",
-                11,
-                600,
-                p.ink,
-                DT_CENTER,
-            );
-            let new_sub = panel
-                .icon
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Chưa chọn .ico".into());
-            self.text_rgb(
-                Rect(b2.0 + 6, b2.1 + 71, b2.2 - 12, 14),
-                &new_sub,
-                10,
-                400,
-                p.primary,
-                DT_CENTER,
-            );
-
-            // Right metadata inside hero
-            let rx = x + 320;
-            let rw = (width - 336).max(200);
-            let sel_title = panel.current.as_ref().map_or_else(
-                || "Chưa chọn lối tắt (.lnk) hoặc thư mục cục bộ".into(),
-                |item| format!("Mục đang chọn: {}", item.path.display()),
-            );
-            self.label(Rect(rx, 164, rw, 20), &sel_title, 13, 600, p.ink);
-            let src_sub = panel
-                .icon
-                .as_ref()
-                .or_else(|| entry.map(|e| &e.icon))
-                .map_or_else(
-                    || {
-                        "Chọn lối tắt (.lnk) hoặc thư mục, sau đó chọn tệp .ico để áp dụng an toàn."
-                            .into()
-                    },
-                    |path| format!("Tệp nguồn: {}", path.display()),
-                );
-            self.label(Rect(rx, 188, rw, 16), &src_sub, 11, 400, p.quiet);
-
-            // Section: Thư viện .ico đã nhập
-            self.label(
-                Rect(x, 282, width, 19),
-                &format!(
-                    "Thư viện .ico đã nhập ({} tệp · Chọn nhanh 1 chạm)",
-                    panel.imported.len()
-                ),
-                13,
-                600,
-                p.ink,
-            );
-            if panel.imported.is_empty() {
-                let empty_lib = Rect(x, 308, width, 68);
-                self.low_card(empty_lib, 12);
-                self.label(
-                    Rect(x + 16, 308, width - 32, 68),
-                    "Chưa nhập bộ .ico nào. Bấm \"Nhập thêm .ico\" ở góc trên để thêm thư mục icon vào thư viện nhanh.",
-                    12,
-                    400,
-                    p.quiet,
-                );
-            }
-
-            // Section: Mục đã tùy biến
-            self.label(
-                Rect(x, 388, width, 19),
-                &format!("Mục đã tùy biến ({} mục đang lưu mốc)", panel.rows.len()),
-                13,
-                600,
-                p.ink,
-            );
-            if panel.rows.is_empty() {
-                let empty_rows = Rect(x, 414, width, 54);
-                self.low_card(empty_rows, 12);
-                self.label(
-                    Rect(x + 16, 414, width - 32, 54),
-                    "Chưa có lối tắt hoặc thư mục nào được tùy biến biểu tượng.",
-                    12,
-                    400,
-                    p.quiet,
-                );
-            } else {
-                for (idx, row) in panel.rows.iter().take(2).enumerate() {
-                    let ry = 414 + idx as i32 * 58;
-                    let r = Rect(x, ry, width, 52);
-                    self.surface_card(r);
-                    let icon_name = row
-                        .icon
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let sub = format!("{} · {}", icon_name, super::icons::status_label(row));
-                    self.draw_row_with_icon(
-                        r,
-                        if row.item.kind == customize_windows_core::icons::Kind::Folder {
-                            Icon::Folder
-                        } else {
-                            Icon::Icons
-                        },
-                        &row.item.path.display().to_string(),
-                        Some(&sub),
-                        110,
-                        (panel.enabled(), false),
-                    );
-                }
-            }
-        } else {
-            // System Icons (HKCU CLSID DefaultIcon)
-            let sys = panel.selected_system;
-            let entry = panel.selected_system_entry();
-            let status_txt = entry.map_or("Mặc định Windows", |e| {
-                super::icons::system_status_label(e.status)
-            });
-
-            // Selected system icon detail card (y = 242, h = 92)
-            let detail_card = Rect(x, 242, width, 92);
-            self.surface_card(detail_card);
-            self.label(
-                Rect(x + 16, 254, width - 176, 20),
-                &format!("{}  ·  {}", sys.label(), status_txt),
-                13,
-                600,
-                p.ink,
-            );
-            let current_val = entry
-                .and_then(|e| e.current.as_deref())
-                .unwrap_or("(Chưa thiết lập — Windows dùng mặc định)");
-            self.label(
-                Rect(x + 16, 278, width - 176, 16),
-                &format!("DefaultIcon hiện tại: {current_val}"),
-                11,
-                400,
-                p.quiet,
-            );
-            let chosen_ico = panel.icon.as_ref().map_or_else(
-                || format!("HKCU\\...\\CLSID\\{}\\DefaultIcon", sys.clsid()),
-                |path| format!("Tệp .ico sẽ áp dụng: {}", path.display()),
-            );
-            self.label(
-                Rect(x + 16, 300, width - 176, 18),
-                &chosen_ico,
-                11,
-                500,
-                if panel.icon.is_some() {
-                    p.primary
-                } else {
-                    p.quiet
-                },
-            );
-
-            // Imported .ico quick grid (y = 348..442)
-            self.label(
-                Rect(x, 348, width, 19),
-                &format!(
-                    "Thư viện .ico đã nhập ({} tệp · Chọn nhanh 1 chạm)",
-                    panel.imported.len()
-                ),
-                13,
-                600,
-                p.ink,
-            );
-            if panel.imported.is_empty() {
-                let empty_lib = Rect(x, 374, width, 68);
-                self.low_card(empty_lib, 12);
-                self.label(
-                    Rect(x + 16, 374, width - 32, 68),
-                    "Chọn tệp .ico ở trên hoặc bấm \"Nhập thêm .ico\" để chọn nhanh cho This PC, Thùng rác, Mạng, Thư mục người dùng.",
-                    12,
-                    400,
-                    p.quiet,
-                );
-            }
-
-            self.info_banner(
-                Rect(x, 456, width, 42),
-                Icon::Info,
-                "Lưu mốc CWSI1 (giữ nguyên REG_EXPAND_SZ / trạng thái chưa thiết lập) trước khi ghi HKCU CLSID DefaultIcon và gọi SHChangeNotify.",
-                false,
-            );
-        }
-
-        if !panel.detail.is_empty() {
-            self.wrap_label(
-                Rect(x, 536, width, 54),
-                &panel.detail,
-                11,
-                500,
-                if panel.failed { p.amber } else { p.quiet },
-            );
-        }
-    }
-
-    fn cursors(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let panel = &desktop.cursors;
-        self.draw_page_header(
-            x,
-            width,
-            "Con trỏ chuột",
-            "Chọn bộ con trỏ Windows sẵn có hoặc gán tệp .cur / .ani riêng cho từng vai trò trong 17 con trỏ hệ thống.",
-            None,
-            210,
-        );
-
-        self.label(
-            Rect(x, 118, width, 19),
-            "Xem trước trực quan 6 vai trò phổ biến (Bấm thẻ để chọn vai trò nhanh)",
-            13,
-            600,
-            p.ink,
-        );
-
-        // Editor container (y = 256, h = 196)
-        let editor = Rect(x, 256, width, 196);
-        self.low_card(editor, 14);
-
-        // Row 1 inside editor: Role selector
-        let role_idx = CursorRole::ALL
-            .iter()
-            .position(|&r| r == panel.selected_role)
-            .map_or(1, |i| i + 1);
-        let r1 = Rect(x + 14, 268, width - 28, 56);
-        self.surface_card(r1);
-        self.draw_row_with_icon(
-            r1,
-            Icon::Cursor,
-            &format!("Vai trò đang chỉnh ({role_idx} / 17 vai trò hệ thống)"),
-            Some("Chọn vai trò bất kỳ trong Registry HKCU\\Control Panel\\Cursors."),
-            218,
-            (panel.supported, false),
-        );
-
-        // Row 2 inside editor: File path
-        let r2 = Rect(x + 14, 334, width - 28, 56);
-        self.surface_card(r2);
-        self.draw_row_with_icon(
-            r2,
-            Icon::Folder,
-            "Tệp con trỏ (.cur hoặc .ani)",
-            Some(&panel.selected_role_path()),
-            126,
-            (panel.supported, false),
-        );
-
-        let custom = panel.shown().map_or(0, |s| s.custom_count());
-        let summary = format!(
-            "{custom} vai trò đã gán tệp tùy chỉnh · {} vai trò dùng mặc định Windows.",
-            17usize.saturating_sub(custom)
-        );
-        self.label(
-            Rect(x + 16, 404, width - 246, 32),
-            &summary,
-            12,
-            400,
-            p.quiet,
-        );
-
-        // Info banner (y = 464, h = 40)
-        self.info_banner(
-            Rect(x, 464, width, 40),
-            Icon::Info,
-            "Lưu ý hệ thống: Đã kiểm tra định dạng .cur/.ani trước khi ghi. Một số ứng dụng đang mở có thể giữ cache con trỏ cũ tới khi mở lại.",
-            false,
-        );
-
-        let (status, warn) = if panel.busy() {
-            ("Đang đọc hoặc ghi con trỏ chuột…", false)
-        } else if desktop.locks().lock_individuals {
-            (
-                "Đang dùng gói chủ đề .theme. Khôi phục gói ở trang Chủ đề Windows trước khi sửa con trỏ.",
-                true,
-            )
-        } else if !panel.message.is_empty() {
-            (panel.message.as_str(), panel.failed)
-        } else {
-            ("", false)
-        };
-        if !status.is_empty() {
-            self.wrap_label(
-                Rect(x, 512, width, 54),
-                status,
-                11,
-                500,
-                if warn { p.amber } else { p.quiet },
-            );
-        }
-    }
-
-    fn widgets(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        self.draw_page_header(
-            x,
-            width,
-            "Widget & Chế độ Desktop",
-            "Bật thanh AppBar 3 cụm nổi và đồng hồ desktop gọn nhẹ — không thay thế shell Explorer mặc định.",
-            Some(("Áp dụng tức thì", p.primary_container, p.on_primary_container)),
-            126,
-        );
-
-        // Live Preview Banner (y = 118, h = 152)
-        let banner = Rect(x, 118, width, 152);
-        self.card_rgb(banner, p.lowest, p.outline_variant, 16);
-        self.draw_wallpaper_thumbnail(
-            Rect(banner.0 + 1, banner.1 + 1, banner.2 - 2, banner.3 - 2),
-            desktop,
-            15,
-        );
-
-        let (hhmm, short_date, long_date) = local_clock_strings();
-        // 3 floating AppBar pills at top
-        self.card_rgb(
-            Rect(banner.0 + 16, banner.1 + 10, 188, 26),
-            p.lowest,
-            p.outline_variant,
-            13,
-        );
-        self.icon(
-            Rect(banner.0 + 26, banner.1 + 16, 14, 14),
-            Icon::Start,
-            p.ink,
-        );
-        self.icon(
-            Rect(banner.0 + 46, banner.1 + 16, 14, 14),
-            Icon::Search,
-            p.ink,
-        );
-        self.label(
-            Rect(banner.0 + 66, banner.1 + 10, 130, 26),
-            "·  Trình phát Windows",
-            11,
-            500,
-            p.ink,
-        );
-
-        let center_pill = Rect(banner.0 + (banner.2 - 140) / 2, banner.1 + 10, 140, 26);
-        self.card_rgb(center_pill, p.lowest, p.primary, 13);
-        self.text_rgb(center_pill, &short_date, 11, 600, p.ink, DT_CENTER);
-
-        let right_pill = Rect(banner.0 + banner.2 - 166, banner.1 + 10, 150, 26);
-        self.card_rgb(right_pill, p.lowest, p.outline_variant, 13);
-        self.text_rgb(right_pill, "Điều khiển nhanh", 11, 500, p.ink, DT_CENTER);
-
-        // Live preview of Desktop Clock reflecting corner, font_scale, and show_date
-        let clk_cfg = desktop.clock_config;
-        let (clk_w, clk_h, time_sz, date_sz) = match clk_cfg.font_scale {
-            ClockScale::Small => (136, if clk_cfg.show_date { 54 } else { 38 }, 20, 10),
-            ClockScale::Medium => (166, if clk_cfg.show_date { 66 } else { 46 }, 26, 11),
-            ClockScale::Large => (200, if clk_cfg.show_date { 78 } else { 54 }, 32, 12),
-        };
-        let clk_x = match clk_cfg.corner {
-            ClockCorner::TopLeft | ClockCorner::BottomLeft => banner.0 + 18,
-            ClockCorner::TopRight | ClockCorner::BottomRight => banner.0 + banner.2 - clk_w - 18,
-        };
-        let clk_y = match clk_cfg.corner {
-            ClockCorner::TopLeft | ClockCorner::TopRight => banner.1 + 44,
-            ClockCorner::BottomLeft | ClockCorner::BottomRight => banner.1 + banner.3 - clk_h - 12,
-        };
-        let clk = Rect(clk_x, clk_y, clk_w, clk_h);
-        self.card_rgb(clk, p.lowest, p.primary, 12);
-        let time_h = if clk_cfg.show_date {
-            clk.3 - 24
-        } else {
-            clk.3 - 8
-        };
-        self.label(
-            Rect(clk.0 + 14, clk.1 + 4, clk.2 - 28, time_h),
-            &hhmm,
-            time_sz,
-            700,
-            p.ink,
-        );
-        if clk_cfg.show_date {
-            self.label(
-                Rect(clk.0 + 14, clk.1 + clk.3 - 20, clk.2 - 28, 16),
-                &long_date,
-                date_sz,
-                500,
-                p.primary,
-            );
-        }
-
-        // Clock Customization Card (y = 398, h = 98)
-        let custom_card = Rect(x, 398, width, 98);
-        self.surface_card(custom_card);
-        self.label(
-            Rect(x + 16, 410, 260, 27),
-            "Vị trí đồng hồ trên vùng làm việc:",
-            12,
-            600,
-            p.ink,
-        );
-        self.segmented_track(Rect(x + width - 360, 407, 346, 33));
-        self.label(
-            Rect(x + 16, 454, 100, 27),
-            "Cỡ chữ đồng hồ:",
-            12,
-            600,
-            p.ink,
-        );
-        self.segmented_track(Rect(x + 120, 451, 196, 33));
-        self.label(
-            Rect(x + width - 294, 454, 110, 27),
-            "Hiển thị ngày:",
-            12,
-            600,
-            p.ink,
-        );
-        self.segmented_track(Rect(x + width - 182, 451, 168, 33));
-
-        // 3 metric cards at bottom (y = 504, h = 66)
-        let card_w = (width - 24) / 3;
-        for (idx, (k, v, sub)) in [
-            ("RAM phát sinh", "~2,1 MiB", "Tái dùng Win32 + GDI+"),
-            (
-                "Chu kỳ làm mới",
-                "Sự kiện / đầu phút",
-                "Không polling CPU khi chờ",
-            ),
-            (
-                "Vị trí đồng hồ",
-                clk_cfg.corner.label(),
-                if clk_cfg.show_date {
-                    "Cỡ chữ & ngày lưu tự động"
-                } else {
-                    "Chế độ gọn chỉ hiện giờ"
-                },
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let cx = x + idx as i32 * (card_w + 12);
-            self.low_card(Rect(cx, 504, card_w, 66), 12);
-            self.label(Rect(cx + 14, 511, card_w - 28, 15), k, 11, 500, p.quiet);
-            self.label(Rect(cx + 14, 527, card_w - 28, 20), v, 14, 700, p.primary);
-            self.label(Rect(cx + 14, 548, card_w - 28, 14), sub, 10, 400, p.quiet);
-        }
-
-        if let Some(error) = desktop.clock_error.as_deref() {
-            self.label(Rect(x, 576, width, 18), error, 11, 500, p.amber);
-        }
-    }
-
     fn profiles(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
         let panel = &desktop.profiles;
@@ -3700,7 +2219,7 @@ impl Canvas {
             x,
             width,
             "Hồ sơ cấu hình cá nhân (Profiles)",
-            "Lưu nhanh bộ thiết lập cục bộ (Taskbar, Explorer, Start, Chủ đề, Cửa sổ, Đồng hồ) và chuyển đổi an toàn 1 chạm.",
+            "Lưu nhanh bộ thiết lập cục bộ (Taskbar, Explorer, Quản lý cửa sổ) và chuyển đổi an toàn 1 chạm.",
             Some((&badge, p.primary_container, p.on_primary_container)),
             168,
         );
@@ -3760,7 +2279,7 @@ impl Canvas {
                 p.primary,
             );
             let wm_note = format!(
-                "Quản lý cửa sổ: {} ({}%, lề {}px, {} ngoại lệ)  ·  Đồng hồ: {} ({})",
+                "Quản lý cửa sổ: {} ({}%, lề {}px, {} ngoại lệ)",
                 if prof.window_manager.auto_resize_center {
                     "Tự căn giữa Bật"
                 } else {
@@ -3769,8 +2288,6 @@ impl Canvas {
                 prof.window_manager.width_percent,
                 prof.window_manager.gap_px,
                 prof.window_manager.exceptions.len(),
-                prof.clock.corner.label(),
-                prof.clock.font_scale.label(),
             );
             self.label(
                 Rect(x + 16, 444, width - 292, 18),
@@ -3793,7 +2310,7 @@ impl Canvas {
         self.info_banner(
             Rect(x, 496, width, 40),
             Icon::Shield,
-            "Chuyển hồ sơ đi qua giao dịch lưu mốc của từng mô-đun (CWT2/CWE1/CWS1/CWH2) nên luôn hoàn tác được trong Khôi phục an toàn.",
+            "Chuyển hồ sơ đi qua giao dịch lưu mốc của từng mô-đun (CWT2/CWE1) nên luôn hoàn tác được trong Khôi phục an toàn.",
             false,
         );
 
@@ -4090,7 +2607,7 @@ impl Canvas {
         if count == 0 {
             self.text_rgb(
                 Rect(x + 16, 200, width - 32, 60),
-                "Không tìm thấy cài đặt khớp từ khóa. Thử \"tự ẩn\", \"hình nền\", \"căn giữa\", \"con trỏ\"…",
+                "Không tìm thấy cài đặt khớp từ khóa. Thử \"tự ẩn\", \"căn giữa\" hoặc \"khôi phục\".",
                 13,
                 400,
                 p.quiet,
@@ -4228,143 +2745,33 @@ fn collect_restore_rows(desktop: &Desktop) -> Vec<RestoreRow> {
             });
         }
     }
-    for setting in StartSetting::ALL {
-        if desktop.start.row(setting).is_some_and(|r| r.restore) {
-            let conflict = desktop.start.row(setting).is_some_and(|r| r.conflict);
-            rows.push(RestoreRow {
-                module: RestoreFilter::Start,
-                name: format!("Start · {}", setting.label()),
-                current: match desktop.start.shown(setting) {
-                    Some(StartValue::On) => "Bật".into(),
-                    Some(StartValue::Off) => "Tắt".into(),
-                    Some(StartValue::Number(1)) => "Nhiều ghim".into(),
-                    Some(StartValue::Number(2)) => "Nhiều đề xuất".into(),
-                    _ => "Mặc định".into(),
-                },
-                original: "Mốc đã lưu".into(),
-                status: if conflict {
-                    "Xung đột"
-                } else {
-                    "Sẵn sàng"
-                },
-                warning: conflict,
-            });
-        }
-    }
-    if desktop.wallpaper.restore_available() {
-        let name = active_wallpaper_path(desktop)
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Đang tùy biến".into());
+    if let Some(view) = desktop.window_manager.border_view.as_ref()
+        && view.restore
+    {
+        let format_border = |value: Option<TxValue>| match value {
+            Some(TxValue::On) => "Bật",
+            Some(TxValue::Off) => "Tắt",
+            Some(TxValue::Missing) => "Mặc định Windows",
+            Some(TxValue::Number(_)) => "Giá trị tùy chỉnh",
+            None => "Không đọc được",
+        };
+        let (status, warning) = if view.conflict {
+            ("Xung đột", true)
+        } else if view.pending {
+            ("Chờ kiểm tra", true)
+        } else {
+            ("Sẵn sàng", false)
+        };
         rows.push(RestoreRow {
-            module: RestoreFilter::Wallpaper,
-            name: "Hình nền · Màn hình chính".into(),
-            current: name,
-            original: "Mốc hình nền gốc".into(),
-            status: "Sẵn sàng",
-            warning: false,
-        });
-    }
-    for setting in desktop.theme.restorable_settings() {
-        let conflict = desktop.theme.row(setting).is_some_and(|r| r.conflict);
-        rows.push(RestoreRow {
-            module: RestoreFilter::Theme,
-            name: format!("Chủ đề · {}", setting.label()),
-            current: "Đã tùy biến".into(),
-            original: "Mốc chủ đề gốc".into(),
-            status: if conflict {
-                "Xung đột"
-            } else {
-                "Sẵn sàng"
-            },
-            warning: conflict,
-        });
-    }
-    if desktop.theme_pack.active() {
-        rows.push(RestoreRow {
-            module: RestoreFilter::Theme,
-            name: "Chủ đề · Gói .theme".into(),
-            current: desktop
-                .theme_pack
-                .view
-                .as_ref()
-                .and_then(|v| v.active_name.clone())
-                .unwrap_or_else(|| "Đang bật".into()),
-            original: "Chủ đề gốc".into(),
-            status: "Đang khóa lẻ",
-            warning: true,
-        });
-    }
-    for entry in &desktop.icons.rows {
-        let name = entry
-            .item
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| entry.item.path.display().to_string());
-        rows.push(RestoreRow {
-            module: RestoreFilter::Icons,
-            name: format!("Biểu tượng · {name}"),
-            current: super::icons::status_label(entry).into(),
-            original: "Mốc biểu tượng gốc".into(),
-            status: super::icons::status_label(entry),
-            warning: matches!(
-                entry.status,
-                crate::windows::icons::Status::Conflict | crate::windows::icons::Status::Pending
-            ),
-        });
-    }
-    for entry in desktop.icons.system_rows.iter().filter(|e| e.can_restore) {
-        let status = super::icons::system_status_label(entry.status);
-        rows.push(RestoreRow {
-            module: RestoreFilter::Icons,
-            name: format!("Hệ thống · {}", entry.icon.label()),
-            current: entry
-                .current
-                .clone()
-                .unwrap_or_else(|| "Mặc định Windows".into()),
-            original: "Mốc DefaultIcon gốc".into(),
+            module: RestoreFilter::WindowManager,
+            name: "Cửa sổ · Viền cửa sổ ứng dụng".into(),
+            current: format_border(view.value).into(),
+            original: format_border(view.original).into(),
             status,
-            warning: matches!(
-                entry.status,
-                crate::windows::icons::SystemStatus::Conflict
-                    | crate::windows::icons::SystemStatus::Pending
-            ),
-        });
-    }
-    if desktop.cursors.view.as_ref().is_some_and(|v| v.restore) {
-        let conflict = desktop.cursors.view.as_ref().is_some_and(|v| v.conflict);
-        rows.push(RestoreRow {
-            module: RestoreFilter::Cursors,
-            name: "Con trỏ chuột · 17 vai trò".into(),
-            current: desktop.cursors.scheme_label(),
-            original: "cursors-restore-v1.bin".into(),
-            status: if conflict {
-                "Xung đột"
-            } else {
-                "Sẵn sàng"
-            },
-            warning: conflict,
+            warning,
         });
     }
     rows
-}
-
-fn active_wallpaper_path(desktop: &Desktop) -> Option<&Path> {
-    let panel = &desktop.wallpaper;
-    let view = panel.view.as_ref();
-    match (&panel.changes.source, view.map(|v| &v.state.source)) {
-        (Some(SourceChoice::Picture { path, .. }), _) => Some(path.as_path()),
-        (Some(SourceChoice::Slideshow(slide)), _) => slide.items.first().map(PathBuf::as_path),
-        (None, Some(Source::Slideshow(slide))) => slide.items.first().map(PathBuf::as_path),
-        (None, Some(Source::Pictures(pictures))) => panel
-            .monitor
-            .as_ref()
-            .and_then(|id| pictures.get(id))
-            .or_else(|| pictures.values().next())
-            .map(PathBuf::as_path),
-        _ => None,
-    }
 }
 
 pub(super) fn opacity_bounds(desktop: &Desktop, viewport: &Viewport) -> RECT {
@@ -4413,60 +2820,12 @@ pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
     );
 }
 
-pub(super) fn draw_clock(dc: HDC, area: RECT, time: &str, date: &str, config: ClockConfig) {
-    let (dip_w, dip_h) = config.dimensions();
-    let (_, _, _, time_font, date_font) = config.font_scale.metrics();
-    let scale =
-        (f64::from(area.right) / f64::from(dip_w)).min(f64::from(area.bottom) / f64::from(dip_h));
-    if scale <= 0.0 {
-        return;
-    }
-    let canvas = Canvas::new(dc, scale, false);
-    // SAFETY: These brushes are shared system resources. The HDC and client
-    // rectangle belong to the caller's active widget paint cycle.
-    let (ink, accent) = unsafe {
-        FillRect(dc, &area, GetSysColorBrush(COLOR_WINDOW));
-        (GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_HIGHLIGHT))
-    };
-    canvas.fill_color(Rect(0, 0, 4, dip_h), accent);
-    let time_h = (time_font * 3) / 2;
-    let time_y = if config.show_date {
-        (dip_h - time_h - (date_font + 12)) / 2
-    } else {
-        (dip_h - time_h) / 2
-    }
-    .max(6);
-    canvas.text_color(
-        Rect(16, time_y, dip_w - 32, time_h),
-        time,
-        (time_font, 600, w!("Segoe UI")),
-        ink,
-        DT_LEFT,
-    );
-    if config.show_date {
-        canvas.text_color(
-            Rect(16, time_y + time_h + 2, dip_w - 32, date_font + 12),
-            date,
-            (date_font, 400, w!("Segoe UI")),
-            ink,
-            DT_LEFT,
-        );
-    }
-}
-
 fn page_breadcrumb(page: Page) -> &'static str {
     match page {
         Page::Home => "CustomizeWindows  ›  Trang chủ",
         Page::Taskbar => "CustomizeWindows  ›  Taskbar",
         Page::WindowManager => "CustomizeWindows  ›  Quản lý cửa sổ",
         Page::Explorer => "CustomizeWindows  ›  File Explorer & Desktop",
-        Page::Start => "CustomizeWindows  ›  Menu Start",
-        Page::Wallpaper => "CustomizeWindows  ›  Hình nền  ›  Hình nền tĩnh",
-        Page::LiveWallpaper => "CustomizeWindows  ›  Hình nền  ›  Hình nền động",
-        Page::Theme => "CustomizeWindows  ›  Chủ đề Windows",
-        Page::Icons => "CustomizeWindows  ›  Biểu tượng",
-        Page::Cursors => "CustomizeWindows  ›  Con trỏ chuột",
-        Page::Widgets => "CustomizeWindows  ›  Widget desktop",
         Page::Profiles => "CustomizeWindows  ›  Hồ sơ cá nhân",
         Page::Restore => "CustomizeWindows  ›  Khôi phục an toàn",
         Page::Appearance => "CustomizeWindows  ›  Cài đặt ứng dụng",
@@ -4503,8 +2862,8 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
             }
         }
         Page::WindowManager => {
-            if desktop.theme.failed {
-                return (Icon::Info, desktop.theme.message.clone(), true);
+            if desktop.window_manager.failed && !desktop.window_manager.message.is_empty() {
+                return (Icon::Info, desktop.window_manager.message.clone(), true);
             }
             let (managed, pinned) = desktop.window_manager.stats();
             (
@@ -4523,45 +2882,6 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
                 "HKCU\\Explorer\\Advanced · Tự lưu mốc explorer-restore-v1.bin trước lần ghi đầu tiên".into()
             },
             desktop.explorer.can_apply(),
-        ),
-        Page::Start => (
-            Icon::Shield,
-            if desktop.start.can_apply() {
-                "Có thay đổi Menu Start chờ áp dụng · Tự lưu mốc start-restore-v1.bin".into()
-            } else {
-                "Tự ghi HKCU\\Explorer\\Advanced · Đã bảo vệ mốc start-restore-v1.bin an toàn".into()
-            },
-            desktop.start.can_apply(),
-        ),
-        Page::Wallpaper => (
-            Icon::Shield,
-            "IDesktopWallpaper · Mốc hình nền gốc được lưu trước khi ghi · Hỗ trợ đa màn hình".into(),
-            false,
-        ),
-        Page::LiveWallpaper => (
-            Icon::Shield,
-            "Tiến trình kết xuất tách biệt (WorkerW) · Tự thoát hẳn khi tắt hình nền động".into(),
-            false,
-        ),
-        Page::Theme => (
-            Icon::Shield,
-            "Mốc theme-pack-v1.bin & màu cá nhân đều được bảo vệ độc lập".into(),
-            false,
-        ),
-        Page::Icons => (
-            Icon::Shield,
-            "IShellLink & desktop.ini · Lưu mốc gốc trước mỗi lần thay đổi icon".into(),
-            false,
-        ),
-        Page::Cursors => (
-            Icon::Shield,
-            "HKCU\\Control Panel\\Cursors + SPI_SETCURSORS · Lưu mốc cursors-restore-v1.bin".into(),
-            false,
-        ),
-        Page::Widgets => (
-            Icon::Bolt,
-            "Các tùy chọn trang này có hiệu lực tức thì · Có thể bật/tắt nhanh từ menu khay hệ thống".into(),
-            false,
         ),
         Page::Profiles => (
             Icon::Shield,
@@ -4691,166 +3011,10 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::WindowManager => canvas.window_manager(desktop, x, width),
         Page::Explorer => canvas.explorer(desktop, x, width),
-        Page::Start => canvas.start(desktop, x, width),
-        Page::Wallpaper => canvas.wallpaper(desktop, x, width),
-        Page::LiveWallpaper => canvas.live_wallpaper(desktop, x, width),
-        Page::Theme => canvas.theme(desktop, x, width),
-        Page::Icons => canvas.icons(desktop, x, width),
-        Page::Cursors => canvas.cursors(desktop, x, width),
-        Page::Widgets => canvas.widgets(desktop, x, width),
         Page::Profiles => canvas.profiles(desktop, x, width),
         Page::Restore => canvas.restore(desktop, x, width, footer_y),
         Page::Appearance => canvas.appearance(desktop, x, width, dc, &viewport),
         Page::Search => canvas.search_page(desktop, x, width),
-    }
-}
-
-const PREVIEW_WIDTH: i32 = 320;
-const PREVIEW_HEIGHT: i32 = 160;
-const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
-
-struct WallpaperPreviewCache {
-    path: PathBuf,
-    modified: Option<SystemTime>,
-    bytes: Option<Vec<u8>>,
-}
-
-thread_local! {
-    static WALLPAPER_PREVIEW: RefCell<Option<WallpaperPreviewCache>> = const { RefCell::new(None) };
-}
-
-fn cached_wallpaper_preview(path: &Path) -> Option<Vec<u8>> {
-    let modified = fs::metadata(path)
-        .ok()
-        .and_then(|meta| meta.modified().ok());
-    WALLPAPER_PREVIEW.with(|cell| {
-        if let Some(cached) = cell.borrow().as_ref()
-            && cached.path == path
-            && cached.modified == modified
-        {
-            return cached.bytes.clone();
-        }
-        let bytes = decode_wallpaper_preview(path);
-        *cell.borrow_mut() = Some(WallpaperPreviewCache {
-            path: path.to_path_buf(),
-            modified,
-            bytes: bytes.clone(),
-        });
-        bytes
-    })
-}
-
-fn decode_wallpaper_preview(path: &Path) -> Option<Vec<u8>> {
-    let mut wide_path: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide_path.push(0);
-
-    let mut out = vec![0u8; 8 + (PREVIEW_WIDTH as usize) * (PREVIEW_HEIGHT as usize) * 4];
-    out[0..4].copy_from_slice(&PREVIEW_WIDTH.to_le_bytes());
-    out[4..8].copy_from_slice(&PREVIEW_HEIGHT.to_le_bytes());
-
-    let mut token: usize = 0;
-    let input = GdiplusStartupInput {
-        GdiplusVersion: 1,
-        DebugEventCallback: 0,
-        SuppressBackgroundThread: 0,
-        SuppressExternalCodecs: 0,
-    };
-
-    // SAFETY: All GDI+ handles are owned by this function on the UI thread,
-    // `out[8..]` stays pinned at its allocation while `dest` references it,
-    // and every handle is released in strict reverse order before `GdiplusShutdown`.
-    unsafe {
-        if GdiplusStartup(&mut token, &input, null_mut()) != GDIP_OK {
-            return None;
-        }
-        let ok = (|| -> Option<()> {
-            let mut source = null_mut();
-            if GdipLoadImageFromFile(wide_path.as_ptr(), &mut source) != GDIP_OK || source.is_null()
-            {
-                return None;
-            }
-            let mut src_w = 0u32;
-            let mut src_h = 0u32;
-            let dims_ok = GdipGetImageWidth(source, &mut src_w) == GDIP_OK
-                && GdipGetImageHeight(source, &mut src_h) == GDIP_OK
-                && src_w > 0
-                && src_h > 0;
-            if !dims_ok {
-                GdipDisposeImage(source);
-                return None;
-            }
-
-            let mut dest = null_mut();
-            let stride = PREVIEW_WIDTH * 4;
-            if GdipCreateBitmapFromScan0(
-                PREVIEW_WIDTH,
-                PREVIEW_HEIGHT,
-                stride,
-                PIXEL_FORMAT_32BPP_ARGB,
-                out[8..].as_mut_ptr(),
-                &mut dest,
-            ) != GDIP_OK
-                || dest.is_null()
-            {
-                GdipDisposeImage(source);
-                return None;
-            }
-
-            let mut graphics = null_mut();
-            let drawn = if GdipGetImageGraphicsContext(dest.cast(), &mut graphics) == GDIP_OK
-                && !graphics.is_null()
-            {
-                GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
-                let (crop_x, crop_y, crop_w, crop_h) =
-                    cover_crop(src_w as i32, src_h as i32, PREVIEW_WIDTH, PREVIEW_HEIGHT);
-                let status = GdipDrawImageRectRectI(
-                    graphics,
-                    source,
-                    0,
-                    0,
-                    PREVIEW_WIDTH,
-                    PREVIEW_HEIGHT,
-                    crop_x,
-                    crop_y,
-                    crop_w,
-                    crop_h,
-                    UnitPixel,
-                    null(),
-                    0,
-                    null_mut(),
-                );
-                GdipDeleteGraphics(graphics);
-                status == GDIP_OK
-            } else {
-                false
-            };
-
-            GdipDisposeImage(dest.cast());
-            GdipDisposeImage(source);
-            drawn.then_some(())
-        })();
-        GdiplusShutdown(token);
-        ok?;
-    }
-
-    // Ensure premultiplied opaque pixels so alpha blending never looks washed out.
-    for px in out[8..].chunks_exact_mut(4) {
-        px[3] = 255;
-    }
-    Some(out)
-}
-
-fn cover_crop(src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) -> (i32, i32, i32, i32) {
-    let lhs = i64::from(src_w) * i64::from(dst_h);
-    let rhs = i64::from(dst_w) * i64::from(src_h);
-    if lhs > rhs {
-        let crop_w = ((i64::from(src_h) * i64::from(dst_w)) / i64::from(dst_h))
-            .clamp(1, i64::from(src_w)) as i32;
-        ((src_w - crop_w) / 2, 0, crop_w, src_h)
-    } else {
-        let crop_h = ((i64::from(src_w) * i64::from(dst_h)) / i64::from(dst_w))
-            .clamp(1, i64::from(src_h)) as i32;
-        (0, (src_h - crop_h) / 2, src_w, crop_h)
     }
 }
 

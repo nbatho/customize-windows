@@ -2,7 +2,6 @@
 use std::ptr::null_mut;
 use std::thread::{self, JoinHandle};
 
-use customize_windows_core::clock::ClockConfig;
 use customize_windows_core::profiles::Profile;
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::window_manager::Config as WindowManagerConfig;
@@ -36,7 +35,7 @@ pub(super) fn handles_command(id: usize) -> bool {
 pub(super) struct Outcome {
     pub profiles: Option<Vec<Profile>>,
     pub select_id: Option<String>,
-    pub applied_session: Option<(WindowManagerConfig, ClockConfig)>,
+    pub applied_session: Option<WindowManagerConfig>,
     pub message: String,
     pub details: String,
     pub failed: bool,
@@ -134,10 +133,9 @@ impl Panel {
         raw_name: String,
         build: Option<WindowsBuild>,
         wm_config: WindowManagerConfig,
-        clock_config: ClockConfig,
     ) {
         self.spawn(owner, move || {
-            match profiles::save_new_profile(&raw_name, build, wm_config, clock_config) {
+            match profiles::save_new_profile(&raw_name, build, wm_config) {
                 Ok((list, id)) => {
                     let saved_name = list
                         .iter()
@@ -172,7 +170,6 @@ impl Panel {
         owner: HWND,
         build: Option<WindowsBuild>,
         wm_config: WindowManagerConfig,
-        clock_config: ClockConfig,
     ) {
         let Some(prof) = self.selected_profile().cloned() else {
             return;
@@ -180,7 +177,7 @@ impl Panel {
         let id = prof.id;
         let name = prof.name;
         self.spawn(owner, move || {
-            match profiles::update_profile(&id, build, wm_config, clock_config) {
+            match profiles::update_profile(&id, build, wm_config) {
                 Ok(list) => Outcome {
                     profiles: Some(list),
                     select_id: Some(id),
@@ -203,12 +200,7 @@ impl Panel {
         });
     }
 
-    pub(super) fn start_apply(
-        &mut self,
-        owner: HWND,
-        build: Option<WindowsBuild>,
-        theme_locked_by_pack: bool,
-    ) {
+    pub(super) fn start_apply(&mut self, owner: HWND, build: Option<WindowsBuild>) {
         let Some(profile) = self.selected_profile().cloned() else {
             return;
         };
@@ -219,12 +211,11 @@ impl Panel {
                 skipped,
                 warnings,
                 window_manager,
-                clock,
-            } = profiles::apply_profile(&profile, build, theme_locked_by_pack);
+            } = profiles::apply_profile(&profile, build);
             let failed = !warnings.is_empty();
             let message = if warnings.is_empty() {
                 format!(
-                    "Đã áp dụng hồ sơ \"{name}\" ({applied} cài đặt Windows cập nhật, {skipped} giữ nguyên + Cửa sổ & Đồng hồ)."
+                    "Đã áp dụng hồ sơ \"{name}\" ({applied} cài đặt Windows cập nhật, {skipped} giữ nguyên + Quản lý cửa sổ)."
                 )
             } else {
                 format!(
@@ -236,7 +227,7 @@ impl Panel {
             Outcome {
                 profiles: None,
                 select_id: None,
-                applied_session: Some((window_manager, clock)),
+                applied_session: Some(window_manager),
                 message,
                 details,
                 failed,
@@ -331,7 +322,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn finish(&mut self) -> Option<(Option<(WindowManagerConfig, ClockConfig)>, bool)> {
+    pub(super) fn finish(&mut self) -> Option<(Option<WindowManagerConfig>, bool)> {
         let worker = self.worker.take()?;
         let Ok(out) = worker.join() else {
             self.message = "Thao tác hồ sơ bị gián đoạn.".into();

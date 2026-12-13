@@ -39,6 +39,16 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        let overlap = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (overlap.left < overlap.right && overlap.top < overlap.bottom).then_some(overlap)
+    }
+
     pub fn contains(self, point: Point) -> bool {
         (self.left..self.right).contains(&point.x) && (self.top..self.bottom).contains(&point.y)
     }
@@ -68,15 +78,7 @@ pub fn hidden_taskbar_at(monitor: Rect, bar: Rect, cursor: Point) -> bool {
 pub fn hidden_taskbar_edge(monitor: Rect, bar: Rect) -> Option<Rect> {
     let width = bar.right - bar.left;
     let height = bar.bottom - bar.top;
-    let overlap = Rect {
-        left: bar.left.max(monitor.left),
-        top: bar.top.max(monitor.top),
-        right: bar.right.min(monitor.right),
-        bottom: bar.bottom.min(monitor.bottom),
-    };
-    if overlap.left >= overlap.right || overlap.top >= overlap.bottom {
-        return None;
-    }
+    let overlap = bar.intersection(monitor)?;
     if width > height {
         if overlap.bottom - overlap.top > (height / 6).clamp(3, 12) {
             return None;
@@ -112,6 +114,42 @@ pub fn hidden_taskbar_edge(monitor: Rect, bar: Rect) -> Option<Rect> {
             None
         }
     }
+}
+
+/// The docked footprint, including when the tray HWND has slid off the screen.
+pub fn taskbar_footprint(monitor: Rect, bar: Rect) -> Option<Rect> {
+    let overlap = bar.intersection(monitor)?;
+    let hidden = hidden_taskbar_edge(monitor, bar).is_some();
+    let width = bar.right - bar.left;
+    let height = bar.bottom - bar.top;
+    let footprint = if width > height {
+        if bar.top == monitor.top || (hidden && bar.top < monitor.top) {
+            Rect {
+                bottom: monitor.top + height,
+                ..overlap
+            }
+        } else if bar.bottom == monitor.bottom || (hidden && bar.bottom > monitor.bottom) {
+            Rect {
+                top: monitor.bottom - height,
+                ..overlap
+            }
+        } else {
+            return None;
+        }
+    } else if bar.left == monitor.left || (hidden && bar.left < monitor.left) {
+        Rect {
+            right: monitor.left + width,
+            ..overlap
+        }
+    } else if bar.right == monitor.right || (hidden && bar.right > monitor.right) {
+        Rect {
+            left: monitor.right - width,
+            ..overlap
+        }
+    } else {
+        return None;
+    };
+    footprint.intersection(monitor)
 }
 
 #[derive(Default)]
@@ -203,6 +241,36 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn dodge_uses_the_docked_footprint_and_requires_actual_overlap() {
+        let shown = Rect {
+            top: 1032,
+            ..SCREEN
+        };
+        let hidden = Rect {
+            top: 1078,
+            bottom: 1126,
+            ..SCREEN
+        };
+        let stacked_display = Rect {
+            top: 1080,
+            bottom: 2160,
+            ..SCREEN
+        };
+        let mut window = Rect {
+            left: -1700,
+            top: 400,
+            right: -200,
+            bottom: 1032,
+        };
+        assert_eq!(taskbar_footprint(SCREEN, shown), Some(shown));
+        assert_eq!(taskbar_footprint(SCREEN, hidden), Some(shown));
+        assert_eq!(taskbar_footprint(stacked_display, hidden), None);
+        assert_eq!(window.intersection(shown), None);
+        window.bottom += 1;
+        assert!(window.intersection(shown).is_some());
     }
 
     #[test]

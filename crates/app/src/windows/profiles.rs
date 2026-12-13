@@ -3,19 +3,13 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use customize_windows_core::clock::ClockConfig;
 use customize_windows_core::explorer_settings::Setting as ExplorerSetting;
 use customize_windows_core::profiles::{
-    MAX_PROFILES, Profile, ProfileAccent, decode_profiles, encode_profiles, make_unique_id,
-    validate_name,
+    MAX_PROFILES, Profile, decode_profiles, encode_profiles, make_unique_id, validate_name,
 };
-use customize_windows_core::start_settings::Setting as StartSetting;
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{
     self as taskbar_tx, Setting as TaskbarSetting, Transaction as TaskbarTransaction,
-};
-use customize_windows_core::theme::{
-    Choice as ThemeChoice, Setting as ThemeSetting, Value as ThemeValue,
 };
 use customize_windows_core::window_manager::Config as WindowManagerConfig;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -23,9 +17,7 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 use super::explorer_settings::{self, Job as ExplorerJob};
 use super::journal::{open_lock, write_verified};
-use super::start_settings::{self, Job as StartJob};
 use super::taskbar_settings::{LockedSettings as LockedTaskbar, Settings as TaskbarSettings};
-use super::theme::{self, Job as ThemeJob};
 
 const FILE: &str = "profiles-v1.txt";
 const LOCK: &str = "profiles.lock";
@@ -36,7 +28,6 @@ pub(super) struct ApplyResult {
     pub skipped: usize,
     pub warnings: Vec<String>,
     pub window_manager: WindowManagerConfig,
-    pub clock: ClockConfig,
 }
 
 fn now_timestamp() -> String {
@@ -90,7 +81,6 @@ pub(super) fn save_new_profile(
     raw_name: &str,
     build: Option<WindowsBuild>,
     wm_config: WindowManagerConfig,
-    clock_config: ClockConfig,
 ) -> io::Result<(Vec<Profile>, String)> {
     let name =
         validate_name(raw_name).map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
@@ -102,7 +92,7 @@ pub(super) fn save_new_profile(
         ));
     }
     let id = make_unique_id(&name, &profiles);
-    let profile = capture_current(id.clone(), name, build, wm_config, clock_config);
+    let profile = capture_current(id.clone(), name, build, wm_config);
     profiles.push(profile);
     save_in(&dir, &profiles)?;
     Ok((profiles, id))
@@ -112,7 +102,6 @@ pub(super) fn update_profile(
     id: &str,
     build: Option<WindowsBuild>,
     wm_config: WindowManagerConfig,
-    clock_config: ClockConfig,
 ) -> io::Result<Vec<Profile>> {
     let (dir, _lock) = open_lock(LOCK)?;
     let mut profiles = load_in(&dir)?;
@@ -123,7 +112,7 @@ pub(super) fn update_profile(
         ));
     };
     let name = slot.name.clone();
-    *slot = capture_current(id.to_string(), name, build, wm_config, clock_config);
+    *slot = capture_current(id.to_string(), name, build, wm_config);
     save_in(&dir, &profiles)?;
     Ok(profiles)
 }
@@ -148,7 +137,6 @@ pub(super) fn capture_current(
     name: String,
     build: Option<WindowsBuild>,
     window_manager: WindowManagerConfig,
-    clock: ClockConfig,
 ) -> Profile {
     let tb_settings = TaskbarSettings::new(build);
     let mut taskbar = Vec::new();
@@ -168,70 +156,19 @@ pub(super) fn capture_current(
         }
     }
 
-    let mut start = Vec::new();
-    let start_outcome = start_settings::execute(build, StartJob::Read);
-    if let Some(view) = start_outcome.view {
-        for setting in StartSetting::ALL {
-            if let Some(value) = view.rows[setting as usize].value {
-                start.push((setting, value));
-            }
-        }
-    }
-
-    let theme_apps_light = theme::read_setting(ThemeSetting::Apps)
-        .ok()
-        .and_then(|v| match v {
-            ThemeValue::Mode(Some(n)) => Some(n != 0),
-            _ => None,
-        });
-    let theme_system_light = theme::read_setting(ThemeSetting::System)
-        .ok()
-        .and_then(|v| match v {
-            ThemeValue::Mode(Some(n)) => Some(n != 0),
-            _ => None,
-        });
-    let theme_title_bar_accent = theme::read_setting(ThemeSetting::TitleBarAccent)
-        .ok()
-        .and_then(|v| match v {
-            ThemeValue::Mode(Some(n)) => Some(n != 0),
-            _ => None,
-        });
-    let theme_accent = theme::read_setting(ThemeSetting::Accent)
-        .ok()
-        .and_then(|v| match v {
-            ThemeValue::Accent(accent) => {
-                if accent.is_automatic() {
-                    Some(ProfileAccent::Auto)
-                } else {
-                    accent.selected_rgb().map(ProfileAccent::Rgb)
-                }
-            }
-            _ => None,
-        });
-
     Profile {
         id,
         name,
         updated_at: now_timestamp(),
         taskbar,
         explorer,
-        start,
-        theme_apps_light,
-        theme_system_light,
-        theme_title_bar_accent,
-        theme_accent,
         window_manager: window_manager.normalized(),
-        clock,
     }
 }
 
 /// Applies all Windows settings in a profile through each module's checkpoint-first transaction
 /// so every modified key is safely recoverable in the Restore Center.
-pub(super) fn apply_profile(
-    profile: &Profile,
-    build: Option<WindowsBuild>,
-    theme_locked_by_pack: bool,
-) -> ApplyResult {
+pub(super) fn apply_profile(profile: &Profile, build: Option<WindowsBuild>) -> ApplyResult {
     let mut applied = 0usize;
     let mut skipped = 0usize;
     let mut warnings = Vec::new();
@@ -313,111 +250,11 @@ pub(super) fn apply_profile(
         }
     }
 
-    // 3. Menu Start HKCU settings (via CWS1 checkpoint-first transaction)
-    if !profile.start.is_empty() {
-        let read_out = start_settings::execute(build, StartJob::Read);
-        if let Some(view) = read_out.view {
-            let mut changes = Vec::new();
-            for &(setting, desired) in &profile.start {
-                if !setting.accepts(desired) {
-                    skipped += 1;
-                    continue;
-                }
-                if let Some(current) = view.rows[setting as usize].value {
-                    if current != desired {
-                        changes.push((setting, current, desired));
-                    } else {
-                        skipped += 1;
-                    }
-                } else {
-                    skipped += 1;
-                }
-            }
-            if !changes.is_empty() {
-                let count = changes.len();
-                let res = start_settings::execute(build, StartJob::Apply(changes));
-                if res.failed {
-                    warnings.push(format!("Menu Start: {}", res.message));
-                } else {
-                    applied += count;
-                }
-            }
-        }
-    }
-
-    // 4. Windows Theme settings (via CWH2 checkpoint-first transaction)
-    if theme_locked_by_pack {
-        if profile.theme_apps_light.is_some()
-            || profile.theme_system_light.is_some()
-            || profile.theme_title_bar_accent.is_some()
-            || profile.theme_accent.is_some()
-        {
-            warnings.push(
-                "Chủ đề Windows: bỏ qua vì gói .theme đang bật (khôi phục gói .theme trước)."
-                    .into(),
-            );
-        }
-    } else if theme::supported(build) {
-        let mode_items = [
-            (ThemeSetting::Apps, profile.theme_apps_light),
-            (ThemeSetting::System, profile.theme_system_light),
-            (ThemeSetting::TitleBarAccent, profile.theme_title_bar_accent),
-        ];
-        for (setting, desired) in mode_items {
-            let Some(light) = desired else {
-                continue;
-            };
-            let Ok(current) = theme::read_setting(setting) else {
-                skipped += 1;
-                continue;
-            };
-            if current == ThemeValue::Mode(Some(u32::from(light))) {
-                skipped += 1;
-                continue;
-            }
-            let out = theme::execute(ThemeJob::Apply(setting, current, ThemeChoice::Light(light)));
-            if out.failed {
-                warnings.push(format!("{}: {}", setting.label(), out.message));
-            } else {
-                applied += 1;
-            }
-        }
-        if let Some(target_accent) = profile.theme_accent {
-            if let Ok(ThemeValue::Accent(cur)) = theme::read_setting(ThemeSetting::Accent) {
-                let already = match target_accent {
-                    ProfileAccent::Auto => cur.is_automatic(),
-                    ProfileAccent::Rgb(rgb) => {
-                        !cur.is_automatic() && cur.selected_rgb() == Some(rgb)
-                    }
-                };
-                if already {
-                    skipped += 1;
-                } else {
-                    let choice = match target_accent {
-                        ProfileAccent::Auto => ThemeChoice::AutoAccent,
-                        ProfileAccent::Rgb(rgb) => ThemeChoice::Rgb(rgb),
-                    };
-                    let out = theme::execute(ThemeJob::Apply(
-                        ThemeSetting::Accent,
-                        ThemeValue::Accent(cur),
-                        choice,
-                    ));
-                    if out.failed {
-                        warnings.push(format!("Màu nhấn: {}", out.message));
-                    } else {
-                        applied += 1;
-                    }
-                }
-            }
-        }
-    }
-
     ApplyResult {
         applied,
         skipped,
         warnings,
         window_manager: profile.window_manager.clone(),
-        clock: profile.clock,
     }
 }
 
@@ -442,13 +279,7 @@ mod tests {
                 customize_windows_core::taskbar_settings::Value::On,
             )],
             explorer: vec![],
-            start: vec![],
-            theme_apps_light: Some(false),
-            theme_system_light: Some(false),
-            theme_title_bar_accent: Some(true),
-            theme_accent: Some(ProfileAccent::Auto),
             window_manager: WindowManagerConfig::default().normalized(),
-            clock: ClockConfig::default(),
         }];
         save_in(&dir, &sample)?;
         assert_eq!(load_in(&dir)?, sample);

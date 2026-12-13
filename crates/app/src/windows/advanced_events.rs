@@ -13,11 +13,13 @@ use super::desktop::ADVANCED_RECHECK;
 
 pub(super) const HOTKEY_ID: usize = 549;
 pub(super) const RECHECK_TIMER: usize = 550;
+pub(super) const FULLSCREEN_TIMER: usize = 551;
 pub(super) const CHORD: &str = "Ctrl+Alt+Shift+F9";
 
 thread_local! {
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
     static QUEUED: Cell<bool> = const { Cell::new(false) };
+    static FULLSCREEN_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) struct Shortcut {
@@ -75,6 +77,7 @@ impl Watch {
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_STATECHANGE, EVENT_OBJECT_STATECHANGE),
         ] {
             // SAFETY: OUTOFCONTEXT invokes the callback on the registering
             // thread, whose message loop and window outlive the handles.
@@ -103,11 +106,13 @@ impl Drop for Watch {
     fn drop(&mut self) {
         let window = OWNER.replace(null_mut());
         QUEUED.set(false);
+        FULLSCREEN_PENDING.set(false);
         // SAFETY: These handles belong to the current window thread. Kill
         // only the timer reserved for its advanced Taskbar event callback.
         unsafe {
             if !window.is_null() {
                 KillTimer(window, RECHECK_TIMER);
+                KillTimer(window, FULLSCREEN_TIMER);
             }
             for hook in &self.hooks {
                 UnhookWinEvent(*hook);
@@ -128,9 +133,13 @@ unsafe extern "system" fn on_event(
     if hwnd.is_null() || object != 0 || child != 0 {
         return;
     }
-    // SAFETY: Ignore geometry for unrelated windows, including the taskbar
-    // itself as it moves in response to auto-hide.
-    if event == EVENT_OBJECT_LOCATIONCHANGE && unsafe { GetForegroundWindow() } != hwnd {
+    // SAFETY: Ignore geometry and state for unrelated windows, including the
+    // taskbar itself as it moves in response to auto-hide.
+    if matches!(
+        event,
+        EVENT_OBJECT_LOCATIONCHANGE | EVENT_OBJECT_STATECHANGE
+    ) && unsafe { GetForegroundWindow() } != hwnd
+    {
         return;
     }
     let owner = OWNER.get();
@@ -148,19 +157,62 @@ pub(super) fn debounce(window: HWND) -> bool {
     unsafe { SetTimer(window, RECHECK_TIMER, 125, None) != 0 }
 }
 
+pub(super) fn fullscreen_pending() -> bool {
+    FULLSCREEN_PENDING.get()
+}
+
+pub(super) fn allow_native_fullscreen(window: HWND) -> bool {
+    if !fullscreen_pending() {
+        // SAFETY: The watch owns this timer on the desktop window thread. It
+        // starts once per burst so repeated location events cannot extend it.
+        FULLSCREEN_PENDING.set(unsafe { SetTimer(window, FULLSCREEN_TIMER, 40, None) != 0 });
+    }
+    fullscreen_pending()
+}
+
+pub(super) fn finish_native_fullscreen_wait(window: HWND) -> bool {
+    // SAFETY: Stop only the one-shot timer reserved by the active watch.
+    unsafe { KillTimer(window, FULLSCREEN_TIMER) };
+    FULLSCREEN_PENDING.replace(false)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Foreground {
     Ordinary,
-    Maximized,
-    Fullscreen,
-    Taskbar,
+    Window {
+        hwnd: HWND,
+        maximized: bool,
+        fullscreen: bool,
+        overlaps_taskbar: bool,
+    },
+    Taskbar {
+        source_unavailable: bool,
+    },
 }
 
-pub(super) fn foreground(owner: HWND) -> Foreground {
+impl Foreground {
+    pub(super) fn window(self) -> Option<HWND> {
+        match self {
+            Self::Window { hwnd, .. } => Some(hwnd),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn foreground(
+    owner: HWND,
+    check_overlap: bool,
+    fullscreen_only: bool,
+    hidden_for: Option<HWND>,
+) -> Foreground {
     // SAFETY: The reads do not reparent or activate any window.
     unsafe {
         let target = GetForegroundWindow();
-        if target.is_null() || target == owner || IsIconic(target) != 0 {
+        if target.is_null()
+            || target == owner
+            || IsIconic(target) != 0
+            || IsWindowVisible(target) == 0
+        {
             return Foreground::Ordinary;
         }
         let mut class = [0u16; 64];
@@ -171,17 +223,23 @@ pub(super) fn foreground(owner: HWND) -> Foreground {
             .into_iter()
             .any(is_class)
         {
-            return Foreground::Taskbar;
+            return Foreground::Taskbar {
+                source_unavailable: hidden_for
+                    .is_some_and(|window| IsIconic(window) != 0 || IsWindowVisible(window) == 0),
+            };
         }
         if ["Progman", "WorkerW"].into_iter().any(is_class) {
             return Foreground::Ordinary;
         }
-        if super::reveal::is_fullscreen(target) {
-            return Foreground::Fullscreen;
+        let fullscreen = super::reveal::is_fullscreen(target);
+        if fullscreen_only && !fullscreen {
+            return Foreground::Ordinary;
         }
-        if IsZoomed(target) != 0 {
-            return Foreground::Maximized;
+        Foreground::Window {
+            hwnd: target,
+            maximized: IsZoomed(target) != 0,
+            fullscreen,
+            overlaps_taskbar: check_overlap && super::reveal::overlaps_taskbar(target),
         }
-        Foreground::Ordinary
     }
 }

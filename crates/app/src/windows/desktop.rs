@@ -1,24 +1,15 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
 mod advanced;
 mod appearance;
-mod clock;
-mod cursors;
-mod desktop_mode;
 mod dropdown;
 mod explorer;
 mod fast;
 mod frame;
-mod icons;
-mod live;
 mod paint;
 mod profiles;
 mod registry_panel;
 mod search;
-mod start;
 mod taskbar;
-mod theme;
-mod theme_pack;
-mod wallpaper;
 mod window_manager;
 
 use std::borrow::Cow;
@@ -29,16 +20,11 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use customize_windows_core::clock::{ClockConfig, Corner as ClockCorner, FontScale as ClockScale};
 use customize_windows_core::explorer_settings::{
     Setting as ExplorerSetting, Value as ExplorerValue,
 };
-use customize_windows_core::live_wallpaper::Rule;
-use customize_windows_core::start_settings::{Setting as StartSetting, Value as StartValue};
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Setting, Value};
-use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
-use customize_windows_core::theme_pack::{ModuleLocks, module_locks};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -60,17 +46,13 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-use super::live_wallpaper::{Controller as LiveController, LIVE_TIMER};
 use super::reveal::Attempt;
 use super::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 use super::taskbar_settings::Settings;
 use super::{advanced_events, journal, reveal, taskbar_background};
 use fast::FastReveal;
 use frame::Viewport;
-use paint::{
-    Canvas, CaptionKind, Icon, Palette, Rect, SidebarPalette, StartLayoutCard, Style, Surface,
-    SwitchNote,
-};
+use paint::{Canvas, CaptionKind, Icon, Palette, Rect, SidebarPalette, Style, Surface, SwitchNote};
 use taskbar::{Action, Panel};
 
 const CLASS: *const u16 = w!("CustomizeWindows.Desktop");
@@ -82,16 +64,8 @@ const EXIT_DESKTOP: u32 = WM_APP + 3;
 const REFRESH_SETTINGS: u32 = WM_APP + 4;
 const SETTINGS_FINISHED: u32 = WM_APP + 5;
 const REVEAL_AFTER_MINIMIZE: u32 = WM_APP + 6;
-const WALLPAPER_FINISHED: u32 = WM_APP + 8;
-const ICONS_FINISHED: u32 = WM_APP + 9;
-const THEME_FINISHED: u32 = WM_APP + 10;
-const START_FINISHED: u32 = WM_APP + 11;
-pub(super) const LIVE_EVENT: u32 = WM_APP + 12;
-pub(super) const LIVE_RECHECK: u32 = WM_APP + 13;
+const WINDOW_BORDER_FINISHED: u32 = WM_APP + 8;
 pub(super) const ADVANCED_RECHECK: u32 = WM_APP + 14;
-const CLOCK_TIMER_FAILED: u32 = WM_APP + 15;
-const CURSORS_FINISHED: u32 = WM_APP + 16;
-const THEME_PACK_FINISHED: u32 = WM_APP + 17;
 const EXPLORER_FINISHED: u32 = WM_APP + 18;
 const PROFILES_FINISHED: u32 = WM_APP + 19;
 const WIDTH: i32 = 1200;
@@ -117,7 +91,6 @@ const MIN_OPACITY: u8 = 20;
 pub(super) const SHOW_HIGH_RISK_FEATURES: bool = false;
 
 const NAV: usize = 100;
-const START_NAV: usize = 103;
 const SIDEBAR: usize = 104;
 const OPACITY_DOWN: usize = 105;
 const OPACITY_UP: usize = 106;
@@ -140,10 +113,7 @@ const LIGHT: usize = 125;
 const DARK: usize = 126;
 const DETAILS: usize = 127;
 const ALT_TAB: usize = 128;
-const WALLPAPER_NAV: usize = 129;
 const TASKBAR_OPTION: usize = 130;
-const ICONS_NAV: usize = 137;
-const THEME_NAV: usize = 138;
 const FOLLOW_WINDOWS: usize = 139;
 const TASKBAR_OPTIONS: [Setting; 7] = [
     Setting::Alignment,
@@ -155,12 +125,7 @@ const TASKBAR_OPTIONS: [Setting; 7] = [
     Setting::ClockSeconds,
 ];
 const LAST_TASKBAR_OPTION: usize = TASKBAR_OPTION + TASKBAR_OPTIONS.len() - 1;
-const LAST_RULE: usize = live::FIRST_RULE + Rule::ALL.len() - 1;
-const WIDGETS: usize = 220;
-const TOGGLE_CLOCK: usize = 221;
-const TOGGLE_DESKTOP_MODE: usize = 222;
 const HOME_NAV: usize = 225;
-const WALLPAPER_PICK_FILE: usize = 226;
 const EXPLORER_NAV: usize = 228;
 const WINDOW_MANAGER_NAV: usize = 229;
 const HOME_WM_CENTER: usize = 280;
@@ -169,10 +134,6 @@ const HOME_OPEN_WM: usize = 282;
 const HOME_OPEN_EXPLORER: usize = 283;
 const HOME_OPEN_TASKBAR: usize = 284;
 const HOME_OPEN_RESTORE_HERO: usize = 285;
-const HOME_OPEN_WALLPAPER: usize = 286;
-const HOME_OPEN_THEME: usize = 287;
-const HOME_OPEN_ICONS: usize = 288;
-const HOME_OPEN_CURSORS: usize = 289;
 
 // New M3 v2 interactive IDs (300+) — strictly disjoint from all module IDs.
 const SEARCH_TRIGGER: usize = 300;
@@ -216,7 +177,7 @@ const TASKBAR_GROUP_LABELS: [&str; 5] = [
 ];
 const TASKBAR_GROUP_TOP: i32 = 306;
 const TASKBAR_GROUP_STRIDE: i32 = 30;
-const TASKBAR_GROUP_HEIGHTS: [i32; TASKBAR_GROUP_LABELS.len()] = [128, 156, 128, 150, 62];
+const TASKBAR_GROUP_HEIGHTS: [i32; TASKBAR_GROUP_LABELS.len()] = [128, 156, 156, 150, 62];
 const TASKBAR_RULES_GROUP: usize = 3;
 const TASKBAR_RULES_HINT_OFFSET: i32 = 126;
 
@@ -234,34 +195,18 @@ fn taskbar_advanced_bottom(expanded: bool, group: Option<usize>) -> i32 {
         + 4
 }
 const TASKBAR_GROUP_LAST: usize = TASKBAR_GROUP_BASE + TASKBAR_GROUP_LABELS.len() - 1;
-const WALLPAPER_TAB_STATIC: usize = 327;
-const WALLPAPER_TAB_LIVE: usize = 328;
-const ICON_TILE_BASE: usize = 340;
-const ICON_TILE_MAX: usize = 6;
-const ICON_TILE_LAST: usize = ICON_TILE_BASE + ICON_TILE_MAX - 1;
-const ICON_ROW_RESTORE_BASE: usize = 350;
-const ICON_ROW_RESTORE_LAST: usize = ICON_ROW_RESTORE_BASE + 1;
 const CLOSE_TO_TRAY_ON: usize = 355;
 const CLOSE_TO_TRAY_OFF: usize = 356;
 const REFRESH_METRICS: usize = 357;
 const RESTORE_OPEN_FOLDER: usize = 358;
 const RESTORE_RECHECK: usize = 359;
 const RESTORE_FILTER_BASE: usize = 360;
-const RESTORE_FILTER_LAST: usize = RESTORE_FILTER_BASE + 7;
+const RESTORE_FILTER_LAST: usize = RESTORE_FILTER_BASE + RestoreFilter::ALL.len() - 1;
+const RESTORE_WINDOW_BORDER: usize = 365;
 const RESTORE_NAV: usize = 370;
-const CURSORS_NAV: usize = 371;
-const CLOCK_CORNER_BASE: usize = 480;
-const CLOCK_CORNER_LAST: usize = CLOCK_CORNER_BASE + 3;
-const CLOCK_SIZE_BASE: usize = 484;
-const CLOCK_SIZE_LAST: usize = CLOCK_SIZE_BASE + 2;
-const CLOCK_DATE_ON: usize = 487;
-const CLOCK_DATE_OFF: usize = 488;
 
-pub(super) const NAV_GROUPS: &[(&str, i32)] = &[
-    ("THANH TÁC VỤ & CỬA SỔ", 126),
-    ("CÁ NHÂN HÓA", 282),
-    ("KHÔNG GIAN & AN TOÀN", 438),
-];
+pub(super) const NAV_GROUPS: &[(&str, i32)] =
+    &[("THANH TÁC VỤ & CỬA SỔ", 126), ("ỨNG DỤNG & AN TOÀN", 249)];
 
 const NAV_ITEMS: &[(usize, &str, Page, i32)] = &[
     (HOME_NAV, "Trang chủ", Page::Home, 90),
@@ -273,15 +218,9 @@ const NAV_ITEMS: &[(usize, &str, Page, i32)] = &[
         179,
     ),
     (EXPLORER_NAV, "File Explorer", Page::Explorer, 212),
-    (START_NAV, "Menu Start", Page::Start, 245),
-    (WALLPAPER_NAV, "Hình nền", Page::Wallpaper, 302),
-    (THEME_NAV, "Chủ đề Windows", Page::Theme, 335),
-    (ICONS_NAV, "Biểu tượng", Page::Icons, 368),
-    (CURSORS_NAV, "Con trỏ chuột", Page::Cursors, 401),
-    (WIDGETS, "Widget desktop", Page::Widgets, 458),
-    (profiles::NAV, "Hồ sơ cá nhân", Page::Profiles, 491),
-    (RESTORE_NAV, "Khôi phục", Page::Restore, 524),
-    (APPEARANCE, "Cài đặt", Page::Appearance, 557),
+    (profiles::NAV, "Hồ sơ cá nhân", Page::Profiles, 269),
+    (RESTORE_NAV, "Khôi phục", Page::Restore, 302),
+    (APPEARANCE, "Cài đặt", Page::Appearance, 335),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,23 +228,15 @@ pub(super) enum RestoreFilter {
     All,
     Taskbar,
     Explorer,
-    Start,
-    Wallpaper,
-    Theme,
-    Icons,
-    Cursors,
+    WindowManager,
 }
 
 impl RestoreFilter {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 4] = [
         Self::All,
         Self::Taskbar,
         Self::Explorer,
-        Self::Start,
-        Self::Wallpaper,
-        Self::Theme,
-        Self::Icons,
-        Self::Cursors,
+        Self::WindowManager,
     ];
 
     fn label(self) -> &'static str {
@@ -313,11 +244,7 @@ impl RestoreFilter {
             Self::All => "Tất cả",
             Self::Taskbar => "Taskbar",
             Self::Explorer => "Explorer",
-            Self::Start => "Start",
-            Self::Wallpaper => "Hình nền",
-            Self::Theme => "Chủ đề",
-            Self::Icons => "Biểu tượng",
-            Self::Cursors => "Con trỏ",
+            Self::WindowManager => "Cửa sổ",
         }
     }
 }
@@ -328,26 +255,10 @@ pub(super) enum Page {
     Taskbar,
     WindowManager,
     Explorer,
-    Start,
-    Wallpaper,
-    LiveWallpaper,
-    Theme,
-    Icons,
-    Cursors,
-    Widgets,
     Profiles,
     Restore,
     Appearance,
     Search,
-}
-
-impl Page {
-    pub(super) fn sidebar_page(self) -> Self {
-        match self {
-            Self::LiveWallpaper => Self::Wallpaper,
-            page => page,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -373,9 +284,6 @@ struct Desktop {
     sidebar_palette: SidebarPalette,
     appearance_error: Option<String>,
     ram_mib: f64,
-    clock: Option<clock::Clock>,
-    clock_config: ClockConfig,
-    clock_error: Option<String>,
     dragging_opacity: bool,
     taskbar_advanced_expanded: bool,
     taskbar_group: Option<usize>,
@@ -391,22 +299,13 @@ struct Desktop {
     taskbar: Panel,
     explorer: explorer::Panel,
     window_manager: window_manager::Panel,
-    start: start::Panel,
-    wallpaper: wallpaper::Panel,
-    icons: icons::Panel,
-    theme: theme::Panel,
-    theme_pack: theme_pack::Panel,
-    pending_pack_apply: Option<(String, Option<std::path::PathBuf>, Option<u32>)>,
-    cursors: cursors::Panel,
     profiles: profiles::Panel,
-    live: LiveController,
     advanced: advanced::Advanced,
     taskbar_background: taskbar_background::Background,
     fast: FastReveal,
     switch_event: Option<SwitchEvent>,
     exit_after_operation: bool,
     tray: bool,
-    desktop_mode: Option<desktop_mode::Mode>,
     minimize_attention: bool,
     buttons: Vec<Button>,
     layout_scale: f64,
@@ -417,19 +316,11 @@ static ORIG_BUTTON_PROC: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
     static HOVER_BUTTON: Cell<HWND> = const { Cell::new(null_mut()) };
-    static WALLPAPER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static ICONS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static THEME_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static START_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static WINDOW_BORDER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static EXPLORER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static CURSORS_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static THEME_PACK_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static PROFILES_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static LIVE_EVENT_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static LIVE_RECHECK_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_SETTINGS: Cell<bool> = const { Cell::new(false) };
-    static DEFERRED_CLOCK_FAILURE: Cell<usize> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static DEFERRED_TASKBAR_CREATED: Cell<bool> = const { Cell::new(false) };
 }
@@ -482,7 +373,7 @@ unsafe extern "system" fn button_subclass_proc(
                 // Via i32 because HTTRANSPARENT is -1: widening it straight
                 // to isize would send 0xFFFFFFFF on 64-bit if the binding is
                 // unsigned.
-                return HTTRANSPARENT as i32 as LRESULT;
+                return HTTRANSPARENT as LRESULT;
             }
         }
         WM_SETCURSOR => {
@@ -588,27 +479,8 @@ impl Desktop {
     fn busy(&self) -> bool {
         self.taskbar.busy()
             || self.explorer.busy()
-            || self.start.busy()
-            || self.wallpaper.busy()
-            || self.icons.busy()
-            || self.theme.busy()
-            || self.theme_pack.busy()
-            || self.cursors.busy()
+            || self.window_manager.border_busy()
             || self.profiles.busy()
-            || self.live.active()
-    }
-
-    pub(super) fn locks(&self) -> ModuleLocks {
-        module_locks(
-            self.theme_pack.active(),
-            self.theme_pack.busy(),
-            self.wallpaper.busy() || self.theme.busy() || self.cursors.busy(),
-            self.live.active(),
-        )
-    }
-
-    fn clock_available(&self) -> bool {
-        self.build.is_some_and(WindowsBuild::is_lab_target)
     }
 
     fn minimize_attention(&mut self, window: HWND) {
@@ -708,7 +580,7 @@ impl Desktop {
                 );
                 self.rebuild_search_brush();
                 if !self.search_edit.is_null() {
-                    let cue = w!("Nhập tên cài đặt (vd: tự ẩn, hình nền, căn giữa)...");
+                    let cue = w!("Nhập tên cài đặt (vd: tự ẩn, căn giữa, tệp ẩn)...");
                     SendMessageW(self.search_edit, EM_SETCUEBANNER, 1, cue as isize);
                 }
             } else {
@@ -847,13 +719,8 @@ impl Desktop {
         } else {
             String::new()
         };
-        self.profiles.start_save_new(
-            window,
-            name,
-            self.build,
-            self.window_manager.config.clone(),
-            self.clock_config,
-        );
+        self.profiles
+            .start_save_new(window, name, self.build, self.window_manager.config.clone());
         self.layout(window);
     }
 
@@ -954,19 +821,6 @@ impl Desktop {
         self.layout(window);
     }
 
-    fn apply_clock_config(&mut self, config: ClockConfig) {
-        self.clock_config = config;
-        self.clock_error = None;
-        if let Err(error) = clock::save_config(&config) {
-            self.clock_error = Some(format!("Không lưu được tùy chọn đồng hồ: {error}"));
-        }
-        if let Some(ref clock) = self.clock {
-            if let Err(error) = clock.update_config(config) {
-                self.clock_error = Some(format!("Không cập nhật được đồng hồ desktop: {error}"));
-            }
-        }
-    }
-
     fn read_search_edit(&mut self) {
         if self.search_edit.is_null() {
             return;
@@ -1018,11 +872,6 @@ impl Desktop {
             search::ActionKind::ToggleWmSmartMax => {
                 Some((self.window_manager.config.smart_maximize_hotkey, true))
             }
-            search::ActionKind::ToggleDesktopMode => Some((
-                self.desktop_mode.is_some(),
-                desktop_mode::Mode::supported(self.build),
-            )),
-            search::ActionKind::ToggleClock => Some((self.clock.is_some(), self.clock_available())),
             search::ActionKind::Navigate(_) => None,
         }
     }
@@ -1063,12 +912,6 @@ impl Desktop {
             search::ActionKind::ToggleWmSmartMax => {
                 self.window_manager.command(window_manager::SMART_MAXIMIZE);
                 self.layout(window);
-            }
-            search::ActionKind::ToggleDesktopMode => {
-                self.command(window, TOGGLE_DESKTOP_MODE);
-            }
-            search::ActionKind::ToggleClock => {
-                self.command(window, TOGGLE_CLOCK);
             }
             search::ActionKind::Navigate(page) => {
                 self.navigate(window, page);
@@ -1301,7 +1144,6 @@ impl Desktop {
             Page::Home => {
                 let half = (width - 12) / 2;
                 let right_col = left + half + 12;
-                let q_w = (width - 36) / 4;
 
                 // Hero quick action buttons inside top card (y = 218) — UNIQUE IDs!
                 let rx = left + 278 + 108;
@@ -1334,7 +1176,6 @@ impl Desktop {
                     true,
                 );
 
-                // 2x2 PowerToys-style 1-click Quick Module Toggles (y = 330 & 398)
                 add(
                     HOME_WM_CENTER,
                     Cow::Borrowed("Tự căn giữa cửa sổ mới"),
@@ -1351,22 +1192,9 @@ impl Desktop {
                     true,
                 );
                 add(
-                    TOGGLE_DESKTOP_MODE,
-                    Cow::Borrowed("Chế độ Desktop"),
-                    Rect(right_col, 330, half, 58),
-                    Style::SwitchRow {
-                        icon: Icon::Widgets,
-                        on: self.desktop_mode.is_some(),
-                        note: SwitchNote::Static("Thanh AppBar 3 cụm nổi & Điều khiển nhanh."),
-                        outer: Surface::Canvas,
-                        highlight_when_on: true,
-                    },
-                    desktop_mode::Mode::supported(self.build),
-                );
-                add(
                     HOME_WM_TOPMOST,
                     Cow::Borrowed("Ghim cửa sổ (Ctrl+Alt+T)"),
-                    Rect(left, 398, half, 58),
+                    Rect(right_col, 330, half, 58),
                     Style::SwitchRow {
                         icon: Icon::Bolt,
                         on: self.window_manager.config.always_on_top_hotkey,
@@ -1376,60 +1204,6 @@ impl Desktop {
                     },
                     true,
                 );
-                add(
-                    TOGGLE_CLOCK,
-                    Cow::Borrowed("Đồng hồ desktop"),
-                    Rect(right_col, 398, half, 58),
-                    Style::SwitchRow {
-                        icon: Icon::Clock,
-                        on: self.clock.is_some(),
-                        note: SwitchNote::Static(
-                            "Hiển thị ngày giờ gọn nhẹ theo định dạng Windows.",
-                        ),
-                        outer: Surface::Canvas,
-                        highlight_when_on: true,
-                    },
-                    self.clock_available(),
-                );
-
-                // 4 Rich Shortcut Cards with icon + title + subtitle + chevron (y = 502)
-                for (index, (id, title, subtitle, icon)) in [
-                    (
-                        HOME_OPEN_WALLPAPER,
-                        "Đổi hình nền",
-                        "Ảnh, trình chiếu, màu đặc",
-                        Icon::Wallpaper,
-                    ),
-                    (
-                        HOME_OPEN_THEME,
-                        "Chủ đề & Gói .theme",
-                        "Sáng/Tối, màu nhấn",
-                        Icon::Theme,
-                    ),
-                    (
-                        HOME_OPEN_CURSORS,
-                        "Con trỏ chuột",
-                        "Bộ Windows & .cur/.ani",
-                        Icon::Cursor,
-                    ),
-                    (
-                        HOME_OPEN_ICONS,
-                        "Biểu tượng",
-                        "Shortcut & thư mục",
-                        Icon::Icons,
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    add(
-                        id,
-                        Cow::Borrowed(title),
-                        Rect(left + (q_w + 12) * index as i32, 502, q_w, 56),
-                        Style::ShortcutCard { icon, subtitle },
-                        true,
-                    );
-                }
 
                 // Footer button with its OWN unique ID!
                 add(
@@ -1502,7 +1276,7 @@ impl Desktop {
                     Rect(right_col, 192, half, 57),
                     Style::Setting {
                         setting: Setting::Combine,
-                        icon: Icon::Widgets,
+                        icon: Icon::Taskbar,
                         subtitle: "Ẩn hoặc hiện nhãn tiêu đề cửa sổ.",
                         outer: Surface::Canvas,
                     },
@@ -1642,7 +1416,7 @@ impl Desktop {
                                         Rect(inner_x, content_y + 66, ihalf, 56),
                                         Style::Setting {
                                             setting: Setting::Widgets,
-                                            icon: Icon::Widgets,
+                                            icon: Icon::Sparkles,
                                             subtitle: "Bảng tin & thời tiết trên Taskbar.",
                                             outer: Surface::Footer,
                                         },
@@ -1732,7 +1506,7 @@ impl Desktop {
                                 add(
                                     TASKBAR_EXT_BASE + 6,
                                     Cow::Borrowed("Taskbar trên mọi màn hình"),
-                                    Rect(inner_x, content_y, ihalf, 56),
+                                    Rect(inner_x, content_y, ihalf, 46),
                                     Style::Setting {
                                         setting: Setting::MultiMonitorEnabled,
                                         icon: Icon::Monitor,
@@ -1744,7 +1518,7 @@ impl Desktop {
                                 add(
                                     TASKBAR_EXT_BASE + 7,
                                     Cow::Borrowed("Chế độ Taskbar màn phụ"),
-                                    Rect(iright, content_y, ihalf, 56),
+                                    Rect(iright, content_y, ihalf, 46),
                                     Style::Setting {
                                         setting: Setting::MultiMonitorMode,
                                         icon: Icon::Taskbar,
@@ -1756,7 +1530,7 @@ impl Desktop {
                                 add(
                                     TASKBAR_EXT_BASE + 8,
                                     Cow::Borrowed("Độ trễ hình thu nhỏ"),
-                                    Rect(inner_x, content_y + 66, ihalf, 56),
+                                    Rect(inner_x, content_y + 52, ihalf, 46),
                                     Style::Setting {
                                         setting: Setting::ThumbnailHoverDelay,
                                         icon: Icon::Clock,
@@ -1768,7 +1542,7 @@ impl Desktop {
                                 add(
                                     TASKBAR_EXT_BASE + 9,
                                     Cow::Borrowed("Số mục tối đa Jump List"),
-                                    Rect(iright, content_y + 66, ihalf, 56),
+                                    Rect(iright, content_y + 52, ihalf, 46),
                                     Style::Setting {
                                         setting: Setting::JumpListMax,
                                         icon: Icon::Menu,
@@ -1777,14 +1551,10 @@ impl Desktop {
                                     },
                                     self.taskbar.available(Setting::JumpListMax),
                                 );
-                            }
-                            TASKBAR_RULES_GROUP => {
-                                // Tự ẩn theo cửa sổ & Gộp màn phụ
-                                let editable = self.advanced.can_change_rules(&self.taskbar);
                                 add(
                                     TASKBAR_OPTION + 3,
                                     Cow::Borrowed("Gộp nút màn hình phụ"),
-                                    Rect(inner_x, content_y, ihalf, 56),
+                                    Rect(inner_x, content_y + 104, ihalf, 46),
                                     Style::Setting {
                                         setting: Setting::CombineSecondary,
                                         icon: Icon::Taskbar,
@@ -1793,10 +1563,43 @@ impl Desktop {
                                     },
                                     self.taskbar.available(Setting::CombineSecondary),
                                 );
+                            }
+                            TASKBAR_RULES_GROUP => {
+                                let editable = self.advanced.can_change_rules(&self.taskbar);
+                                add(
+                                    advanced::INTELLIGENT,
+                                    Cow::Borrowed("Ẩn thông minh (Intelligent Hide)"),
+                                    Rect(inner_x, content_y, ihalf, 56),
+                                    Style::SwitchRow {
+                                        icon: Icon::Monitor,
+                                        on: self.advanced.rule(advanced::Rule::Intelligent),
+                                        note: SwitchNote::Static(
+                                            "Ẩn khi cửa sổ đang dùng phóng to hoặc phủ toàn màn hình.",
+                                        ),
+                                        outer: Surface::Footer,
+                                        highlight_when_on: false,
+                                    },
+                                    editable,
+                                );
+                                add(
+                                    advanced::DODGE,
+                                    Cow::Borrowed("Né cửa sổ đang dùng"),
+                                    Rect(iright, content_y, ihalf, 56),
+                                    Style::SwitchRow {
+                                        icon: Icon::EyeOff,
+                                        on: self.advanced.rule(advanced::Rule::Dodge),
+                                        note: SwitchNote::Static(
+                                            "Ẩn khi cửa sổ đang dùng lấn vào vùng Taskbar.",
+                                        ),
+                                        outer: Surface::Footer,
+                                        highlight_when_on: false,
+                                    },
+                                    editable,
+                                );
                                 add(
                                     advanced::HOTKEY,
                                     Cow::Borrowed("Phím tắt bật/tắt tự ẩn"),
-                                    Rect(iright, content_y, ihalf, 56),
+                                    Rect(inner_x, content_y + 66, ihalf, 56),
                                     Style::SwitchRow {
                                         icon: Icon::Keyboard,
                                         on: self.advanced.hotkey(),
@@ -1805,21 +1608,6 @@ impl Desktop {
                                         highlight_when_on: false,
                                     },
                                     self.advanced.supported,
-                                );
-                                add(
-                                    advanced::MAXIMIZED,
-                                    Cow::Borrowed("Ẩn khi có cửa sổ phóng to"),
-                                    Rect(inner_x, content_y + 66, ihalf, 56),
-                                    Style::SwitchRow {
-                                        icon: Icon::Monitor,
-                                        on: self.advanced.rule(advanced::Rule::Maximized),
-                                        note: SwitchNote::Static(
-                                            "Tự bật ẩn Taskbar khi cửa sổ ở trạng thái Maximized.",
-                                        ),
-                                        outer: Surface::Footer,
-                                        highlight_when_on: false,
-                                    },
-                                    editable,
                                 );
                                 add(
                                     advanced::FULLSCREEN,
@@ -1990,13 +1778,12 @@ impl Desktop {
                     Rect(right_col, 334, half, 52),
                     Style::SwitchRow {
                         icon: Icon::Palette,
-                        on: self.theme.title_bar_accent_on(),
+                        on: self.window_manager.border_on(),
                         note: SwitchNote::WindowBorder,
                         outer: Surface::Canvas,
                         highlight_when_on: true,
                     },
-                    !self.locks().lock_individuals
-                        && self.theme.editable(ThemeSetting::TitleBarAccent),
+                    self.window_manager.border_editable(),
                 );
 
                 // Exceptions toolbar buttons inside Exceptions card (y = 404, h = 28)
@@ -2085,13 +1872,13 @@ impl Desktop {
                     (
                         explorer::SHOW_EXTENSIONS,
                         ExplorerSetting::ShowExtensions,
-                        Icon::Icons,
+                        Icon::Info,
                         238,
                     ),
                     (
                         explorer::COMPACT_VIEW,
                         ExplorerSetting::CompactView,
-                        Icon::Widgets,
+                        Icon::Menu,
                         306,
                     ),
                     (
@@ -2163,926 +1950,6 @@ impl Desktop {
                         !panel.busy(),
                     );
                 }
-            }
-            Page::Start => {
-                let panel = &self.start;
-                let third = (width - 24) / 3;
-                let layout_val = panel.shown(StartSetting::Layout);
-                let layout_edit = panel.editable(StartSetting::Layout);
-
-                // 3 visual Start Layout cards (y = 144, h = 118)
-                for (idx, (id, title, kind, active)) in [
-                    (
-                        start::LAYOUT_MORE_PINS,
-                        "Nhiều ghim hơn",
-                        StartLayoutCard::MorePins,
-                        layout_val == Some(StartValue::Number(1)),
-                    ),
-                    (
-                        start::LAYOUT_DEFAULT,
-                        "Mặc định Windows",
-                        StartLayoutCard::Default,
-                        !matches!(
-                            layout_val,
-                            Some(StartValue::Number(1)) | Some(StartValue::Number(2))
-                        ),
-                    ),
-                    (
-                        start::LAYOUT_MORE_RECS,
-                        "Nhiều đề xuất hơn",
-                        StartLayoutCard::MoreRecommendations,
-                        layout_val == Some(StartValue::Number(2)),
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    add(
-                        id,
-                        Cow::Borrowed(title),
-                        Rect(left + (third + 12) * idx as i32, 144, third, 118),
-                        Style::PresetCard { kind, active },
-                        layout_edit,
-                    );
-                }
-
-                // 3 Start content switches (y = 300, 364, 428)
-                for (id, setting, icon, y) in [
-                    (
-                        start::SHOW_RECENT,
-                        StartSetting::ShowRecentList,
-                        Icon::Sparkles,
-                        300,
-                    ),
-                    (
-                        start::TRACK_PROGS,
-                        StartSetting::TrackProgs,
-                        Icon::Bolt,
-                        364,
-                    ),
-                    (
-                        start::TRACK_DOCS,
-                        StartSetting::TrackDocs,
-                        Icon::Folder,
-                        428,
-                    ),
-                ] {
-                    add(
-                        id,
-                        Cow::Borrowed(setting.label()),
-                        Rect(left, y, width, 56),
-                        Style::SwitchRow {
-                            icon,
-                            on: panel.switch_on(setting),
-                            note: SwitchNote::Static(setting.description()),
-                            outer: Surface::Canvas,
-                            highlight_when_on: false,
-                        },
-                        panel.editable(setting),
-                    );
-                }
-
-                let mut cursor = right_edge - 88;
-                add(
-                    start::APPLY,
-                    Cow::Borrowed("Áp dụng"),
-                    Rect(cursor, btn_y, 88, 32),
-                    Style::Filled(Surface::Footer),
-                    panel.can_apply(),
-                );
-                cursor -= 136;
-                add(
-                    start::RESTORE,
-                    Cow::Borrowed("Khôi phục Start"),
-                    Rect(cursor, btn_y, 128, 32),
-                    Style::Outlined(Surface::Footer),
-                    panel.can_restore(),
-                );
-                if panel.has_details() {
-                    cursor -= 86;
-                    add(
-                        start::DETAILS,
-                        Cow::Borrowed("Chi tiết"),
-                        Rect(cursor, btn_y, 78, 32),
-                        Style::Text(Surface::Footer),
-                        !panel.busy(),
-                    );
-                }
-            }
-            Page::Wallpaper => {
-                let panel = &self.wallpaper;
-                let com = panel.com_available();
-                let slide = com && panel.slide().is_some();
-                let active = panel.active_source();
-                let locked = self.locks().lock_individuals;
-
-                // Header segmented tab only when high-risk features are enabled or a live session/checkpoint exists to clean up
-                if SHOW_HIGH_RISK_FEATURES || self.live.active() || self.live.stale {
-                    add(
-                        WALLPAPER_TAB_STATIC,
-                        Cow::Borrowed("Hình nền tĩnh"),
-                        Rect(left + width - 306, 69, 114, 28),
-                        Style::Segment { active: true },
-                        true,
-                    );
-                    add(
-                        WALLPAPER_TAB_LIVE,
-                        Cow::Borrowed("Hình nền động (Thử nghiệm)"),
-                        Rect(left + width - 188, 69, 184, 28),
-                        Style::Segment { active: false },
-                        true,
-                    );
-                }
-
-                add(
-                    WALLPAPER_PICK_FILE,
-                    Cow::Borrowed("Chọn ảnh từ máy..."),
-                    Rect(left + width - 156, 136, 140, 32),
-                    Style::Tonal(Surface::Card),
-                    panel.enabled() && !locked,
-                );
-
-                // Row 1: Nguồn hình nền segmented pills (inside card at y = 300)
-                add(
-                    wallpaper::PICTURE,
-                    Cow::Borrowed("Ảnh"),
-                    Rect(left + width - 258, 315, 58, 27),
-                    Style::Segment {
-                        active: active == wallpaper::ActiveSource::Picture,
-                    },
-                    panel.enabled() && !locked,
-                );
-                add(
-                    wallpaper::FOLDER,
-                    Cow::Borrowed("Trình chiếu"),
-                    Rect(left + width - 196, 315, 96, 27),
-                    Style::Segment {
-                        active: active == wallpaper::ActiveSource::Slideshow,
-                    },
-                    com && !locked,
-                );
-                add(
-                    wallpaper::COLOR,
-                    Cow::Borrowed("Màu đặc"),
-                    Rect(left + width - 96, 315, 78, 27),
-                    Style::Segment {
-                        active: active == wallpaper::ActiveSource::Solid,
-                    },
-                    com && !locked,
-                );
-
-                // Row 2: Màn hình áp dụng (y = 368, h = 58)
-                add(
-                    wallpaper::MONITOR,
-                    Cow::Borrowed("Màn hình áp dụng"),
-                    Rect(left, 368, width, 58),
-                    Style::WallpaperMonitor,
-                    com && !locked,
-                );
-
-                // Row 3: Kiểu hiển thị (y = 436, h = 58)
-                add(
-                    wallpaper::POSITION,
-                    Cow::Borrowed("Kiểu hiển thị (Position)"),
-                    Rect(left, 436, width, 58),
-                    Style::WallpaperPosition,
-                    com && !locked,
-                );
-
-                // Slideshow extra controls in footer if active
-                let mut cursor = right_edge - 88;
-                add(
-                    wallpaper::APPLY,
-                    Cow::Borrowed("Áp dụng"),
-                    Rect(cursor, btn_y, 88, 32),
-                    Style::Filled(Surface::Footer),
-                    panel.enabled() && !panel.changes.is_empty() && !self.live.active() && !locked,
-                );
-                cursor -= 154;
-                add(
-                    wallpaper::RESTORE,
-                    Cow::Borrowed("Khôi phục nền gốc"),
-                    Rect(cursor, btn_y, 146, 32),
-                    Style::Outlined(Surface::Footer),
-                    panel.restore_available() && !self.live.active() && !locked,
-                );
-                if slide {
-                    cursor -= 84;
-                    add(
-                        wallpaper::INTERVAL,
-                        Cow::Borrowed("Chu kỳ"),
-                        Rect(cursor, btn_y, 76, 32),
-                        Style::Tonal(Surface::Footer),
-                        !locked,
-                    );
-                    cursor -= 84;
-                    add(
-                        wallpaper::SHUFFLE,
-                        Cow::Borrowed("Thứ tự"),
-                        Rect(cursor, btn_y, 76, 32),
-                        Style::Tonal(Surface::Footer),
-                        !locked,
-                    );
-                }
-                if !panel.status.is_empty() {
-                    cursor -= 86;
-                    add(
-                        wallpaper::DETAILS,
-                        Cow::Borrowed("Chi tiết"),
-                        Rect(cursor, btn_y, 78, 32),
-                        Style::Text(Surface::Footer),
-                        true,
-                    );
-                }
-            }
-            Page::LiveWallpaper => {
-                let live = &self.live;
-                let editable = live.supported && !live.active() && !live.stale;
-
-                // Header segmented tab
-                add(
-                    WALLPAPER_TAB_STATIC,
-                    Cow::Borrowed("Hình nền tĩnh"),
-                    Rect(left + width - 306, 69, 114, 28),
-                    Style::Segment { active: false },
-                    true,
-                );
-                add(
-                    WALLPAPER_TAB_LIVE,
-                    Cow::Borrowed("Hình nền động (Thử nghiệm)"),
-                    Rect(left + width - 188, 69, 184, 28),
-                    Style::Segment { active: true },
-                    true,
-                );
-
-                // Source picker buttons inside Hero Card (y = 230)
-                let rx = left + 210;
-                add(
-                    live::FILE,
-                    Cow::Borrowed("Chọn tệp video..."),
-                    Rect(rx, 230, 134, 32),
-                    Style::Tonal(Surface::Card),
-                    editable,
-                );
-                add(
-                    live::FOLDER,
-                    Cow::Borrowed("Thư mục ảnh..."),
-                    Rect(rx + 142, 230, 122, 32),
-                    Style::Outlined(Surface::Card),
-                    editable,
-                );
-
-                // 7 Pause Rules (3 rows of 2 + 1 full-width bottom card)
-                let half = (width - 10) / 2;
-                let count = Rule::ALL.len();
-                let rule_icons = [
-                    Icon::Monitor,
-                    Icon::Sparkles,
-                    Icon::Shield,
-                    Icon::Widgets,
-                    Icon::Bolt,
-                    Icon::Moon,
-                    Icon::EyeOff,
-                ];
-                for (index, rule) in Rule::ALL.into_iter().enumerate() {
-                    let is_last_odd = index + 1 == count && count % 2 == 1;
-                    let (rx, rw) = if is_last_odd {
-                        (left, width)
-                    } else if index % 2 == 0 {
-                        (left, half)
-                    } else {
-                        (left + half + 10, half)
-                    };
-                    let ry = 312 + (index / 2) as i32 * 56;
-                    add(
-                        live::FIRST_RULE + rule as usize,
-                        Cow::Borrowed(rule.label()),
-                        Rect(rx, ry, rw, 50),
-                        Style::SwitchRow {
-                            icon: rule_icons.get(index).copied().unwrap_or(Icon::Bolt),
-                            on: live.rules.enabled(rule),
-                            note: SwitchNote::None,
-                            outer: Surface::Canvas,
-                            highlight_when_on: false,
-                        },
-                        live.supported && !live.stale,
-                    );
-                }
-
-                // Footer buttons
-                let mut cursor = right_edge;
-                if live.stale {
-                    cursor -= 164;
-                    add(
-                        live::RECOVER,
-                        Cow::Borrowed("Dọn mốc phiên trước"),
-                        Rect(cursor, btn_y, 164, 32),
-                        Style::Filled(Surface::Footer),
-                        !live.active(),
-                    );
-                } else if live.active() {
-                    cursor -= 148;
-                    add(
-                        live::STOP,
-                        Cow::Borrowed("Tắt hình nền động"),
-                        Rect(cursor, btn_y, 148, 32),
-                        Style::Outlined(Surface::Footer),
-                        true,
-                    );
-                } else {
-                    cursor -= 148;
-                    add(
-                        live::START,
-                        Cow::Borrowed("Bật hình nền động"),
-                        Rect(cursor, btn_y, 148, 32),
-                        Style::Filled(Surface::Footer),
-                        editable
-                            && live.source.is_some()
-                            && !self.wallpaper.busy()
-                            && !self.theme_pack.busy(),
-                    );
-                }
-                cursor -= 146;
-                add(
-                    live::STATIC_WALLPAPER,
-                    Cow::Borrowed("Mở Hình nền tĩnh"),
-                    Rect(cursor, btn_y, 138, 32),
-                    Style::Tonal(Surface::Footer),
-                    true,
-                );
-            }
-            Page::Theme => {
-                let panel = &self.theme;
-                let locks = self.locks();
-                let unlocked = !locks.lock_individuals;
-                let half = (width - 12) / 2;
-
-                // Top 2 Mode cards segmented toggles (y = 139)
-                for (setting, base_x, light_id, dark_id) in [
-                    (
-                        ThemeSetting::Apps,
-                        left,
-                        theme::APPS_LIGHT,
-                        theme::APPS_DARK,
-                    ),
-                    (
-                        ThemeSetting::System,
-                        left + half + 12,
-                        theme::SYSTEM_LIGHT,
-                        theme::SYSTEM_DARK,
-                    ),
-                ] {
-                    let current = panel.current(setting);
-                    let editable = panel.editable(setting) && unlocked;
-                    let is_light = current == Some(ThemeValue::Mode(Some(1)));
-                    let is_dark = current == Some(ThemeValue::Mode(Some(0)));
-                    let pending = panel.row(setting).is_some_and(|row| row.pending);
-                    add(
-                        light_id,
-                        Cow::Borrowed("Sáng"),
-                        Rect(base_x + half - 112, 139, 48, 27),
-                        Style::Segment { active: is_light },
-                        editable && (!is_light || pending),
-                    );
-                    add(
-                        dark_id,
-                        Cow::Borrowed("Tối"),
-                        Rect(base_x + half - 62, 139, 44, 27),
-                        Style::Segment { active: is_dark },
-                        editable && (!is_dark || pending),
-                    );
-                }
-
-                // Accent color picker + AutoColorization toggle + 8 interactive swatches
-                let accent_editable = panel.editable(ThemeSetting::Accent) && unlocked;
-                let auto_accent = panel.accent().is_some_and(|a| a.is_automatic());
-                add(
-                    theme::AUTO_ACCENT,
-                    Cow::Borrowed(if auto_accent {
-                        "Tự động theo nền: Bật"
-                    } else {
-                        "Tự động theo nền"
-                    }),
-                    Rect(left + width - 304, 198, 150, 30),
-                    Style::FilterPill {
-                        active: auto_accent,
-                    },
-                    accent_editable,
-                );
-                add(
-                    theme::COLOR,
-                    Cow::Borrowed("Chọn màu khác..."),
-                    Rect(left + width - 146, 197, 130, 32),
-                    Style::Tonal(Surface::Card),
-                    accent_editable,
-                );
-                let active_rgb = panel
-                    .draft
-                    .or_else(|| panel.accent().and_then(|a| a.selected_rgb()))
-                    .or_else(|| panel.view.as_ref().and_then(|v| v.effective_color));
-                for (i, &(rgb, name)) in theme::PRESET_SWATCHES.iter().enumerate() {
-                    add(
-                        theme::SWATCH_BASE + i,
-                        Cow::Borrowed(name),
-                        Rect(left + 16 + i as i32 * 50, 240, 40, 34),
-                        Style::ColorSwatch {
-                            rgb,
-                            selected: !auto_accent && active_rgb == Some(rgb),
-                        },
-                        accent_editable,
-                    );
-                }
-
-                // Title bar & window border accent card (y = 296, h = 56)
-                let tb_current = panel.current(ThemeSetting::TitleBarAccent);
-                let tb_editable = panel.editable(ThemeSetting::TitleBarAccent) && unlocked;
-                let tb_on = panel.title_bar_accent_on();
-                let tb_off = tb_current == Some(ThemeValue::Mode(Some(0)));
-                let tb_pending = panel
-                    .row(ThemeSetting::TitleBarAccent)
-                    .is_some_and(|row| row.pending);
-                add(
-                    theme::TITLE_BAR_ON,
-                    Cow::Borrowed("Bật"),
-                    Rect(left + width - 112, 310, 48, 27),
-                    Style::Segment { active: tb_on },
-                    tb_editable && (!tb_on || tb_pending),
-                );
-                add(
-                    theme::TITLE_BAR_OFF,
-                    Cow::Borrowed("Tắt"),
-                    Rect(left + width - 62, 310, 44, 27),
-                    Style::Segment { active: tb_off },
-                    tb_editable && (!tb_off || tb_pending),
-                );
-
-                // Theme Pack buttons inside pack container (y = 360)
-                let pack = &self.theme_pack;
-                let pack_ready = pack.supported && !pack.busy() && !locks.lock_pack;
-                add(
-                    theme_pack::PICK_FILE,
-                    Cow::Borrowed("Chọn tệp .theme..."),
-                    Rect(left + width - 166, 384, 138, 32),
-                    Style::Tonal(Surface::Card),
-                    pack_ready,
-                );
-                if pack.active() {
-                    add(
-                        theme_pack::RESTORE,
-                        Cow::Borrowed("Khôi phục gói"),
-                        Rect(left + width - 252, 444, 112, 32),
-                        Style::Outlined(Surface::Card),
-                        pack_ready,
-                    );
-                }
-                add(
-                    theme_pack::APPLY,
-                    Cow::Borrowed("Áp gói .theme"),
-                    Rect(left + width - 134, 444, 108, 32),
-                    Style::Filled(Surface::Card),
-                    pack_ready,
-                );
-
-                // Footer buttons
-                let mut cursor = right_edge - 134;
-                add(
-                    theme::COLOR_APPLY,
-                    Cow::Borrowed("Áp dụng thay đổi"),
-                    Rect(cursor, btn_y, 134, 32),
-                    Style::Filled(Surface::Footer),
-                    panel.applies_color() && unlocked,
-                );
-                cursor -= 146;
-                add(
-                    theme::RESTORE_ANY,
-                    Cow::Borrowed("Khôi phục chủ đề"),
-                    Rect(cursor, btn_y, 138, 32),
-                    Style::Outlined(Surface::Footer),
-                    panel.can_restore_any() && unlocked,
-                );
-                if panel.has_details() {
-                    cursor -= 86;
-                    add(
-                        theme::DETAILS,
-                        Cow::Borrowed("Chi tiết"),
-                        Rect(cursor, btn_y, 78, 32),
-                        Style::Text(Surface::Footer),
-                        !panel.busy(),
-                    );
-                }
-            }
-            Page::Icons => {
-                use customize_windows_core::icons::SystemIcon;
-                let panel = &self.icons;
-                let enabled = panel.enabled();
-
-                // Header right button: Nhập thêm .ico
-                add(
-                    icons::IMPORT,
-                    Cow::Borrowed("Nhập thêm .ico"),
-                    Rect(left + width - 134, 68, 134, 32),
-                    Style::Tonal(Surface::Canvas),
-                    enabled,
-                );
-
-                // Mode tabs (y = 114, h = 26)
-                add(
-                    icons::TAB_FILES,
-                    Cow::Borrowed("Lối tắt (.lnk) & Thư mục"),
-                    Rect(left, 114, 178, 26),
-                    Style::Tab {
-                        active: !panel.system_tab,
-                    },
-                    true,
-                );
-                add(
-                    icons::TAB_SYSTEM,
-                    Cow::Owned(format!(
-                        "Biểu tượng hệ thống ({})",
-                        panel.system_saved_count()
-                    )),
-                    Rect(left + 186, 114, 196, 26),
-                    Style::Tab {
-                        active: panel.system_tab,
-                    },
-                    true,
-                );
-
-                if !panel.system_tab {
-                    let selected = panel.current.is_some();
-                    let entry = panel.selected_entry();
-                    let restore =
-                        entry.is_some_and(|entry| entry.status != super::icons::Status::Missing);
-                    let apply =
-                        entry.is_none_or(|entry| entry.status == super::icons::Status::Applied);
-                    let readonly =
-                        panel.failed && panel.detail.to_ascii_lowercase().contains("chỉ đọc");
-
-                    // Action buttons inside Before -> After Hero Card (y = 220)
-                    let rx = left + 320;
-                    add(
-                        icons::SHORTCUT,
-                        Cow::Borrowed("Chọn lối tắt (.lnk)"),
-                        Rect(rx, 220, 138, 32),
-                        Style::Outlined(Surface::Card),
-                        enabled,
-                    );
-                    add(
-                        icons::FOLDER,
-                        Cow::Borrowed("Chọn thư mục"),
-                        Rect(rx + 146, 220, 114, 32),
-                        Style::Tonal(Surface::Card),
-                        enabled && !readonly,
-                    );
-                    add(
-                        icons::CHOOSE,
-                        Cow::Borrowed("Chọn tệp .ico..."),
-                        Rect(rx + 268, 220, 122, 32),
-                        Style::Outlined(Surface::Card),
-                        enabled,
-                    );
-
-                    // Imported .ico quick grid (up to 6 tiles at y = 308, h = 68)
-                    if !panel.imported.is_empty() {
-                        let tiles = panel.imported.len().min(ICON_TILE_MAX);
-                        let tile_w =
-                            (width - (ICON_TILE_MAX as i32 - 1) * 10) / ICON_TILE_MAX as i32;
-                        let palette_bgs =
-                            [0x573894, 0x1f5794, 0x85521f, 0x246b57, 0x7a335c, 0x424052];
-                        for (idx, path) in panel.imported.iter().take(tiles).enumerate() {
-                            let name = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "ICO".into());
-                            let is_sel = panel.icon.as_ref() == Some(path);
-                            add(
-                                ICON_TILE_BASE + idx,
-                                Cow::Owned(name),
-                                Rect(left + idx as i32 * (tile_w + 10), 308, tile_w, 68),
-                                Style::IconTile {
-                                    icon: Icon::Icons,
-                                    tint_bg: palette_bgs[idx % palette_bgs.len()],
-                                    selected: is_sel,
-                                },
-                                enabled,
-                            );
-                        }
-                    }
-
-                    // Quick per-row restore buttons on customized items (up to 2 rows at y = 424, 482)
-                    for (idx, _) in panel.rows.iter().take(2).enumerate() {
-                        add(
-                            ICON_ROW_RESTORE_BASE + idx,
-                            Cow::Borrowed("Khôi phục"),
-                            Rect(left + width - 102, 424 + idx as i32 * 58, 88, 32),
-                            Style::Outlined(Surface::Card),
-                            enabled,
-                        );
-                    }
-
-                    // Footer buttons
-                    let mut cursor = right_edge - 146;
-                    add(
-                        icons::APPLY,
-                        Cow::Borrowed("Áp dụng biểu tượng"),
-                        Rect(cursor, btn_y, 146, 32),
-                        Style::Filled(Surface::Footer),
-                        enabled && apply && selected && panel.icon.is_some(),
-                    );
-                    if !panel.rows.is_empty() {
-                        cursor -= 136;
-                        add(
-                            icons::RESTORE_ALL,
-                            Cow::Borrowed("Khôi phục tất cả"),
-                            Rect(cursor, btn_y, 128, 32),
-                            Style::Outlined(Surface::Footer),
-                            enabled,
-                        );
-                    } else if restore {
-                        cursor -= 100;
-                        add(
-                            icons::RESTORE,
-                            Cow::Borrowed("Khôi phục"),
-                            Rect(cursor, btn_y, 92, 32),
-                            Style::Outlined(Surface::Footer),
-                            enabled,
-                        );
-                    }
-                    if selected {
-                        cursor -= 114;
-                        add(
-                            icons::REFRESH,
-                            Cow::Borrowed("Làm mới cache"),
-                            Rect(cursor, btn_y, 106, 32),
-                            Style::Text(Surface::Footer),
-                            enabled,
-                        );
-                    }
-                } else {
-                    // System Icons Tab (HKCU CLSID DefaultIcon)
-                    let card_w = (width - 40) / 5;
-                    let tints = [0x1f5794, 0x573894, 0x246b57, 0x424052, 0x85521f];
-                    let card_icons = [
-                        Icon::Monitor,
-                        Icon::Folder,
-                        Icon::Widgets,
-                        Icon::Restore,
-                        Icon::Icons,
-                    ];
-                    for (idx, sys) in SystemIcon::ALL.into_iter().enumerate() {
-                        add(
-                            icons::SYS_CARD_BASE + idx,
-                            Cow::Borrowed(sys.label()),
-                            Rect(left + idx as i32 * (card_w + 10), 148, card_w, 84),
-                            Style::IconTile {
-                                icon: card_icons[idx],
-                                tint_bg: tints[idx],
-                                selected: panel.selected_system == sys,
-                            },
-                            enabled,
-                        );
-                    }
-
-                    // Choose .ico button inside selected system icon detail card (y = 290)
-                    add(
-                        icons::CHOOSE,
-                        Cow::Borrowed("Chọn tệp .ico..."),
-                        Rect(left + width - 146, 290, 130, 32),
-                        Style::Tonal(Surface::Card),
-                        enabled,
-                    );
-
-                    // Imported .ico quick grid (y = 374, h = 68)
-                    if !panel.imported.is_empty() {
-                        let tiles = panel.imported.len().min(ICON_TILE_MAX);
-                        let tile_w =
-                            (width - (ICON_TILE_MAX as i32 - 1) * 10) / ICON_TILE_MAX as i32;
-                        let palette_bgs =
-                            [0x573894, 0x1f5794, 0x85521f, 0x246b57, 0x7a335c, 0x424052];
-                        for (idx, path) in panel.imported.iter().take(tiles).enumerate() {
-                            let name = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "ICO".into());
-                            let is_sel = panel.icon.as_ref() == Some(path);
-                            add(
-                                ICON_TILE_BASE + idx,
-                                Cow::Owned(name),
-                                Rect(left + idx as i32 * (tile_w + 10), 374, tile_w, 68),
-                                Style::IconTile {
-                                    icon: Icon::Icons,
-                                    tint_bg: palette_bgs[idx % palette_bgs.len()],
-                                    selected: is_sel,
-                                },
-                                enabled,
-                            );
-                        }
-                    }
-
-                    // Footer buttons for System Icons
-                    let sys_entry = panel.selected_system_entry();
-                    let can_restore_selected = sys_entry.is_some_and(|e| e.can_restore);
-                    let any_system_saved = panel.system_saved_count() > 0;
-                    let mut cursor = right_edge - 146;
-                    add(
-                        icons::SYS_APPLY,
-                        Cow::Borrowed("Áp dụng biểu tượng"),
-                        Rect(cursor, btn_y, 146, 32),
-                        Style::Filled(Surface::Footer),
-                        enabled && panel.icon.is_some(),
-                    );
-                    if can_restore_selected {
-                        cursor -= 130;
-                        add(
-                            icons::SYS_RESTORE,
-                            Cow::Borrowed("Khôi phục mục này"),
-                            Rect(cursor, btn_y, 122, 32),
-                            Style::Outlined(Surface::Footer),
-                            enabled,
-                        );
-                    }
-                    if any_system_saved {
-                        cursor -= 136;
-                        add(
-                            icons::SYS_RESTORE_ALL,
-                            Cow::Borrowed("Khôi phục tất cả"),
-                            Rect(cursor, btn_y, 128, 32),
-                            Style::Outlined(Surface::Footer),
-                            enabled,
-                        );
-                    }
-                    cursor -= 114;
-                    add(
-                        icons::SYS_REFRESH,
-                        Cow::Borrowed("Làm mới cache"),
-                        Rect(cursor, btn_y, 106, 32),
-                        Style::Text(Surface::Footer),
-                        enabled,
-                    );
-                }
-            }
-            Page::Cursors => {
-                let panel = &self.cursors;
-                let locked = self.locks().lock_individuals;
-                let editable = panel.editable(locked);
-
-                // Header right Select: Bộ con trỏ
-                add(
-                    cursors::PICK_SCHEME,
-                    Cow::Owned(format!("Bộ: {}", panel.scheme_label())),
-                    Rect(left + width - 204, 67, 204, 34),
-                    Style::SelectPill {
-                        outer: Surface::Canvas,
-                    },
-                    editable,
-                );
-
-                // 6 Visual Cursor Role Preview Cards (y = 144, h = 100)
-                let cw = (width - 50) / 6;
-                for (idx, role) in cursors::FEATURED_ROLES.into_iter().enumerate() {
-                    let custom = panel.shown().is_some_and(|s| !s.role_path(role).is_empty());
-                    add(
-                        cursors::ROLE_CARD_BASE + idx,
-                        Cow::Borrowed(role.label()),
-                        Rect(left + idx as i32 * (cw + 10), 144, cw, 100),
-                        Style::CursorCard {
-                            role,
-                            custom,
-                            selected: panel.selected_role == role,
-                        },
-                        editable,
-                    );
-                }
-
-                // Inside editor container: Role select + File picker + Reset role
-                add(
-                    cursors::PICK_ROLE,
-                    Cow::Borrowed(panel.selected_role.label()),
-                    Rect(left + width - 224, 279, 196, 34),
-                    Style::SelectPill {
-                        outer: Surface::Card,
-                    },
-                    editable,
-                );
-                add(
-                    cursors::PICK_FILE,
-                    Cow::Borrowed("Chọn tệp..."),
-                    Rect(left + width - 130, 346, 102, 32),
-                    Style::Tonal(Surface::Card),
-                    editable,
-                );
-                add(
-                    cursors::CLEAR_ROLE,
-                    Cow::Borrowed("Xóa vai trò này về mặc định"),
-                    Rect(left + width - 216, 404, 200, 32),
-                    Style::Outlined(Surface::Footer),
-                    editable,
-                );
-
-                // Footer buttons
-                let mut cursor = right_edge - 130;
-                add(
-                    cursors::APPLY,
-                    Cow::Borrowed("Áp dụng con trỏ"),
-                    Rect(cursor, btn_y, 130, 32),
-                    Style::Filled(Surface::Footer),
-                    panel.can_apply(locked),
-                );
-                cursor -= 142;
-                add(
-                    cursors::RESTORE,
-                    Cow::Borrowed("Khôi phục con trỏ"),
-                    Rect(cursor, btn_y, 134, 32),
-                    Style::Outlined(Surface::Footer),
-                    panel.can_restore(locked),
-                );
-                if panel.has_details() {
-                    cursor -= 86;
-                    add(
-                        cursors::DETAILS,
-                        Cow::Borrowed("Chi tiết"),
-                        Rect(cursor, btn_y, 78, 32),
-                        Style::Text(Surface::Footer),
-                        !panel.busy(),
-                    );
-                }
-            }
-            Page::Widgets => {
-                let clock_avail = self.clock_available();
-                add(
-                    TOGGLE_DESKTOP_MODE,
-                    Cow::Borrowed("Chế độ Desktop (AppBar cạnh trên 48px)"),
-                    Rect(left, 278, width, 54),
-                    Style::SwitchRow {
-                        icon: Icon::Widgets,
-                        on: self.desktop_mode.is_some(),
-                        note: SwitchNote::Static(
-                            "Hiển thị 3 cụm nổi lấy màu từ hình nền tĩnh, bảng Điều khiển nhanh và Tổng quan Desktop.",
-                        ),
-                        outer: Surface::Canvas,
-                        highlight_when_on: true,
-                    },
-                    desktop_mode::Mode::supported(self.build),
-                );
-                add(
-                    TOGGLE_CLOCK,
-                    Cow::Borrowed("Đồng hồ desktop"),
-                    Rect(left, 338, width, 52),
-                    Style::SwitchRow {
-                        icon: Icon::Clock,
-                        on: self.clock.is_some(),
-                        note: SwitchNote::Static(
-                            "Hiển thị ngày giờ gọn nhẹ trên desktop theo định dạng vùng Windows, tự ẩn khi bạn tắt.",
-                        ),
-                        outer: Surface::Canvas,
-                        highlight_when_on: true,
-                    },
-                    clock_avail,
-                );
-
-                // Clock customization card (y = 398, h = 98): Corner (4), Font size (3), Show date (2)
-                let corner_x = left + width - 356;
-                for (idx, corner) in ClockCorner::ALL.into_iter().enumerate() {
-                    add(
-                        CLOCK_CORNER_BASE + idx,
-                        Cow::Borrowed(corner.label()),
-                        Rect(corner_x + idx as i32 * 86, 410, 82, 27),
-                        Style::Segment {
-                            active: self.clock_config.corner == corner,
-                        },
-                        clock_avail,
-                    );
-                }
-                let size_x = left + 124;
-                for (idx, scale) in ClockScale::ALL.into_iter().enumerate() {
-                    add(
-                        CLOCK_SIZE_BASE + idx,
-                        Cow::Borrowed(scale.label()),
-                        Rect(size_x + idx as i32 * 64, 454, 60, 27),
-                        Style::Segment {
-                            active: self.clock_config.font_scale == scale,
-                        },
-                        clock_avail,
-                    );
-                }
-                add(
-                    CLOCK_DATE_ON,
-                    Cow::Borrowed("Hiện ngày"),
-                    Rect(left + width - 178, 454, 84, 27),
-                    Style::Segment {
-                        active: self.clock_config.show_date,
-                    },
-                    clock_avail,
-                );
-                add(
-                    CLOCK_DATE_OFF,
-                    Cow::Borrowed("Chỉ giờ"),
-                    Rect(left + width - 90, 454, 74, 27),
-                    Style::Segment {
-                        active: !self.clock_config.show_date,
-                    },
-                    clock_avail,
-                );
             }
             Page::Profiles => {
                 let panel = &self.profiles;
@@ -3173,18 +2040,7 @@ impl Desktop {
                         RestoreFilter::All => paint::total_restore_count(self),
                         RestoreFilter::Taskbar => paint::taskbar_restore_count(self),
                         RestoreFilter::Explorer => self.explorer.saved_count(),
-                        RestoreFilter::Start => self.start.saved_count(),
-                        RestoreFilter::Wallpaper => usize::from(self.wallpaper.restore_available()),
-                        RestoreFilter::Theme => {
-                            self.theme.restorable_settings().len()
-                                + usize::from(self.theme_pack.active())
-                        }
-                        RestoreFilter::Icons => {
-                            self.icons.rows.len() + self.icons.system_saved_count()
-                        }
-                        RestoreFilter::Cursors => {
-                            usize::from(self.cursors.view.as_ref().is_some_and(|v| v.restore))
-                        }
+                        RestoreFilter::WindowManager => self.window_manager.border_saved_count(),
                     };
                     let lbl = format!("{} ({count})", filter.label());
                     let pw = (lbl.chars().count() as i32 * 7 + 22).clamp(74, 126);
@@ -3233,6 +2089,16 @@ impl Desktop {
                     Style::Outlined(Surface::Footer),
                     !self.busy(),
                 );
+                if self.window_manager.border_can_restore() {
+                    cursor -= 166;
+                    add(
+                        RESTORE_WINDOW_BORDER,
+                        Cow::Borrowed("Khôi phục viền cửa sổ"),
+                        Rect(cursor, btn_y, 158, 32),
+                        Style::Outlined(Surface::Footer),
+                        !self.exit_after_operation,
+                    );
+                }
                 if !self.taskbar.details.is_empty() {
                     cursor -= 86;
                     add(
@@ -3491,20 +2357,8 @@ impl Desktop {
     }
 
     fn navigate(&mut self, window: HWND, page: Page) {
-        let page = if page == Page::LiveWallpaper
-            && !SHOW_HIGH_RISK_FEATURES
-            && !self.live.active()
-            && !self.live.stale
-        {
-            Page::Wallpaper
-        } else {
-            page
-        };
         let previous = self.page;
         self.page = page;
-        if page == Page::LiveWallpaper {
-            self.live.inspect();
-        }
         if matches!(
             page,
             Page::Taskbar | Page::Restore | Page::Home | Page::Search
@@ -3518,38 +2372,13 @@ impl Desktop {
             if matches!(page, Page::Explorer | Page::Restore) && self.explorer.refresh(window) {
                 self.layout(window);
             }
-            if matches!(page, Page::Start | Page::Restore) && self.start.refresh(window) {
-                self.layout(window);
-            }
-            if matches!(
-                page,
-                Page::Wallpaper | Page::Theme | Page::Cursors | Page::Restore
-            ) && self.theme_pack.refresh(window)
-            {
-                self.layout(window);
-            }
-            if matches!(
-                page,
-                Page::Wallpaper | Page::Home | Page::Widgets | Page::Restore
-            ) && !self.wallpaper.busy()
-            {
-                self.wallpaper.refresh(window);
-                self.layout(window);
-            }
             if page == Page::Profiles {
                 self.profiles.reload();
                 self.layout(window);
             }
-            if matches!(page, Page::Icons | Page::Restore) {
-                self.icons.refresh(window);
-                self.layout(window);
-            }
-            if matches!(page, Page::Theme | Page::Restore | Page::WindowManager)
-                && self.theme.refresh(window)
+            if matches!(page, Page::WindowManager | Page::Restore)
+                && self.window_manager.refresh_border(window)
             {
-                self.layout(window);
-            }
-            if matches!(page, Page::Cursors | Page::Restore) && self.cursors.refresh(window) {
                 self.layout(window);
             }
             if page == Page::Search {
@@ -3560,7 +2389,7 @@ impl Desktop {
             } else {
                 let focused_id = NAV_ITEMS
                     .iter()
-                    .find(|(_, _, candidate, _)| *candidate == page.sidebar_page())
+                    .find(|(_, _, candidate, _)| *candidate == page)
                     .map_or(SIDEBAR, |(id, _, _, _)| *id);
                 if let Some(button) = self.buttons.iter().find(|button| button.id == focused_id) {
                     // SAFETY: The selected control is visible and owned by this GUI thread.
@@ -3609,10 +2438,6 @@ impl Desktop {
             SetForegroundWindow(window);
             PostMessageW(window, REFRESH_SETTINGS, 0, 0);
         }
-        if self.page == Page::Wallpaper {
-            self.wallpaper.refresh(window);
-            self.layout(window);
-        }
     }
 
     fn start_settings(&mut self, window: HWND, action: Action) {
@@ -3624,7 +2449,11 @@ impl Desktop {
     }
 
     fn reconcile_advanced(&mut self, window: HWND) {
-        if let Some(action) = self.advanced.next_action(window, &self.taskbar) {
+        self.reconcile_advanced_for(window, advanced::Recheck::Settled);
+    }
+
+    fn reconcile_advanced_for(&mut self, window: HWND, recheck: advanced::Recheck) {
+        if let Some(action) = self.advanced.next_action(window, &self.taskbar, recheck) {
             self.start_settings(window, action);
             if !self.taskbar.busy() {
                 self.advanced.finish(action, &self.taskbar);
@@ -3711,51 +2540,6 @@ impl Desktop {
             HOME_OPEN_RESTORE_HERO | HOME_OPEN_RESTORE_FOOTER | RESTORE => {
                 self.navigate(window, Page::Restore)
             }
-            HOME_OPEN_WALLPAPER => self.navigate(window, Page::Wallpaper),
-            HOME_OPEN_THEME => self.navigate(window, Page::Theme),
-            HOME_OPEN_ICONS => self.navigate(window, Page::Icons),
-            HOME_OPEN_CURSORS => self.navigate(window, Page::Cursors),
-            WALLPAPER_TAB_STATIC => self.navigate(window, Page::Wallpaper),
-            WALLPAPER_TAB_LIVE => self.navigate(window, Page::LiveWallpaper),
-            id if self.page == Page::Wallpaper
-                && (wallpaper::COMMANDS.contains(&id) || id == WALLPAPER_PICK_FILE) =>
-            {
-                let effective_id = if id == WALLPAPER_PICK_FILE {
-                    wallpaper::PICTURE
-                } else {
-                    id
-                };
-                if (self.live.active() || self.locks().lock_individuals)
-                    && effective_id != wallpaper::DETAILS
-                    && (self.locks().lock_individuals
-                        || matches!(effective_id, wallpaper::APPLY | wallpaper::RESTORE))
-                {
-                    return;
-                }
-                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.wallpaper
-                        .command(window, button.window, effective_id, self.dark);
-                    self.layout(window);
-                }
-            }
-            ICON_TILE_BASE..=ICON_TILE_LAST if self.page == Page::Icons => {
-                if let Some(path) = self.icons.imported.get(id - ICON_TILE_BASE).cloned() {
-                    self.icons.icon = Some(path);
-                    self.icons.detail.clear();
-                    self.icons.failed = false;
-                    self.layout(window);
-                }
-            }
-            ICON_ROW_RESTORE_BASE..=ICON_ROW_RESTORE_LAST if self.page == Page::Icons => {
-                let idx = id - ICON_ROW_RESTORE_BASE;
-                if let Some(item) = self.icons.rows.get(idx).map(|r| r.item.clone()) {
-                    self.icons.current = Some(item);
-                    if let Some(button) = self.buttons.iter().find(|b| b.id == id) {
-                        self.icons.command(window, button.window, icons::RESTORE);
-                        self.layout(window);
-                    }
-                }
-            }
             id if self.page == Page::Profiles && profiles::handles_command(id) => match id {
                 profiles::SAVE_NEW => self.submit_profile_save_new(window),
                 profiles::UPDATE if !self.busy() => {
@@ -3763,13 +2547,11 @@ impl Desktop {
                         window,
                         self.build,
                         self.window_manager.config.clone(),
-                        self.clock_config,
                     );
                     self.layout(window);
                 }
                 profiles::APPLY if !self.busy() => {
-                    let theme_locked = self.locks().lock_individuals;
-                    self.profiles.start_apply(window, self.build, theme_locked);
+                    self.profiles.start_apply(window, self.build);
                     self.layout(window);
                 }
                 profiles::DELETE if !self.busy() => {
@@ -3795,17 +2577,9 @@ impl Desktop {
                 }
                 _ => {}
             },
-            id if self.page == Page::Icons && icons::handles_command(id) => {
-                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.icons.command(window, button.window, id);
-                    self.layout(window);
-                }
-            }
             window_manager::WINDOW_BORDER if self.page == Page::WindowManager => {
-                if !self.locks().lock_individuals {
-                    self.theme.toggle_title_bar_accent(window);
-                    self.layout(window);
-                }
+                self.window_manager.toggle_border(window);
+                self.layout(window);
             }
             id if self.page == Page::WindowManager && window_manager::handles_command(id) => {
                 match id {
@@ -3832,94 +2606,6 @@ impl Desktop {
                     self.explorer.command(window, button.window, id);
                     self.layout(window);
                 }
-            }
-            id if self.page == Page::Start && start::COMMANDS.contains(&id) => {
-                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.start.command(window, button.window, id);
-                    self.layout(window);
-                }
-            }
-            id if self.page == Page::Theme && theme::handles_command(id) => {
-                if self.locks().lock_individuals && id != theme::DETAILS {
-                    return;
-                }
-                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.theme.command(window, button.window, id);
-                    self.layout(window);
-                }
-            }
-            id if self.page == Page::Theme && theme_pack::COMMANDS.contains(&id) => {
-                if self.locks().lock_pack || self.theme_pack.busy() {
-                    return;
-                }
-                match id {
-                    theme_pack::PICK_FILE => self.theme_pack.pick_file(window),
-                    theme_pack::APPLY => {
-                        let selected = self.theme_pack.selected_file.clone();
-                        let name = selected
-                            .as_ref()
-                            .and_then(|path| path.file_stem())
-                            .map(|stem| stem.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "CustomizeWindows".into());
-                        self.pending_pack_apply = Some((name, selected, self.theme.draft));
-                    }
-                    theme_pack::RESTORE => {
-                        self.theme_pack.restore(window);
-                    }
-                    _ => {}
-                }
-                self.layout(window);
-            }
-            id if self.page == Page::Cursors && cursors::COMMANDS.contains(&id) => {
-                let locked_by_pack = self.locks().lock_individuals;
-                if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.cursors
-                        .command(window, button.window, id, locked_by_pack, self.dark);
-                    self.layout(window);
-                }
-            }
-            live::FILE..=LAST_RULE if self.page == Page::LiveWallpaper => {
-                match id {
-                    live::FILE | live::FOLDER => {
-                        let chosen = if id == live::FILE {
-                            live::pick_file(window)
-                        } else {
-                            live::pick_folder(window)
-                        };
-                        match chosen {
-                            Ok(Some(path)) => {
-                                self.live.source = Some(path);
-                                self.live.message.clear();
-                            }
-                            Ok(None) => {}
-                            Err(error) => self.live.message = error.to_string(),
-                        }
-                    }
-                    live::START
-                        if !self.wallpaper.busy()
-                            && !self.theme_pack.busy()
-                            && !self.exit_after_operation =>
-                    {
-                        self.live.start(window);
-                    }
-                    live::STOP => self.live.stop(window, "Đã tắt hình nền động."),
-                    live::RECOVER => self.live.recover(),
-                    live::STATIC_WALLPAPER => {
-                        self.navigate(window, Page::Wallpaper);
-                        return;
-                    }
-                    live::FIRST_RULE..=LAST_RULE => {
-                        if let Some(rule) = Rule::ALL
-                            .into_iter()
-                            .find(|rule| *rule as usize == id - live::FIRST_RULE)
-                        {
-                            self.live.rules.toggle(rule);
-                            self.live.recheck(window);
-                        }
-                    }
-                    _ => {}
-                }
-                self.layout(window);
             }
             TASKBAR_EXPANDER if self.page == Page::Taskbar => {
                 self.taskbar_advanced_expanded = !self.taskbar_advanced_expanded;
@@ -3949,27 +2635,24 @@ impl Desktop {
                 self.layout(window);
             }
             advanced::HOTKEY
-            | advanced::MAXIMIZED
+            | advanced::INTELLIGENT
+            | advanced::DODGE
             | advanced::FULLSCREEN
             | advanced::TEMPORARY_RESTORE
                 if self.page == Page::Taskbar =>
             {
                 match id {
                     advanced::HOTKEY => self.advanced.toggle_hotkey(window),
-                    advanced::MAXIMIZED | advanced::FULLSCREEN => {
-                        let rule = if id == advanced::MAXIMIZED {
-                            advanced::Rule::Maximized
-                        } else {
-                            advanced::Rule::Fullscreen
-                        };
-                        self.advanced.toggle_rule(window, &self.taskbar, rule);
-                        self.reconcile_advanced(window);
-                    }
-                    _ if self.can_restore_temporary_auto_hide() => {
+                    advanced::TEMPORARY_RESTORE if self.can_restore_temporary_auto_hide() => {
                         self.advanced.message.clear();
                         self.start_settings(window, Action::AdaptiveAutoHide(false));
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(rule) = advanced::Rule::from_command(id) {
+                            self.advanced.toggle_rule(window, &self.taskbar, rule);
+                            self.reconcile_advanced(window);
+                        }
+                    }
                 }
                 self.layout(window);
             }
@@ -3992,61 +2675,10 @@ impl Desktop {
             RESTORE_RECHECK if self.page == Page::Restore => {
                 self.navigate(window, Page::Restore);
             }
-            TOGGLE_DESKTOP_MODE if desktop_mode::Mode::supported(self.build) => {
-                if self.desktop_mode.take().is_none() {
-                    match desktop_mode::Mode::start() {
-                        Ok(mode) => self.desktop_mode = Some(mode),
-                        Err(error) => show_desktop_mode_error(window, &error.to_string()),
-                    }
-                }
-                if matches!(self.page, Page::Widgets | Page::Home | Page::Search) {
+            RESTORE_WINDOW_BORDER if self.page == Page::Restore => {
+                if self.window_manager.restore_border(window) {
                     self.layout(window);
                 }
-            }
-            TOGGLE_CLOCK if self.clock_available() => {
-                self.clock_error = None;
-                if self.clock.is_some() {
-                    self.clock = None;
-                } else {
-                    match clock::Clock::show(window, self.clock_config) {
-                        Ok(clock) => self.clock = Some(clock),
-                        Err(error) => {
-                            self.clock_error =
-                                Some(format!("Không thể mở đồng hồ desktop. {error}"));
-                            self.navigate(window, Page::Widgets);
-                            self.show(window);
-                        }
-                    }
-                }
-                self.layout(window);
-            }
-            CLOCK_CORNER_BASE..=CLOCK_CORNER_LAST
-                if self.page == Page::Widgets && self.clock_available() =>
-            {
-                if let Some(&corner) = ClockCorner::ALL.get(id - CLOCK_CORNER_BASE) {
-                    let mut cfg = self.clock_config;
-                    cfg.corner = corner;
-                    self.apply_clock_config(cfg);
-                    self.layout(window);
-                }
-            }
-            CLOCK_SIZE_BASE..=CLOCK_SIZE_LAST
-                if self.page == Page::Widgets && self.clock_available() =>
-            {
-                if let Some(&scale) = ClockScale::ALL.get(id - CLOCK_SIZE_BASE) {
-                    let mut cfg = self.clock_config;
-                    cfg.font_scale = scale;
-                    self.apply_clock_config(cfg);
-                    self.layout(window);
-                }
-            }
-            CLOCK_DATE_ON | CLOCK_DATE_OFF
-                if self.page == Page::Widgets && self.clock_available() =>
-            {
-                let mut cfg = self.clock_config;
-                cfg.show_date = id == CLOCK_DATE_ON;
-                self.apply_clock_config(cfg);
-                self.layout(window);
             }
             BACK => self.navigate(window, Page::Taskbar),
             SIDEBAR => {
@@ -4210,23 +2842,6 @@ impl Desktop {
                 return;
             }
             AppendMenuW(menu, MF_STRING, OPEN, w!("Mở CustomizeWindows"));
-            let mut clock_flags = MF_STRING;
-            if !self.clock_available() {
-                clock_flags |= MF_GRAYED;
-            }
-            if self.clock.is_some() {
-                clock_flags |= MF_CHECKED;
-            }
-            AppendMenuW(menu, clock_flags, TOGGLE_CLOCK, w!("Đồng hồ desktop"));
-            let mut mode_flags = MF_STRING;
-            if !desktop_mode::Mode::supported(self.build) {
-                mode_flags |= MF_GRAYED;
-            }
-            if self.desktop_mode.is_some() {
-                mode_flags |= MF_CHECKED;
-            }
-            AppendMenuW(menu, mode_flags, TOGGLE_DESKTOP_MODE, w!("Chế độ Desktop"));
-            AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, EXIT, w!("Thoát"));
             let mut point = POINT::default();
             GetCursorPos(&mut point);
@@ -4363,7 +2978,6 @@ unsafe extern "system" fn window_proc(
                 return true;
             };
             slot.as_mut().is_some_and(|desktop| {
-                desktop.live.stop(window, "Đã tắt hình nền động khi thoát.");
                 desktop.advanced.stop();
                 desktop.reconcile_advanced(window);
                 if desktop.busy() {
@@ -4382,63 +2996,26 @@ unsafe extern "system" fn window_proc(
         return 0;
     }
     let mut owns_state = false;
-    let mut wallpaper_conflict = None;
-    let mut theme_conflict = None;
-    let mut start_conflict = None;
+    let mut border_conflict = None;
     let mut explorer_conflict = None;
-    let mut cursors_conflict = None;
-    let mut theme_pack_conflict = None;
-    let mut pack_apply_prompt = None;
     let taskbar_created = msg != 0 && msg == TASKBAR_CREATED.get();
     let response = DESKTOP.with(|slot| {
         // Shell, paint and control APIs can dispatch messages synchronously.
         let Ok(mut slot) = slot.try_borrow_mut() else {
-            if msg == CLOCK_TIMER_FAILED {
-                DEFERRED_CLOCK_FAILURE.set(wparam);
-                return Some(0);
-            }
             if taskbar_created {
                 DEFERRED_TASKBAR_CREATED.set(true);
                 return Some(0);
             }
-            if msg == WALLPAPER_FINISHED {
-                WALLPAPER_COMPLETION_DEFERRED.set(true);
-                return Some(0);
-            }
-            if msg == ICONS_FINISHED {
-                ICONS_COMPLETION_DEFERRED.set(true);
-                return Some(0);
-            }
-            if msg == THEME_FINISHED {
-                THEME_COMPLETION_DEFERRED.set(true);
-                return Some(0);
-            }
-            if msg == START_FINISHED {
-                START_COMPLETION_DEFERRED.set(true);
+            if msg == WINDOW_BORDER_FINISHED {
+                WINDOW_BORDER_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
             if msg == EXPLORER_FINISHED {
                 EXPLORER_COMPLETION_DEFERRED.set(true);
                 return Some(0);
             }
-            if msg == CURSORS_FINISHED {
-                CURSORS_COMPLETION_DEFERRED.set(true);
-                return Some(0);
-            }
-            if msg == THEME_PACK_FINISHED {
-                THEME_PACK_COMPLETION_DEFERRED.set(true);
-                return Some(0);
-            }
             if msg == PROFILES_FINISHED {
                 PROFILES_COMPLETION_DEFERRED.set(true);
-                return Some(0);
-            }
-            if msg == LIVE_EVENT {
-                LIVE_EVENT_DEFERRED.set(true);
-                return Some(0);
-            }
-            if msg == LIVE_RECHECK {
-                LIVE_RECHECK_DEFERRED.set(true);
                 return Some(0);
             }
             if msg == ADVANCED_RECHECK || msg == SETTINGS_FINISHED {
@@ -4460,27 +3037,11 @@ unsafe extern "system" fn window_proc(
         owns_state = true;
         let desktop = slot.as_mut()?;
         match msg {
-            CLOCK_TIMER_FAILED => {
-                if desktop
-                    .clock
-                    .as_ref()
-                    .is_some_and(|clock| clock.handle() as usize == wparam)
-                {
-                    desktop.clock = None;
-                    desktop.clock_error =
-                        Some("Windows không đặt lại được hẹn giờ. Hãy bật lại đồng hồ.".into());
-                    if matches!(desktop.page, Page::Widgets | Page::Home) {
-                        desktop.layout(window);
-                    }
-                }
-                Some(0)
-            }
             WM_CREATE => {
                 desktop.tray_icon(window, true);
                 desktop.taskbar.refresh();
-                desktop.theme_pack.refresh(window);
-                desktop.wallpaper.refresh(window);
                 desktop.window_manager.attach(window);
+                desktop.window_manager.refresh_border(window);
                 Some(if desktop.layout(window) { 0 } else { -1 })
             }
             WM_CTLCOLOREDIT
@@ -4590,8 +3151,8 @@ unsafe extern "system" fn window_proc(
             }
             WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 desktop.refresh_appearance(window);
-                if matches!(desktop.page, Page::Theme | Page::WindowManager) {
-                    // SAFETY: Defer theme reads until after the system broadcast.
+                if desktop.page == Page::WindowManager {
+                    // SAFETY: Defer border reads until after the system broadcast.
                     unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
                 }
                 None
@@ -4602,16 +3163,10 @@ unsafe extern "system" fn window_proc(
                 if desktop.page == Page::Explorer && visible && desktop.explorer.refresh(window) {
                     desktop.layout(window);
                 }
-                if desktop.page == Page::Start && visible && desktop.start.refresh(window) {
-                    desktop.layout(window);
-                }
-                if matches!(desktop.page, Page::Theme | Page::WindowManager)
+                if desktop.page == Page::WindowManager
                     && visible
-                    && desktop.theme.refresh(window)
+                    && desktop.window_manager.refresh_border(window)
                 {
-                    desktop.layout(window);
-                }
-                if desktop.page == Page::Cursors && visible && desktop.cursors.refresh(window) {
                     desktop.layout(window);
                 }
                 if !desktop.taskbar.busy()
@@ -4644,60 +3199,17 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
-            WALLPAPER_FINISHED => {
-                let conflict = desktop.wallpaper.finish();
-                if let Some(mode) = &desktop.desktop_mode {
-                    mode.refresh_palette();
-                }
-                if matches!(
-                    desktop.page,
-                    Page::Wallpaper | Page::LiveWallpaper | Page::Home | Page::Widgets | Page::Restore
-                ) {
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: Defer destruction until the state borrow ends.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                } else if !desktop.exit_after_operation {
-                    wallpaper_conflict = conflict;
-                }
-                Some(0)
-            }
-            ICONS_FINISHED => {
-                desktop.icons.finish();
-                if desktop.page == Page::Icons {
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: This message defers destruction until after the state borrow.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                }
-                Some(0)
-            }
-            THEME_FINISHED => {
-                let conflict = desktop.theme.finish();
+            WINDOW_BORDER_FINISHED => {
+                let conflict = desktop.window_manager.finish_border();
                 desktop.refresh_appearance(window);
-                if matches!(desktop.page, Page::Theme | Page::Restore | Page::WindowManager) {
+                if matches!(desktop.page, Page::WindowManager | Page::Restore) {
                     desktop.layout(window);
                 }
                 if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: Defer destruction until the GUI state borrow ends.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 } else if !desktop.exit_after_operation {
-                    theme_conflict = conflict;
-                }
-                Some(0)
-            }
-            START_FINISHED => {
-                let conflict = desktop.start.finish();
-                if matches!(desktop.page, Page::Start | Page::Restore) {
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: Defer destruction until the GUI state borrow ends.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                } else if !desktop.exit_after_operation {
-                    start_conflict = conflict;
+                    border_conflict = conflict;
                 }
                 Some(0)
             }
@@ -4714,52 +3226,14 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
-            CURSORS_FINISHED => {
-                let conflict = desktop.cursors.finish();
-                if matches!(desktop.page, Page::Cursors | Page::Restore) {
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: Defer destruction until the GUI state borrow ends.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                } else if !desktop.exit_after_operation {
-                    cursors_conflict = conflict;
-                }
-                Some(0)
-            }
-            THEME_PACK_FINISHED => {
-                let conflict = desktop.theme_pack.finish();
-                desktop.refresh_appearance(window);
-                if let Some(mode) = &desktop.desktop_mode {
-                    mode.refresh_palette();
-                }
-                if matches!(
-                    desktop.page,
-                    Page::Theme | Page::Wallpaper | Page::Cursors | Page::LiveWallpaper | Page::Restore
-                        | Page::WindowManager
-                ) {
-                    if matches!(desktop.page, Page::Theme | Page::WindowManager) {
-                        desktop.theme.refresh(window);
-                    }
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: Defer destruction until the GUI state borrow ends.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                } else if !desktop.exit_after_operation {
-                    theme_pack_conflict = conflict;
-                }
-                Some(0)
-            }
             PROFILES_FINISHED => {
                 if let Some((applied_session, clear_input)) = desktop.profiles.finish() {
                     if clear_input && !desktop.profile_edit.is_null() {
                         // SAFETY: Owned child EDIT control on this GUI thread.
                         unsafe { SetWindowTextW(desktop.profile_edit, w!("")) };
                     }
-                    if let Some((wm_cfg, clk_cfg)) = applied_session {
+                    if let Some(wm_cfg) = applied_session {
                         desktop.window_manager.apply_external_config(wm_cfg);
-                        desktop.apply_clock_config(clk_cfg);
                         desktop.taskbar.refresh();
                         desktop.refresh_appearance(window);
                     }
@@ -4767,39 +3241,6 @@ unsafe extern "system" fn window_proc(
                 }
                 if desktop.exit_after_operation && !desktop.busy() {
                     // SAFETY: Defer destruction until the GUI state borrow ends.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                }
-                Some(0)
-            }
-            LIVE_EVENT => {
-                desktop.live.event(window);
-                if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper | Page::Home) {
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: Finish teardown after the owning GUI borrow ends.
-                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
-                }
-                Some(0)
-            }
-            LIVE_RECHECK | WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
-                desktop.live.recheck(window);
-                if desktop.page == Page::LiveWallpaper {
-                    desktop.layout(window);
-                }
-                if msg == WM_POWERBROADCAST {
-                    None
-                } else {
-                    Some(0)
-                }
-            }
-            WM_TIMER if wparam == LIVE_TIMER => {
-                desktop.live.timeout(window);
-                if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper) {
-                    desktop.layout(window);
-                }
-                if desktop.exit_after_operation && !desktop.busy() {
-                    // SAFETY: The owning window will decide whether it can exit after this callback.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
                 }
                 Some(0)
@@ -4816,7 +3257,6 @@ unsafe extern "system" fn window_proc(
             }
             WM_ENDSESSION if wparam != 0 => {
                 desktop.taskbar_background.stop();
-                desktop.live.stop(window, "Windows đang kết thúc phiên.");
                 desktop.advanced.stop();
                 desktop.reconcile_advanced(window);
                 None
@@ -4839,8 +3279,13 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             ADVANCED_RECHECK => {
-                if desktop.advanced.watching() && !advanced_events::debounce(window) {
-                    desktop.reconcile_advanced(window);
+                if desktop.advanced.watching() {
+                    let recheck = if advanced_events::debounce(window) {
+                        advanced::Recheck::FullscreenEntry
+                    } else {
+                        advanced::Recheck::Settled
+                    };
+                    desktop.reconcile_advanced_for(window, recheck);
                 }
                 Some(0)
             }
@@ -4850,6 +3295,12 @@ unsafe extern "system" fn window_proc(
                 desktop.reconcile_advanced(window);
                 if desktop.page == Page::Taskbar {
                     desktop.layout(window);
+                }
+                Some(0)
+            }
+            WM_TIMER if wparam == advanced_events::FULLSCREEN_TIMER => {
+                if advanced_events::finish_native_fullscreen_wait(window) {
+                    desktop.reconcile_advanced_for(window, advanced::Recheck::FullscreenFallback);
                 }
                 Some(0)
             }
@@ -4904,14 +3355,6 @@ unsafe extern "system" fn window_proc(
             }
             WM_DISPLAYCHANGE => {
                 desktop.fast.reset_contact();
-                if desktop.page == Page::Wallpaper {
-                    desktop.wallpaper.refresh(window);
-                    desktop.layout(window);
-                }
-                desktop.live.recheck(window);
-                if desktop.page == Page::LiveWallpaper {
-                    desktop.layout(window);
-                }
                 desktop.reconcile_advanced(window);
                 None
             }
@@ -4986,7 +3429,9 @@ unsafe extern "system" fn window_proc(
                 );
                 Some(1)
             }
-            WM_COMMAND if (wparam & 0xffff) == SEARCH_EDIT_ID && (wparam >> 16) == EN_CHANGE as usize => {
+            WM_COMMAND
+                if (wparam & 0xffff) == SEARCH_EDIT_ID && (wparam >> 16) == EN_CHANGE as usize =>
+            {
                 desktop.read_search_edit();
                 desktop.layout(window);
                 Some(0)
@@ -5000,7 +3445,6 @@ unsafe extern "system" fn window_proc(
                         && button.visible
                 }) {
                     desktop.command(window, id);
-                    pack_apply_prompt = desktop.pending_pack_apply.take();
                 }
                 Some(0)
             }
@@ -5038,10 +3482,7 @@ unsafe extern "system" fn window_proc(
                 desktop.taskbar_background.stop();
                 desktop.stop_fast();
                 desktop.switch_event = None;
-                desktop.live.teardown();
                 desktop.advanced.stop();
-                desktop.clock = None;
-                desktop.desktop_mode = None;
                 desktop.tray_icon(window, false);
                 // SAFETY: Release owned GDI brush/font for search EDIT control before exit.
                 unsafe {
@@ -5059,12 +3500,7 @@ unsafe extern "system" fn window_proc(
             }
             _ if taskbar_created => {
                 desktop.fast.reset_contact();
-                desktop.live.shell_restart(window);
                 desktop.tray_icon(window, true);
-                if desktop.desktop_mode.as_ref().is_some_and(|mode| !mode.shell_restart()) {
-                    desktop.desktop_mode = None;
-                    show_desktop_mode_error(window, "Windows chưa cấp lại vị trí cho thanh desktop. Bạn có thể bật lại từ khay.");
-                }
                 desktop.taskbar.refresh();
                 if !desktop.taskbar.busy() {
                     desktop.sync_taskbar_behaviors();
@@ -5081,48 +3517,17 @@ unsafe extern "system" fn window_proc(
             _ => None,
         }
     });
-    if owns_state && WALLPAPER_COMPLETION_DEFERRED.replace(false) {
-        // SAFETY: The outer dispatcher released the state borrow and still owns the window.
-        unsafe { PostMessageW(window, WALLPAPER_FINISHED, 0, 0) };
-    }
-    if owns_state && ICONS_COMPLETION_DEFERRED.replace(false) {
+    if owns_state && WINDOW_BORDER_COMPLETION_DEFERRED.replace(false) {
         // SAFETY: The outer dispatcher released the borrow and owns this window.
-        unsafe { PostMessageW(window, ICONS_FINISHED, 0, 0) };
-    }
-    if owns_state && THEME_COMPLETION_DEFERRED.replace(false) {
-        // SAFETY: The outer dispatcher released the borrow and owns this window.
-        unsafe { PostMessageW(window, THEME_FINISHED, 0, 0) };
-    }
-    if owns_state && START_COMPLETION_DEFERRED.replace(false) {
-        // SAFETY: The outer dispatcher released the borrow and owns this window.
-        unsafe { PostMessageW(window, START_FINISHED, 0, 0) };
+        unsafe { PostMessageW(window, WINDOW_BORDER_FINISHED, 0, 0) };
     }
     if owns_state && EXPLORER_COMPLETION_DEFERRED.replace(false) {
         // SAFETY: The outer dispatcher released the borrow and owns this window.
         unsafe { PostMessageW(window, EXPLORER_FINISHED, 0, 0) };
     }
-    if owns_state && CURSORS_COMPLETION_DEFERRED.replace(false) {
-        // SAFETY: The outer dispatcher released the borrow and owns this window.
-        unsafe { PostMessageW(window, CURSORS_FINISHED, 0, 0) };
-    }
-    if owns_state && THEME_PACK_COMPLETION_DEFERRED.replace(false) {
-        // SAFETY: The outer dispatcher released the borrow and owns this window.
-        unsafe { PostMessageW(window, THEME_PACK_FINISHED, 0, 0) };
-    }
     if owns_state && PROFILES_COMPLETION_DEFERRED.replace(false) {
         // SAFETY: The outer dispatcher released the borrow and owns this window.
         unsafe { PostMessageW(window, PROFILES_FINISHED, 0, 0) };
-    }
-    if owns_state {
-        // SAFETY: The outer callback released the GUI state after modal reentry.
-        unsafe {
-            if LIVE_EVENT_DEFERRED.replace(false) {
-                PostMessageW(window, LIVE_EVENT, 0, 0);
-            }
-            if LIVE_RECHECK_DEFERRED.replace(false) {
-                PostMessageW(window, LIVE_RECHECK, 0, 0);
-            }
-        }
     }
     if owns_state {
         // SAFETY: Modal callbacks have returned and the outer state borrow ended.
@@ -5133,33 +3538,13 @@ unsafe extern "system" fn window_proc(
             if DEFERRED_SETTINGS.replace(false) {
                 PostMessageW(window, SETTINGS_FINISHED, 0, 0);
             }
-            let failed_clock = DEFERRED_CLOCK_FAILURE.replace(0);
-            if failed_clock != 0 {
-                PostMessageW(window, CLOCK_TIMER_FAILED, failed_clock, 0);
-            }
             if DEFERRED_TASKBAR_CREATED.replace(false) {
                 PostMessageW(window, TASKBAR_CREATED.get(), 0, 0);
             }
         }
     }
-    if let Some(conflict) = wallpaper_conflict.filter(|_| wallpaper::confirm_restore(window)) {
-        DESKTOP.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return;
-            };
-            let Some(desktop) = slot.as_mut() else {
-                return;
-            };
-            if !desktop.exit_after_operation {
-                desktop.wallpaper.restore(window, Some(conflict));
-                if matches!(desktop.page, Page::Wallpaper | Page::LiveWallpaper) {
-                    desktop.layout(window);
-                }
-            }
-        });
-    }
-    if let Some(conflict) =
-        theme_conflict.filter(|&conflict| theme::confirm_conflict(window, conflict))
+    if let Some(conflict) = border_conflict
+        .filter(|&conflict| window_manager::confirm_border_conflict(window, conflict))
     {
         DESKTOP.with(|slot| {
             let Ok(mut slot) = slot.try_borrow_mut() else {
@@ -5169,8 +3554,10 @@ unsafe extern "system" fn window_proc(
                 return;
             };
             if !desktop.exit_after_operation
-                && desktop.theme.continue_conflict(window, conflict)
-                && matches!(desktop.page, Page::Theme | Page::WindowManager)
+                && desktop
+                    .window_manager
+                    .continue_border_conflict(window, conflict)
+                && matches!(desktop.page, Page::WindowManager | Page::Restore)
             {
                 desktop.layout(window);
             }
@@ -5189,81 +3576,6 @@ unsafe extern "system" fn window_proc(
             if !desktop.exit_after_operation
                 && desktop.explorer.continue_conflict(window, conflict)
                 && desktop.page == Page::Explorer
-            {
-                desktop.layout(window);
-            }
-        });
-    }
-    if let Some(conflict) =
-        start_conflict.filter(|conflict| start::confirm_conflict(window, conflict))
-    {
-        DESKTOP.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return;
-            };
-            let Some(desktop) = slot.as_mut() else {
-                return;
-            };
-            if !desktop.exit_after_operation
-                && desktop.start.continue_conflict(window, conflict)
-                && desktop.page == Page::Start
-            {
-                desktop.layout(window);
-            }
-        });
-    }
-    if let Some(conflict) =
-        cursors_conflict.filter(|conflict| cursors::confirm_conflict(window, conflict))
-    {
-        DESKTOP.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return;
-            };
-            let Some(desktop) = slot.as_mut() else {
-                return;
-            };
-            if !desktop.exit_after_operation
-                && desktop.cursors.continue_conflict(window, conflict)
-                && desktop.page == Page::Cursors
-            {
-                desktop.layout(window);
-            }
-        });
-    }
-    if let Some((_name, file, accent_draft)) =
-        pack_apply_prompt.filter(|(name, _, _)| theme_pack::confirm_apply_scope(window, name))
-    {
-        DESKTOP.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return;
-            };
-            let Some(desktop) = slot.as_mut() else {
-                return;
-            };
-            if !desktop.exit_after_operation && !desktop.locks().lock_pack {
-                let started = match file {
-                    Some(path) => desktop.theme_pack.apply_file(window, path),
-                    None => desktop.theme_pack.apply_current(window, accent_draft),
-                };
-                if started && desktop.page == Page::Theme {
-                    desktop.layout(window);
-                }
-            }
-        });
-    }
-    if let Some(conflict) =
-        theme_pack_conflict.filter(|_| theme_pack::confirm_restore_conflict(window))
-    {
-        DESKTOP.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return;
-            };
-            let Some(desktop) = slot.as_mut() else {
-                return;
-            };
-            if !desktop.exit_after_operation
-                && desktop.theme_pack.continue_conflict(window, conflict)
-                && desktop.page == Page::Theme
             {
                 desktop.layout(window);
             }
@@ -5454,9 +3766,6 @@ pub(super) fn run() -> io::Result<()> {
                 sidebar_palette: SidebarPalette::read(dark),
                 appearance_error: None,
                 ram_mib: paint::process_memory_mib(),
-                clock: None,
-                clock_config: clock::load_config(),
-                clock_error: None,
                 dragging_opacity: false,
                 taskbar_advanced_expanded: true,
                 taskbar_group: None,
@@ -5471,23 +3780,14 @@ pub(super) fn run() -> io::Result<()> {
                 search_selected: 0,
                 taskbar: Panel::new(Settings::new(build)),
                 explorer: explorer::Panel::new(build),
-                window_manager: window_manager::Panel::new(),
-                start: start::Panel::new(build),
-                wallpaper: wallpaper::Panel::new(super::wallpaper::supported(build)),
-                icons: icons::Panel::new(super::icons::supported(build)),
-                theme: theme::Panel::new(super::theme::supported(build)),
-                theme_pack: theme_pack::Panel::new(super::theme::supported(build)),
-                pending_pack_apply: None,
-                cursors: cursors::Panel::new(super::cursors::supported(build)),
+                window_manager: window_manager::Panel::new(build),
                 profiles: profiles::Panel::new(),
-                live: LiveController::new(build),
                 advanced: advanced::Advanced::new(build),
                 taskbar_background: taskbar_background::Background::new(build),
                 fast: FastReveal::new(build),
                 switch_event: None,
                 exit_after_operation: false,
                 tray: false,
-                desktop_mode: None,
                 minimize_attention: false,
                 buttons: Vec::new(),
                 layout_scale: 0.0,
@@ -5551,8 +3851,7 @@ pub(super) fn run() -> io::Result<()> {
                 0 => return Ok(()),
                 _ if handle_global_shortcut(window, &message) => {}
                 _ if !(WM_KEYFIRST..=WM_KEYLAST).contains(&message.message)
-                    || (!desktop_mode::dialog_message(&message)
-                        && IsDialogMessageW(window, &message) == 0) =>
+                    || IsDialogMessageW(window, &message) == 0 =>
                 {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -5561,19 +3860,6 @@ pub(super) fn run() -> io::Result<()> {
             }
         }
     }
-}
-
-fn show_desktop_mode_error(window: HWND, error: &str) {
-    let text: Vec<_> = error.encode_utf16().chain([0]).collect();
-    // SAFETY: The main window and terminated message text stay live during the dialog.
-    unsafe {
-        MessageBoxW(
-            window,
-            text.as_ptr(),
-            w!("Chế độ Desktop"),
-            MB_OK | MB_ICONERROR,
-        )
-    };
 }
 
 fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
@@ -5593,7 +3879,7 @@ fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
 mod tests {
     use super::{
         CAPTION_HEIGHT, HEIGHT, Instance, NAV_GROUPS, NAV_ITEMS, NAV_ROW_HEIGHT, WIDTH, io,
-        maximize_box, wallpaper,
+        maximize_box,
     };
 
     #[test]
@@ -5605,16 +3891,6 @@ mod tests {
             assert!(
                 super::taskbar_advanced_bottom(true, Some(group)) < footer,
                 "{label} overlaps the footer when expanded",
-            );
-        }
-    }
-
-    #[test]
-    fn wallpaper_controls_do_not_share_ids_with_the_sidebar() {
-        for &(id, label, _, _) in NAV_ITEMS {
-            assert!(
-                !wallpaper::COMMANDS.contains(&id),
-                "Sidebar item {label} shares control ID {id} with the wallpaper page"
             );
         }
     }

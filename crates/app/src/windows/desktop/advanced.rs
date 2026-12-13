@@ -2,28 +2,53 @@ use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::Setting;
 use windows_sys::Win32::Foundation::HWND;
 
-use crate::windows::advanced_events::{Foreground, Shortcut, Watch, foreground};
+use crate::windows::advanced_events::{
+    Foreground, Shortcut, Watch, allow_native_fullscreen, foreground, fullscreen_pending,
+};
+use crate::windows::reveal::fullscreen_already_covers_taskbar;
 
 use super::taskbar::{Action, Panel};
 
 pub(super) const HOTKEY: usize = 205;
-pub(super) const MAXIMIZED: usize = 206;
+pub(super) const INTELLIGENT: usize = 206;
 pub(super) const FULLSCREEN: usize = 207;
 pub(super) const TEMPORARY_RESTORE: usize = 208;
+pub(super) const DODGE: usize = 210;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recheck {
+    Settled,
+    FullscreenEntry,
+    FullscreenFallback,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Rule {
-    Maximized,
+    Intelligent,
     Fullscreen,
+    Dodge,
+}
+
+impl Rule {
+    pub(super) fn from_command(id: usize) -> Option<Self> {
+        match id {
+            INTELLIGENT => Some(Self::Intelligent),
+            FULLSCREEN => Some(Self::Fullscreen),
+            DODGE => Some(Self::Dodge),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct Advanced {
     pub supported: bool,
     shortcut: Option<Shortcut>,
     watch: Option<Watch>,
-    maximized: bool,
+    intelligent: bool,
     fullscreen: bool,
+    dodge: bool,
     requested: Option<bool>,
+    hidden_for: Option<HWND>,
     release: bool,
     pub message: String,
 }
@@ -35,9 +60,11 @@ impl Advanced {
                 && super::super::native_x64().unwrap_or(false),
             shortcut: None,
             watch: None,
-            maximized: false,
+            intelligent: false,
             fullscreen: false,
+            dodge: false,
             requested: None,
+            hidden_for: None,
             release: false,
             message: String::new(),
         }
@@ -53,8 +80,9 @@ impl Advanced {
 
     pub(super) fn rule(&self, rule: Rule) -> bool {
         match rule {
-            Rule::Maximized => self.maximized,
+            Rule::Intelligent => self.intelligent,
             Rule::Fullscreen => self.fullscreen,
+            Rule::Dodge => self.dodge,
         }
     }
 
@@ -105,21 +133,43 @@ impl Advanced {
             }
         }
         match rule {
-            Rule::Maximized => self.maximized = !self.maximized,
+            Rule::Intelligent => self.intelligent = !self.intelligent,
             Rule::Fullscreen => self.fullscreen = !self.fullscreen,
+            Rule::Dodge => self.dodge = !self.dodge,
         }
         self.message.clear();
-        if !self.maximized && !self.fullscreen {
+        if !self.intelligent && !self.fullscreen && !self.dodge {
             self.stop_rules();
         }
     }
 
-    fn preferred(&self, window: HWND) -> Option<bool> {
-        match foreground(window) {
-            Foreground::Maximized => Some(self.maximized),
-            Foreground::Fullscreen => Some(self.fullscreen),
+    fn preferred(&self, current: Foreground, recheck: Recheck) -> Option<bool> {
+        let preferred = match current {
+            Foreground::Window {
+                maximized,
+                fullscreen,
+                overlaps_taskbar,
+                ..
+            } => Some(
+                (self.intelligent && (maximized || fullscreen))
+                    || (self.fullscreen && fullscreen)
+                    || (self.dodge && overlaps_taskbar),
+            ),
             Foreground::Ordinary => Some(false),
-            Foreground::Taskbar => None,
+            Foreground::Taskbar { source_unavailable } => source_unavailable.then_some(false),
+        };
+        match recheck {
+            Recheck::Settled => preferred,
+            Recheck::FullscreenEntry | Recheck::FullscreenFallback => preferred.filter(|hide| {
+                *hide
+                    && matches!(
+                        current,
+                        Foreground::Window {
+                            fullscreen: true,
+                            ..
+                        }
+                    )
+            }),
         }
     }
 
@@ -129,7 +179,11 @@ impl Advanced {
         }
         if !panel.available(Setting::AutoHide)
             || self.release
-            || (self.watching() && self.preferred(window) == Some(true))
+            || (self.watching()
+                && self.preferred(
+                    foreground(window, self.dodge, false, self.hidden_for),
+                    Recheck::Settled,
+                ) == Some(true))
         {
             self.message =
                 "Tự ẩn đang do quy tắc hoặc mốc tạm thời giữ. Tắt quy tắc hoặc khôi phục trước."
@@ -140,7 +194,12 @@ impl Advanced {
         Some(Action::ToggleAutoHide)
     }
 
-    pub(super) fn next_action(&mut self, window: HWND, panel: &Panel) -> Option<Action> {
+    pub(super) fn next_action(
+        &mut self,
+        window: HWND,
+        panel: &Panel,
+        recheck: Recheck,
+    ) -> Option<Action> {
         if panel.busy() || !self.supported {
             return None;
         }
@@ -163,11 +222,43 @@ impl Advanced {
         if !self.watching() || !panel.auto_hide_available() {
             return None;
         }
-        let desired = self.preferred(window)?;
+        if recheck != Recheck::Settled && self.requested == Some(true) {
+            return None;
+        }
+        let current = foreground(
+            window,
+            self.dodge,
+            recheck != Recheck::Settled,
+            self.hidden_for,
+        );
+        let desired = self.preferred(current, recheck)?;
         if self.requested == Some(desired) {
+            if desired {
+                self.hidden_for = current.window();
+            }
+            return None;
+        }
+        // Explorer can put the taskbar behind the fullscreen window itself.
+        // Leave native settings alone when the taskbar is already covered.
+        if desired
+            && matches!(
+                current,
+                Foreground::Window {
+                    fullscreen: true,
+                    ..
+                }
+            )
+            && !panel.auto_hide()
+            && panel.adaptive_readable()
+            && !panel.adaptive_saved()
+            && (fullscreen_already_covers_taskbar()
+                || fullscreen_pending()
+                || (recheck != Recheck::FullscreenFallback && allow_native_fullscreen(window)))
+        {
             return None;
         }
         self.requested = Some(desired);
+        self.hidden_for = current.window().filter(|_| desired);
         (desired || panel.adaptive_saved()).then_some(Action::AdaptiveAutoHide(desired))
     }
 
@@ -183,13 +274,126 @@ impl Advanced {
         if self.watch.take().is_some() {
             self.release = true;
         }
-        self.maximized = false;
+        self.intelligent = false;
         self.fullscreen = false;
+        self.dodge = false;
         self.requested = None;
+        self.hidden_for = None;
     }
 
     pub(super) fn stop(&mut self) {
         self.shortcut = None;
         self.stop_rules();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Recheck::{FullscreenEntry, FullscreenFallback, Settled};
+    use super::{Advanced, Foreground};
+
+    #[test]
+    fn intelligent_and_dodge_rules_use_distinct_conditions() {
+        let mut advanced = Advanced::new(None);
+        let maximized = Foreground::Window {
+            hwnd: std::ptr::null_mut(),
+            maximized: true,
+            fullscreen: false,
+            overlaps_taskbar: false,
+        };
+        let overlapping = Foreground::Window {
+            hwnd: std::ptr::null_mut(),
+            maximized: false,
+            fullscreen: false,
+            overlaps_taskbar: true,
+        };
+        let fullscreen = Foreground::Window {
+            hwnd: std::ptr::null_mut(),
+            maximized: false,
+            fullscreen: true,
+            overlaps_taskbar: false,
+        };
+        advanced.intelligent = true;
+        assert_eq!(advanced.preferred(maximized, Settled), Some(true));
+        assert_eq!(advanced.preferred(fullscreen, Settled), Some(true));
+        assert_eq!(advanced.preferred(overlapping, Settled), Some(false));
+        advanced.dodge = true;
+        assert_eq!(advanced.preferred(maximized, Settled), Some(true));
+        assert_eq!(advanced.preferred(overlapping, Settled), Some(true));
+        advanced.intelligent = false;
+        assert_eq!(advanced.preferred(maximized, Settled), Some(false));
+        assert_eq!(advanced.preferred(overlapping, Settled), Some(true));
+        assert_eq!(
+            advanced.preferred(Foreground::Ordinary, Settled),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn taskbar_focus_releases_temporary_hide_after_its_source_is_minimized() {
+        let advanced = Advanced::new(None);
+        let taskbar_with_active_source = Foreground::Taskbar {
+            source_unavailable: false,
+        };
+        let taskbar_after_minimize = Foreground::Taskbar {
+            source_unavailable: true,
+        };
+        assert_eq!(
+            advanced.preferred(taskbar_with_active_source, Settled),
+            None
+        );
+        assert_eq!(
+            advanced.preferred(taskbar_after_minimize, Settled),
+            Some(false)
+        );
+        assert_eq!(
+            advanced.preferred(taskbar_after_minimize, FullscreenEntry),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_fullscreen_hide_request_bypasses_the_settle_timer() {
+        let mut advanced = Advanced::new(None);
+        let fullscreen = Foreground::Window {
+            hwnd: std::ptr::null_mut(),
+            maximized: false,
+            fullscreen: true,
+            overlaps_taskbar: true,
+        };
+        let maximized = Foreground::Window {
+            hwnd: std::ptr::null_mut(),
+            maximized: true,
+            fullscreen: false,
+            overlaps_taskbar: false,
+        };
+        assert_eq!(advanced.preferred(fullscreen, FullscreenEntry), None);
+        advanced.intelligent = true;
+        assert_eq!(advanced.preferred(fullscreen, FullscreenEntry), Some(true));
+        assert_eq!(advanced.preferred(maximized, FullscreenEntry), None);
+        assert_eq!(
+            advanced.preferred(Foreground::Ordinary, FullscreenEntry),
+            None
+        );
+        assert_eq!(
+            advanced.preferred(
+                Foreground::Taskbar {
+                    source_unavailable: false
+                },
+                FullscreenEntry
+            ),
+            None
+        );
+        advanced.intelligent = false;
+        advanced.fullscreen = true;
+        assert_eq!(advanced.preferred(fullscreen, FullscreenEntry), Some(true));
+        assert_eq!(
+            advanced.preferred(fullscreen, FullscreenFallback),
+            Some(true)
+        );
+        assert_eq!(advanced.preferred(maximized, FullscreenFallback), None);
+        advanced.fullscreen = false;
+        advanced.dodge = true;
+        assert_eq!(advanced.preferred(fullscreen, FullscreenEntry), Some(true));
     }
 }

@@ -1,21 +1,13 @@
 //! Local configuration profiles capturing safe personalization settings across modules.
 use std::io;
 
-use crate::clock::{ClockConfig, Corner as ClockCorner, FontScale as ClockScale};
 use crate::explorer_settings::{Setting as ExplorerSetting, Value as ExplorerValue};
 use crate::setting_tx::Value as TxValue;
-use crate::start_settings::{Setting as StartSetting, Value as StartValue};
 use crate::taskbar_settings::{Setting as TaskbarSetting, Value as TaskbarValue};
 use crate::window_manager::Config as WindowManagerConfig;
 
 pub const MAX_PROFILES: usize = 24;
 pub const MAX_NAME_CHARS: usize = 48;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProfileAccent {
-    Auto,
-    Rgb(u32),
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
@@ -24,13 +16,7 @@ pub struct Profile {
     pub updated_at: String,
     pub taskbar: Vec<(TaskbarSetting, TaskbarValue)>,
     pub explorer: Vec<(ExplorerSetting, ExplorerValue)>,
-    pub start: Vec<(StartSetting, StartValue)>,
-    pub theme_apps_light: Option<bool>,
-    pub theme_system_light: Option<bool>,
-    pub theme_title_bar_accent: Option<bool>,
-    pub theme_accent: Option<ProfileAccent>,
     pub window_manager: WindowManagerConfig,
-    pub clock: ClockConfig,
 }
 
 impl Profile {
@@ -42,23 +28,7 @@ impl Profile {
         if !self.explorer.is_empty() {
             parts.push(format!("Explorer ({})", self.explorer.len()));
         }
-        if !self.start.is_empty() {
-            parts.push(format!("Start ({})", self.start.len()));
-        }
-        if self.theme_apps_light.is_some()
-            || self.theme_system_light.is_some()
-            || self.theme_title_bar_accent.is_some()
-            || self.theme_accent.is_some()
-        {
-            let mode = match self.theme_apps_light {
-                Some(true) => "Sáng",
-                Some(false) => "Tối",
-                None => "Chủ đề",
-            };
-            parts.push(mode.to_string());
-        }
         parts.push(format!("Cửa sổ {}%", self.window_manager.width_percent));
-        parts.push(format!("Đồng hồ {}", self.clock.corner.label()));
         parts.join(" · ")
     }
 }
@@ -164,30 +134,6 @@ pub fn encode_profiles(profiles: &[Profile]) -> String {
                 encode_tx_value(value)
             ));
         }
-        for &(setting, value) in &profile.start {
-            lines.push(format!(
-                "start.{}={}",
-                setting.key_name(),
-                encode_tx_value(value)
-            ));
-        }
-        if let Some(light) = profile.theme_apps_light {
-            lines.push(format!("theme.apps_light={}", encode_bool(light)));
-        }
-        if let Some(light) = profile.theme_system_light {
-            lines.push(format!("theme.system_light={}", encode_bool(light)));
-        }
-        if let Some(tb) = profile.theme_title_bar_accent {
-            lines.push(format!("theme.title_bar_accent={}", encode_bool(tb)));
-        }
-        if let Some(accent) = profile.theme_accent {
-            match accent {
-                ProfileAccent::Auto => lines.push("theme.accent=auto".into()),
-                ProfileAccent::Rgb(rgb) => {
-                    lines.push(format!("theme.accent=#{:06x}", rgb & 0xff_ffff));
-                }
-            }
-        }
         let wm = profile.window_manager.clone().normalized();
         lines.push(format!(
             "wm.auto_resize_center={}",
@@ -208,15 +154,6 @@ pub fn encode_profiles(profiles: &[Profile]) -> String {
         for exc in wm.exceptions {
             lines.push(format!("wm.exception={exc}"));
         }
-        lines.push(format!("clock.corner={}", profile.clock.corner.key()));
-        lines.push(format!(
-            "clock.font_scale={}",
-            profile.clock.font_scale.key()
-        ));
-        lines.push(format!(
-            "clock.show_date={}",
-            encode_bool(profile.clock.show_date)
-        ));
     }
     lines.push(String::new());
     lines.join("\n")
@@ -265,16 +202,10 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
                         updated_at: String::new(),
                         taskbar: Vec::new(),
                         explorer: Vec::new(),
-                        start: Vec::new(),
-                        theme_apps_light: None,
-                        theme_system_light: None,
-                        theme_title_bar_accent: None,
-                        theme_accent: None,
                         window_manager: WindowManagerConfig {
                             exceptions: Vec::new(),
                             ..WindowManagerConfig::default()
                         },
-                        clock: ClockConfig::default(),
                     },
                     false,
                 ));
@@ -291,20 +222,6 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
         match key {
             "name" => prof.name = validate_name(value).map_err(invalid_data)?,
             "updated_at" => prof.updated_at = value.to_string(),
-            "theme.apps_light" => prof.theme_apps_light = Some(decode_bool(value)?),
-            "theme.system_light" => prof.theme_system_light = Some(decode_bool(value)?),
-            "theme.title_bar_accent" => prof.theme_title_bar_accent = Some(decode_bool(value)?),
-            "theme.accent" => {
-                prof.theme_accent = Some(if value == "auto" {
-                    ProfileAccent::Auto
-                } else if let Some(hex) = value.strip_prefix('#') {
-                    let rgb = u32::from_str_radix(hex, 16)
-                        .map_err(|_| invalid_data("Mã màu nhấn trong hồ sơ không hợp lệ."))?;
-                    ProfileAccent::Rgb(rgb & 0xff_ffff)
-                } else {
-                    return Err(invalid_data("Màu nhấn trong hồ sơ không hợp lệ."));
-                });
-            }
             "wm.auto_resize_center" => prof.window_manager.auto_resize_center = decode_bool(value)?,
             "wm.width_percent" => {
                 prof.window_manager.width_percent = value
@@ -332,15 +249,6 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
                 *saw_explicit = true;
                 prof.window_manager.exceptions.push(value.to_string());
             }
-            "clock.corner" => {
-                prof.clock.corner = ClockCorner::from_key(value)
-                    .ok_or_else(|| invalid_data("Vị trí đồng hồ trong hồ sơ không hợp lệ."))?;
-            }
-            "clock.font_scale" => {
-                prof.clock.font_scale = ClockScale::from_key(value)
-                    .ok_or_else(|| invalid_data("Cỡ chữ đồng hồ trong hồ sơ không hợp lệ."))?;
-            }
-            "clock.show_date" => prof.clock.show_date = decode_bool(value)?,
             other => {
                 if let Some(sub) = other.strip_prefix("taskbar.") {
                     if let Some(setting) = TaskbarSetting::from_key(sub) {
@@ -350,11 +258,8 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
                     if let Some(setting) = ExplorerSetting::from_key(sub) {
                         prof.explorer.push((setting, decode_tx_value(value)?));
                     }
-                } else if let Some(sub) = other.strip_prefix("start.") {
-                    if let Some(setting) = StartSetting::from_key(sub) {
-                        prof.start.push((setting, decode_tx_value(value)?));
-                    }
                 }
+                // Ignore legacy start.*, theme.*, and clock.* entries from older profile files.
             }
         }
     }
@@ -384,13 +289,7 @@ mod tests {
             updated_at: "2026-12-13 10:00".into(),
             taskbar: vec![],
             explorer: vec![],
-            start: vec![],
-            theme_apps_light: None,
-            theme_system_light: None,
-            theme_title_bar_accent: None,
-            theme_accent: None,
             window_manager: WindowManagerConfig::default(),
-            clock: ClockConfig::default(),
         };
         assert_eq!(p1.id, "work-mode");
         assert_eq!(make_unique_id("Work Mode", &[p1]), "work-mode-2");
@@ -417,11 +316,6 @@ mod tests {
                     (ExplorerSetting::ShowExtensions, ExplorerValue::On),
                     (ExplorerSetting::LaunchTo, ExplorerValue::Number(1)),
                 ],
-                start: vec![(StartSetting::Layout, StartValue::Number(1))],
-                theme_apps_light: Some(false),
-                theme_system_light: Some(false),
-                theme_title_bar_accent: Some(true),
-                theme_accent: Some(ProfileAccent::Rgb(0x0078d6)),
                 window_manager: WindowManagerConfig {
                     auto_resize_center: true,
                     width_percent: 85,
@@ -431,11 +325,6 @@ mod tests {
                     smart_maximize_hotkey: true,
                     exceptions: vec!["obs64.exe".into()],
                 },
-                clock: ClockConfig {
-                    corner: ClockCorner::BottomRight,
-                    font_scale: ClockScale::Large,
-                    show_date: false,
-                },
             },
             Profile {
                 id: "tap-trung".into(),
@@ -443,16 +332,10 @@ mod tests {
                 updated_at: "2026-12-13 11:00".into(),
                 taskbar: vec![(TaskbarSetting::AutoHide, TaskbarValue::On)],
                 explorer: vec![],
-                start: vec![],
-                theme_apps_light: Some(true),
-                theme_system_light: Some(false),
-                theme_title_bar_accent: Some(false),
-                theme_accent: Some(ProfileAccent::Auto),
                 window_manager: WindowManagerConfig {
                     exceptions: Vec::new(),
                     ..WindowManagerConfig::default()
                 },
-                clock: ClockConfig::default(),
             },
         ];
 
@@ -461,5 +344,10 @@ mod tests {
         assert_eq!(decoded, profiles);
         assert!(decoded[1].window_manager.exceptions.is_empty());
         assert!(decode_profiles("CORRUPT").is_err());
+
+        let legacy = "CWPR1\n[profile:old]\nname=Cu\nupdated_at=2026-12-13\nstart.layout=num:1\ntheme.apps_light=0\nclock.corner=bottom_right\n";
+        let decoded_legacy = decode_profiles(legacy).unwrap();
+        assert_eq!(decoded_legacy.len(), 1);
+        assert_eq!(decoded_legacy[0].id, "old");
     }
 }

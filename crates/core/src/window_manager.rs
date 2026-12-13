@@ -1,6 +1,24 @@
 //! Core geometry, eligibility rules, and versioned persistence for Smart Window Manager.
-use std::collections::HashSet;
 use std::io;
+
+use crate::setting_tx::{SettingSpec, Value};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BorderSetting;
+
+impl SettingSpec for BorderSetting {
+    fn index(self) -> usize {
+        0
+    }
+
+    fn accepts(self, value: Value) -> bool {
+        matches!(value, Value::Off | Value::On | Value::Missing)
+    }
+
+    fn invalid_message() -> &'static str {
+        "Giá trị viền cửa sổ ứng dụng không hợp lệ"
+    }
+}
 
 pub const NEAR_FULL_PERCENT: u8 = 98;
 pub const DEFAULT_PERCENT: u8 = NEAR_FULL_PERCENT;
@@ -187,18 +205,9 @@ impl WindowCandidate<'_> {
     }
 }
 
-/// Returns true only when a newly shown window satisfies all safety rules:
-/// visible, resizable, top-level, non-dialog, non-fullscreen, not excluded,
-/// and never previously managed (so user manual drags/resizes are preserved).
-pub fn should_manage(
-    candidate: &WindowCandidate<'_>,
-    config: &Config,
-    handled_hwnds: &HashSet<usize>,
-) -> bool {
+/// Checks eligibility after the caller has identified a newly created window's first show.
+pub fn should_manage(candidate: &WindowCandidate<'_>, config: &Config) -> bool {
     if !config.auto_resize_center || candidate.hwnd == 0 {
-        return false;
-    }
-    if handled_hwnds.contains(&candidate.hwnd) {
         return false;
     }
     if !candidate.visible
@@ -441,34 +450,29 @@ mod tests {
     }
 
     #[test]
-    fn eligibility_skips_fullscreen_dialogs_excluded_and_handled() {
+    fn eligibility_skips_fullscreen_dialogs_excluded_and_fixed() {
         let config = Config {
             auto_resize_center: true,
             ..Config::default()
         };
-        let mut handled = HashSet::new();
         let ok = sample_candidate("notepad.exe");
-        assert!(should_manage(&ok, &config, &handled));
-
-        handled.insert(ok.hwnd);
-        assert!(!should_manage(&ok, &config, &handled));
-        handled.clear();
+        assert!(should_manage(&ok, &config));
 
         let excluded = sample_candidate("Taskmgr.exe");
-        assert!(!should_manage(&excluded, &config, &handled));
+        assert!(!should_manage(&excluded, &config));
 
         let mut fullscreen = sample_candidate("game.exe");
-        assert!(should_manage(&fullscreen, &config, &handled));
+        assert!(should_manage(&fullscreen, &config));
         fullscreen.rect = fullscreen.monitor_rect;
-        assert!(!should_manage(&fullscreen, &config, &handled));
+        assert!(!should_manage(&fullscreen, &config));
 
         let mut dialog = sample_candidate("notepad.exe");
         dialog.popup_or_dialog = true;
-        assert!(!should_manage(&dialog, &config, &handled));
+        assert!(!should_manage(&dialog, &config));
 
         let mut fixed = sample_candidate("calc.exe");
         fixed.resizable = false;
-        assert!(!should_manage(&fixed, &config, &handled));
+        assert!(!should_manage(&fixed, &config));
     }
 
     #[test]

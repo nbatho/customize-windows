@@ -1,22 +1,15 @@
 mod advanced_events;
-mod cursors;
 mod desktop;
 mod explorer_settings;
-mod icons;
 mod journal;
-mod live_wallpaper;
 mod profiles;
 mod registry;
 mod reveal;
 mod shell;
-mod start_settings;
 mod switch_event;
 mod taskbar_background;
 mod taskbar_settings;
 mod taskbar_xaml_protocol;
-mod theme;
-mod theme_pack;
-mod wallpaper;
 mod window_manager;
 
 use std::cell::RefCell;

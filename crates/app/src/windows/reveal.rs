@@ -4,8 +4,10 @@ use std::ptr::{null, null_mut};
 
 use customize_windows_core::taskbar::{
     EdgeContact, Point, Rect, WindowsBuild, hidden_taskbar_at, hidden_taskbar_edge,
+    taskbar_footprint,
 };
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
     MonitorFromWindow,
@@ -20,11 +22,13 @@ use windows_sys::Win32::UI::Input::{
     GetRegisteredRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
     RegisterRawInputDevices,
 };
-use windows_sys::Win32::UI::Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
+use windows_sys::Win32::UI::Shell::{
+    ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GWL_STYLE, GetClassNameW, GetForegroundWindow,
-    GetPhysicalCursorPos, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsZoomed,
-    PostMessageW, WM_TIMER, WS_CAPTION,
+    FindWindowExW, FindWindowW, GA_ROOT, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetPhysicalCursorPos, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsZoomed, PostMessageW, WM_TIMER, WS_CAPTION, WindowFromPoint,
 };
 use windows_sys::w;
 
@@ -155,22 +159,127 @@ fn fullscreen_window(foreground: HWND, monitor: Rect, tray: HWND) -> bool {
     window_rect(foreground).is_some_and(|bounds| bounds.covers(monitor))
 }
 
-pub(super) fn foreground_fullscreen() -> bool {
-    // SAFETY: This only queries the currently active window.
-    is_fullscreen(unsafe { GetForegroundWindow() })
-}
-
 pub(super) fn is_fullscreen(window: HWND) -> bool {
     window_monitor_bounds(window)
         .is_some_and(|monitor| fullscreen_window(window, monitor, taskbar()))
 }
 
-fn hidden_tray(main: HWND, is_hidden_here: impl Fn(Rect) -> bool) -> Option<HWND> {
+pub(super) fn fullscreen_already_covers_taskbar() -> bool {
+    // SAFETY: This is a read of the active window on the current desktop.
+    let target = unsafe { GetForegroundWindow() };
+    let Some(monitor) = window_monitor_bounds(target) else {
+        return false;
+    };
+    let tray = taskbar();
+    if tray.is_null() || !fullscreen_window(target, monitor, tray) {
+        return false;
+    }
+    let Some(area) = taskbar_area(monitor) else {
+        return false;
+    };
+    let width = area.right - area.left;
+    let height = area.bottom - area.top;
+    let covers = [1, 2, 3].into_iter().all(|quarter| {
+        let point = POINT {
+            x: area.left + width * quarter / 4,
+            y: area.top + height * quarter / 4,
+        };
+        // SAFETY: Hit-testing a screen point does not activate it. Query the
+        // root only when hit-testing returned a window.
+        let top = unsafe { WindowFromPoint(point) };
+        !top.is_null() && unsafe { GetAncestor(top, GA_ROOT) } == target
+    });
+    // SAFETY: Reject a result sampled while the foreground window was changing.
+    covers && unsafe { GetForegroundWindow() } == target
+}
+
+fn taskbar_area(monitor: Rect) -> Option<Rect> {
+    let tray = taskbar();
+    if tray.is_null() {
+        return None;
+    }
+    let mut position = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: tray,
+        ..APPBARDATA::default()
+    };
+    // SAFETY: The taskbar HWND is borrowed, and the sized AppBar structure is
+    // writable until the position query returns.
+    let primary = (unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut position) } != 0)
+        .then(|| taskbar_footprint(monitor, from_rect(position.rc)))
+        .flatten();
+    let docked = |bar| taskbar_footprint(monitor, bar);
+    primary.or_else(|| {
+        matching_tray(tray, |bar| docked(bar).is_some())
+            .and_then(window_rect)
+            .and_then(docked)
+    })
+}
+
+pub(super) fn overlaps_taskbar(window: HWND) -> bool {
+    let Some(footprint) = window_monitor_bounds(window).and_then(taskbar_area) else {
+        return false;
+    };
+
+    let mut frame = RECT::default();
+    // SAFETY: This attribute writes exactly one RECT in physical pixels. The
+    // visible frame excludes invisible resize borders that can cross the edge.
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut frame as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    let frame = if result >= 0 {
+        Some(from_rect(frame))
+    } else {
+        window_rect(window)
+    };
+    frame.is_some_and(|frame| frame.intersection(footprint).is_some())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires interactive Explorer and isolated LOCALAPPDATA"]
+fn dodge_keeps_the_same_footprint_during_native_auto_hide() {
+    use super::taskbar_settings::{LockedSettings, Settings, temporary_auto_hide_saved};
+    use customize_windows_core::taskbar_settings::{Setting, Value};
+
+    assert_eq!(
+        std::env::var_os("CUSTOMIZE_WINDOWS_TASKBAR_DODGE_QA_PROFILE"),
+        std::env::var_os("LOCALAPPDATA"),
+        "Pass the isolated test profile in both variables"
+    );
+    assert!(std::env::var_os("CUSTOMIZE_WINDOWS_TASKBAR_DODGE_QA_PROFILE").is_some());
+    assert!(!temporary_auto_hide_saved().unwrap());
+    let monitor = window_monitor_bounds(taskbar()).expect("interactive primary taskbar");
+    let original_area = taskbar_area(monitor).expect("primary taskbar footprint");
+    let settings = Settings::new(Some(windows_build().unwrap()));
+    let original_value = settings.read(Setting::AutoHide).unwrap();
+    let (locked, _) = LockedSettings::open(settings).unwrap();
+
+    let applied = locked.adaptive_auto_hide(true);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let hidden_value = settings.read(Setting::AutoHide);
+    let hidden_area = taskbar_area(monitor);
+    let restored = locked.adaptive_auto_hide(false);
+
+    restored.unwrap();
+    assert_eq!(settings.read(Setting::AutoHide).unwrap(), original_value);
+    assert!(!temporary_auto_hide_saved().unwrap());
+    applied.unwrap();
+    assert_eq!(hidden_value.unwrap(), Value::On);
+    assert_eq!(hidden_area, Some(original_area));
+}
+
+fn matching_tray(main: HWND, appears_here: impl Fn(Rect) -> bool) -> Option<HWND> {
     let owner = process_id(main);
     if owner == 0 {
         return None;
     }
-    let matches = |window| window_rect(window).is_some_and(&is_hidden_here);
+    let matches = |window| window_rect(window).is_some_and(&appears_here);
     let mut selected = matches(main).then_some(main);
     let mut previous = null_mut();
     loop {
@@ -283,7 +392,7 @@ fn request_reveal(
     if fullscreen_window(foreground, monitor, tray) {
         return Ok(Attempt::Fullscreen);
     }
-    let Some(hidden) = hidden_tray(tray, matches) else {
+    let Some(hidden) = matching_tray(tray, matches) else {
         return Ok(Attempt::NoHiddenTaskbar);
     };
     // The prototype uses this shell timer notification only on the selected lab build.
@@ -315,7 +424,7 @@ pub(super) fn hidden_after_minimize(window: HWND) -> bool {
     // SAFETY: Read the newly foreground window without changing its activation.
     let foreground = unsafe { GetForegroundWindow() };
     !fullscreen_window(foreground, bounds, tray)
-        && hidden_tray(tray, |bar| hidden_taskbar_edge(bounds, bar).is_some()).is_some()
+        && matching_tray(tray, |bar| hidden_taskbar_edge(bounds, bar).is_some()).is_some()
 }
 
 fn window_monitor_bounds(window: HWND) -> Option<Rect> {

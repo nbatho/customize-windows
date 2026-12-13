@@ -23,10 +23,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, OBJID_WINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WINEVENT_OUTOFCONTEXT,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
+    GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, OBJID_WINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
@@ -35,7 +35,7 @@ use super::journal::{directory, write_verified};
 const CONFIG_FILE: &str = "window-manager-v1.txt";
 pub(super) const HOTKEY_ALWAYS_ON_TOP: i32 = 0x4357;
 pub(super) const HOTKEY_SMART_MAXIMIZE: i32 = 0x4358;
-const MAX_HANDLED_CACHE: usize = 512;
+const MAX_PENDING_WINDOWS: usize = 512;
 
 thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::default());
@@ -44,9 +44,21 @@ thread_local! {
 #[derive(Default)]
 struct Runtime {
     config: Config,
-    handled: HashSet<usize>,
+    pending_windows: HashSet<usize>,
     pinned: HashSet<usize>,
     managed_count: usize,
+}
+
+impl Runtime {
+    fn record_creation(&mut self, hwnd: usize) {
+        if self.config.auto_resize_center && self.pending_windows.len() < MAX_PENDING_WINDOWS {
+            self.pending_windows.insert(hwnd);
+        }
+    }
+
+    fn take_first_show(&mut self, hwnd: usize) -> bool {
+        self.config.auto_resize_center && self.pending_windows.remove(&hwnd)
+    }
 }
 
 fn config_path() -> io::Result<PathBuf> {
@@ -73,8 +85,7 @@ pub(super) fn save_config(config: &Config) -> io::Result<()> {
 
 pub(super) struct Manager {
     owner: HWND,
-    show_hook: HWINEVENTHOOK,
-    destroy_hook: HWINEVENTHOOK,
+    window_hook: HWINEVENTHOOK,
     topmost_registered: bool,
     smart_max_registered: bool,
 }
@@ -83,8 +94,7 @@ impl Manager {
     pub(super) fn new(owner: HWND, config: Config) -> Self {
         let mut manager = Self {
             owner,
-            show_hook: null_mut(),
-            destroy_hook: null_mut(),
+            window_hook: null_mut(),
             topmost_registered: false,
             smart_max_registered: false,
         };
@@ -97,12 +107,12 @@ impl Manager {
         let mut warnings = Vec::new();
 
         if normalized.auto_resize_center {
-            if self.show_hook.is_null() {
-                // SAFETY: Out-of-context WinEvent hooks run on this UI thread's message loop
-                // and are unhooked before the owner window is destroyed.
-                self.show_hook = unsafe {
+            if self.window_hook.is_null() {
+                // SAFETY: This out-of-context hook runs on the owner's UI thread.
+                // The contiguous range delivers create, destroy and show in order.
+                self.window_hook = unsafe {
                     SetWinEventHook(
-                        EVENT_OBJECT_SHOW,
+                        EVENT_OBJECT_CREATE,
                         EVENT_OBJECT_SHOW,
                         null_mut(),
                         Some(on_win_event),
@@ -111,23 +121,9 @@ impl Manager {
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                     )
                 };
-                if self.show_hook.is_null() {
+                if self.window_hook.is_null() {
                     warnings.push("Không đăng ký được hook theo dõi cửa sổ mới.");
                 }
-            }
-            if self.destroy_hook.is_null() && !self.show_hook.is_null() {
-                // SAFETY: Same thread lifetime as `show_hook`.
-                self.destroy_hook = unsafe {
-                    SetWinEventHook(
-                        EVENT_OBJECT_DESTROY,
-                        EVENT_OBJECT_DESTROY,
-                        null_mut(),
-                        Some(on_win_event),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    )
-                };
             }
         } else {
             self.unhook_events();
@@ -180,7 +176,7 @@ impl Manager {
             let mut rt = cell.borrow_mut();
             rt.config = normalized;
             if !rt.config.auto_resize_center {
-                rt.handled.clear();
+                rt.pending_windows.clear();
             }
         });
 
@@ -207,15 +203,10 @@ impl Manager {
     }
 
     fn unhook_events(&mut self) {
-        if !self.show_hook.is_null() {
+        if !self.window_hook.is_null() {
             // SAFETY: Valid hook handle created on this UI thread.
-            unsafe { UnhookWinEvent(self.show_hook) };
-            self.show_hook = null_mut();
-        }
-        if !self.destroy_hook.is_null() {
-            // SAFETY: Valid hook handle created on this UI thread.
-            unsafe { UnhookWinEvent(self.destroy_hook) };
-            self.destroy_hook = null_mut();
+            unsafe { UnhookWinEvent(self.window_hook) };
+            self.window_hook = null_mut();
         }
     }
 
@@ -258,35 +249,39 @@ unsafe extern "system" fn on_win_event(
         return;
     }
     let key = hwnd as usize;
+    if event == EVENT_OBJECT_CREATE {
+        // SAFETY: Read the style only for a live HWND from this hook. Child
+        // controls are never candidates and should not occupy the pending set.
+        if unsafe { IsWindow(hwnd) != 0 && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD == 0 }
+        {
+            RUNTIME.with(|cell| cell.borrow_mut().record_creation(key));
+        }
+        return;
+    }
     if event == EVENT_OBJECT_DESTROY {
         RUNTIME.with(|cell| {
             let mut rt = cell.borrow_mut();
-            rt.handled.remove(&key);
+            rt.pending_windows.remove(&key);
             rt.pinned.remove(&key);
         });
         return;
     }
-    if event != EVENT_OBJECT_SHOW {
+    if event != EVENT_OBJECT_SHOW || !RUNTIME.with(|cell| cell.borrow_mut().take_first_show(key)) {
         return;
     }
 
-    let Some((work_area, target_rect)) = RUNTIME.with(|cell| {
+    let Some(target_rect) = RUNTIME.with(|cell| {
         let rt = cell.borrow();
-        if !rt.config.auto_resize_center || rt.handled.contains(&key) {
-            return None;
-        }
         let process_name = process_basename(hwnd);
         let (candidate, work_area) = inspect_window(hwnd, &process_name)?;
-        if !should_manage(&candidate, &rt.config, &rt.handled) {
+        if !should_manage(&candidate, &rt.config) {
             return None;
         }
-        let target = compute_centered_rect(work_area, &rt.config)?;
-        Some((work_area, target))
+        compute_centered_rect(work_area, &rt.config)
     }) else {
         return;
     };
 
-    let _ = work_area;
     // SAFETY: `hwnd` is a valid top-level window handle on the desktop; SWP_NOZORDER
     // and SWP_NOACTIVATE keep focus order untouched while applying the centered size.
     let ok = unsafe {
@@ -303,10 +298,6 @@ unsafe extern "system" fn on_win_event(
     if ok != 0 {
         RUNTIME.with(|cell| {
             let mut rt = cell.borrow_mut();
-            if rt.handled.len() >= MAX_HANDLED_CACHE {
-                rt.handled.clear();
-            }
-            rt.handled.insert(key);
             rt.managed_count = rt.managed_count.saturating_add(1);
         });
     }
@@ -388,7 +379,7 @@ fn smart_maximize_foreground() -> String {
     };
     if ok != 0 {
         RUNTIME.with(|cell| {
-            cell.borrow_mut().handled.insert(hwnd as usize);
+            cell.borrow_mut().pending_windows.remove(&(hwnd as usize));
         });
         "Đã mở rộng cửa sổ hiện tại có lề an toàn (Ctrl+Alt+M).".into()
     } else {
@@ -493,5 +484,328 @@ fn process_basename(hwnd: HWND) -> String {
         }
         let full = String::from_utf16_lossy(&buffer[..len as usize]);
         full.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+    }
+}
+
+pub(super) mod border {
+    use std::fs::{self, File};
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    use customize_windows_core::setting_tx::{self, Backend, Error, Record, Value, conflicts};
+    use customize_windows_core::taskbar::WindowsBuild;
+    use customize_windows_core::window_manager::BorderSetting;
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+    use windows_sys::w;
+
+    use crate::windows::journal::{open_lock, write_verified};
+    use crate::windows::registry::{high_contrast, read_dword, write_or_delete_dword};
+    use crate::windows::shell::notify_shell;
+
+    const DWM: *const u16 = w!("Software\\Microsoft\\Windows\\DWM");
+    const COLOR_PREVALENCE: *const u16 = w!("ColorPrevalence");
+    const FILE: &str = "window-border-restore-v1.bin";
+    const LOCK: &str = "window-border-restore.lock";
+    const MAGIC: &[u8; 4] = b"CWB1";
+    const VALUE_BYTES: usize = 5;
+    const JOURNAL_BYTES: usize = 4 + 1 + 3 * VALUE_BYTES;
+
+    #[derive(Clone)]
+    pub(in crate::windows) struct View {
+        pub value: Option<Value>,
+        pub original: Option<Value>,
+        pub unavailable: Option<String>,
+        pub restore: bool,
+        pub pending: bool,
+        pub conflict: bool,
+    }
+
+    pub(in crate::windows) enum Job {
+        Read,
+        Apply {
+            expected: Value,
+            desired: Value,
+            confirmed: bool,
+        },
+        Restore {
+            confirmed: Option<Value>,
+        },
+    }
+
+    #[derive(Clone, Copy)]
+    pub(in crate::windows) enum Conflict {
+        Apply { observed: Value, desired: Value },
+        Restore { observed: Value },
+    }
+
+    pub(in crate::windows) struct Outcome {
+        pub view: Option<View>,
+        pub message: String,
+        pub failed: bool,
+        pub conflict: Option<Conflict>,
+    }
+
+    pub(in crate::windows) fn supported(build: Option<WindowsBuild>) -> bool {
+        build.is_some_and(WindowsBuild::is_lab_target)
+            && crate::windows::native_x64().unwrap_or(false)
+    }
+
+    fn check(build: Option<WindowsBuild>) -> io::Result<()> {
+        if !supported(build) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Viền cửa sổ ứng dụng yêu cầu Windows 11 25H2 hoặc 26H2 x64.",
+            ));
+        }
+        if high_contrast()? {
+            return Err(io::Error::other(
+                "Đang bật chế độ tương phản cao (High Contrast).",
+            ));
+        }
+        Ok(())
+    }
+
+    fn decode_dword(data: Option<u32>) -> Value {
+        match data {
+            None => Value::Missing,
+            Some(0) => Value::Off,
+            Some(1) => Value::On,
+            Some(other) => Value::Number(other),
+        }
+    }
+
+    fn encode_dword(value: Value) -> Option<u32> {
+        match value {
+            Value::Missing => None,
+            Value::Off => Some(0),
+            Value::On => Some(1),
+            Value::Number(other) => Some(other),
+        }
+    }
+
+    fn invalid() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Mốc khôi phục Viền cửa sổ ứng dụng không hợp lệ.",
+        )
+    }
+
+    fn encode_value(value: Value) -> [u8; VALUE_BYTES] {
+        let (tag, number) = match value {
+            Value::Off => (0, 0),
+            Value::On => (1, 0),
+            Value::Missing => (2, 0),
+            Value::Number(number) => (3, number),
+        };
+        let [a, b, c, d] = number.to_le_bytes();
+        [tag, a, b, c, d]
+    }
+
+    fn decode_value(bytes: &[u8]) -> io::Result<Value> {
+        match bytes {
+            [0, 0, 0, 0, 0] => Ok(Value::Off),
+            [1, 0, 0, 0, 0] => Ok(Value::On),
+            [2, 0, 0, 0, 0] => Ok(Value::Missing),
+            [3, a, b, c, d] => Ok(Value::Number(u32::from_le_bytes([*a, *b, *c, *d]))),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn encode_record(record: Record) -> [u8; JOURNAL_BYTES] {
+        let mut bytes = [0u8; JOURNAL_BYTES];
+        bytes[..4].copy_from_slice(MAGIC);
+        bytes[4] = if record.pending { 2 } else { 1 };
+        for (value, slot) in [record.original, record.previous, record.intended]
+            .into_iter()
+            .zip(bytes[5..].chunks_exact_mut(VALUE_BYTES))
+        {
+            slot.copy_from_slice(&encode_value(value));
+        }
+        bytes
+    }
+
+    fn decode_record(bytes: &[u8]) -> io::Result<Option<Record>> {
+        if bytes.get(..4) != Some(MAGIC) || bytes.len() != JOURNAL_BYTES {
+            return Err(invalid());
+        }
+        if !matches!(bytes[4], 1 | 2) {
+            return Err(invalid());
+        }
+        Ok(Some(Record {
+            original: decode_value(&bytes[5..10])?,
+            previous: decode_value(&bytes[10..15])?,
+            intended: decode_value(&bytes[15..20])?,
+            pending: bytes[4] == 2,
+        }))
+    }
+
+    fn read_record(path: &Path) -> io::Result<Option<Record>> {
+        match fs::read(path) {
+            Ok(bytes) => decode_record(&bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    struct Locked {
+        build: Option<WindowsBuild>,
+        path: PathBuf,
+        _lock: File,
+    }
+
+    impl Backend<BorderSetting, 1> for Locked {
+        fn read(&self, _: BorderSetting) -> io::Result<Value> {
+            check(self.build)?;
+            Ok(decode_dword(read_dword(
+                HKEY_CURRENT_USER,
+                DWM,
+                COLOR_PREVALENCE,
+            )?))
+        }
+
+        fn write(&self, _: BorderSetting, value: Value) -> io::Result<()> {
+            check(self.build)?;
+            write_or_delete_dword(DWM, COLOR_PREVALENCE, encode_dword(value))?;
+            notify_shell(w!("ImmersiveColorSet"));
+            Ok(())
+        }
+
+        fn save(&self, records: &[Option<Record>; 1]) -> io::Result<()> {
+            match records[0] {
+                None => match fs::remove_file(&self.path) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                },
+                Some(record) => write_verified(&self.path, &encode_record(record)),
+            }
+        }
+    }
+
+    pub(in crate::windows) fn execute(build: Option<WindowsBuild>, job: Job) -> Outcome {
+        let run = || -> io::Result<Outcome> {
+            let (dir, lock) = open_lock(LOCK)?;
+            let path = dir.join(FILE);
+            let mut records = [read_record(&path)?];
+            let locked = Locked {
+                build,
+                path: path.clone(),
+                _lock: lock,
+            };
+            let mut conflict = None;
+            let result: Result<String, Error> = match job {
+                Job::Read => Ok(String::new()),
+                Job::Apply {
+                    expected,
+                    desired,
+                    confirmed,
+                } => setting_tx::apply(
+                    &locked,
+                    &mut records,
+                    BorderSetting,
+                    expected,
+                    desired,
+                    confirmed,
+                )
+                .map(|()| "Đã cập nhật Viền cửa sổ ứng dụng.".into())
+                .map_err(|error| {
+                    if let Error::Conflict(observed) = error {
+                        conflict = Some(Conflict::Apply { observed, desired });
+                    }
+                    error
+                }),
+                Job::Restore { confirmed } => {
+                    setting_tx::restore(&locked, &mut records, BorderSetting, confirmed)
+                        .map(|()| "Đã khôi phục Viền cửa sổ ứng dụng.".into())
+                        .map_err(|error| {
+                            if let Error::Conflict(observed) = error {
+                                conflict = Some(Conflict::Restore { observed });
+                            }
+                            error
+                        })
+                }
+            };
+            let record = read_record(&path)?;
+            let availability = check(build);
+            let snapshot = locked.read(BorderSetting);
+            let value = snapshot.as_ref().ok().copied();
+            let view = View {
+                value,
+                original: record.map(|item| item.original),
+                unavailable: availability
+                    .err()
+                    .or_else(|| snapshot.err())
+                    .map(|error| error.to_string()),
+                restore: record.is_some(),
+                pending: record.is_some_and(|item| item.pending),
+                conflict: record
+                    .zip(value)
+                    .is_some_and(|(item, current)| conflicts(item, current)),
+            };
+            let (failed, message) = match result {
+                Ok(text) => (false, text),
+                Err(Error::Conflict(_)) => (
+                    true,
+                    "Viền cửa sổ ứng dụng đã thay đổi bên ngoài. Xác nhận trước khi ghi đè.".into(),
+                ),
+                Err(Error::Verification) => (
+                    true,
+                    "Đọc lại Viền cửa sổ ứng dụng không khớp sau khi ghi. Mốc vẫn được giữ.".into(),
+                ),
+                Err(Error::Io(error)) => (true, error.to_string()),
+            };
+            Ok(Outcome {
+                view: Some(view),
+                message,
+                failed,
+                conflict,
+            })
+        };
+        run().unwrap_or_else(|error| Outcome {
+            view: None,
+            message: format!("Không đọc được trạng thái Viền cửa sổ ứng dụng: {error}"),
+            failed: true,
+            conflict: None,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn border_record_round_trips() {
+            let record = Record {
+                original: Value::Off,
+                previous: Value::Off,
+                intended: Value::On,
+                pending: false,
+            };
+            let encoded = encode_record(record);
+            assert_eq!(decode_record(&encoded).unwrap(), Some(record));
+            assert!(decode_record(b"BAD!").is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, Runtime};
+
+    #[test]
+    fn existing_or_reshown_windows_do_not_get_another_resize() {
+        let mut runtime = Runtime {
+            config: Config {
+                auto_resize_center: true,
+                ..Config::default()
+            },
+            ..Runtime::default()
+        };
+        assert!(!runtime.take_first_show(1));
+        runtime.record_creation(2);
+        assert!(runtime.take_first_show(2));
+        assert!(!runtime.take_first_show(2));
+        runtime.record_creation(2);
+        assert!(runtime.take_first_show(2));
     }
 }

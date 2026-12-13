@@ -30,23 +30,18 @@ Hình nền động là ngoại lệ duy nhất về tiến trình: nó chạy t
 CustomizeWindows/
 ├── Cargo.toml                  # Workspace, phiên bản chung và profile release
 ├── Cargo.lock                  # Phiên bản phụ thuộc dùng để build ứng dụng
-├── rust-toolchain.toml         # Toolchain và thành phần kiểm tra sau khi đã chốt
 ├── crates/
 │   ├── app/
 │   │   ├── src/main.rs        # Khởi động tiến trình và ghép các thành phần
-│   │   ├── src/ui/            # Cửa sổ, điều khiển và khay Win32
-│   │   ├── src/windows/       # Taskbar, Settings, Explorer, khả năng theo bản dựng
-│   │   └── src/state/         # Lưu và đọc dữ liệu khôi phục theo người dùng
-│   ├── core/
-│   │   ├── src/taskbar/       # Tùy chọn và giao dịch Taskbar
-│   │   ├── src/explorer/      # Hợp đồng áp dụng preset và kiểm tra tương thích
-│   │   ├── src/wallpaper/     # Hình nền theo màn hình, nguồn nội dung, quy tắc tạm dừng
-│   │   ├── src/icons/         # Ánh xạ biểu tượng cho shortcut, thư mục và mục hệ thống
-│   │   ├── src/theme/         # Chế độ sáng tối, màu nhấn, con trỏ, âm thanh, gói .theme
-│   │   └── src/restore/       # Trạng thái áp dụng, xung đột và khôi phục
-│   ├── wallpaper-renderer/   # Tiến trình kết xuất hình nền động, chỉ tạo khi làm mô-đun đó
-│   └── explorer-integration/ # Chỉ tạo crate khi thử nghiệm cần DLL riêng
-├── installer/                 # Nguồn bộ cài khi đã chọn công cụ đóng gói
+│   │   ├── src/windows/       # Taskbar, File Explorer HKCU, Quản lý cửa sổ, Hồ sơ, Khôi phục
+│   │   └── src/windows/desktop/ # Cửa sổ, điều khiển, vẽ giao diện và khay Win32
+│   └── core/
+│       ├── src/taskbar.rs     # Logic tương thích bản dựng và hiện nhanh Taskbar
+│       ├── src/taskbar_settings.rs # Giao dịch cài đặt Taskbar
+│       ├── src/explorer_settings.rs # Giao dịch cài đặt File Explorer HKCU
+│       ├── src/window_manager.rs # Quy tắc hình học, ngoại lệ và Viền cửa sổ
+│       ├── src/profiles.rs    # Mã hóa và xác thực hồ sơ cá nhân cục bộ
+│       └── src/setting_tx.rs  # Hợp đồng lưu mốc trước khi ghi và khôi phục dùng chung
 └── docs/
     └── plans/                 # Phạm vi, thiết kế đề xuất và các ca QA/BA
 ```
