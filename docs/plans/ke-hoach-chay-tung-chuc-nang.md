@@ -79,7 +79,7 @@ Không phải chức năng, nhưng chặn toàn bộ hàng đợi. Máy làm vi�
 | 5 | Hình nền tĩnh | Một thao tác COM, có đường dự phòng SPI | WP phần tĩnh | `qa/hinh-nen-tinh` |
 | 6 | Biểu tượng ứng dụng và thư mục | Nhiều mục, có ranh giới quyền và vị trí hệ thống bị khóa | IC-01 đến IC-13 | `qa/bieu-tuong` |
 | 7 | Taskbar, năm tùy chọn và khôi phục | Giao dịch nhiều khóa Registry, định dạng mốc `CWT2` | TS-01 đến TS-10, RV-01 đến RV-16 | `qa/taskbar-nam-tuy-chon` |
-| 8 | Hai preset Gọn và Làm việc | Dựng trên chức năng 7. Nhiều mục trong một giao dịch có khóa | PS-01 đến PS-12 | `qa/taskbar-presets` |
+| 8 | Hai preset Gọn và Làm việc | Đã gỡ | BA-04 | — |
 | 9 | Hiện nhanh và Hiện Taskbar sau Alt+Tab | Phụ thuộc thời gian thực, cần đo và đối chứng, Raw Input và WinEvent | TB-13 đến TB-25 | `qa/hien-nhanh` |
 | 10 | Hình nền động | Tiến trình kết xuất riêng gắn `WorkerW`, Media Foundation | WP phần động | `qa/hinh-nen-dong` |
 | 11 | Chế độ Desktop | Nhiều hệ thống con cùng lúc: AppBar, Core Audio, WinRT media, GDI+ | DT-01 đến DT-10 | `qa/che-do-desktop` |
@@ -240,38 +240,17 @@ Yêu cầu:
 - Kiểm tra đọc được mốc CWT1 cũ bằng định dạng CWT2, và khôi phục từ mốc cũ đó.
 - Kiểm tra RV-06 và RV-15: ghi mốc hoặc đọc lại mốc thất bại thì không thay đổi gì, giao diện nêu lý do.
 - Kiểm tra Web Experience Pack của tài khoản trước khi cho chỉnh Widgets, và chính sách Search, Widgets, Task View.
-- Không thêm crate. Không nối năm mục vào hai preset trong lượt này, việc đó thuộc chức năng 8.
+- Không thêm crate.
 - Ghi bằng chứng vào docs/plans/kiem-thu-qa-ba.md mục "Năm tùy chọn Taskbar của bản đầu", theo mẫu ở docs/plans/ke-hoach-chay-tung-chuc-nang.md, kèm số bản dựng Windows và sha commit.
 
 Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên quan trong docs/plans/ke-hoach-trien-khai.md và docs/plans/kiem-thu-qa-ba.md nếu hành vi hoặc điều kiện hỗ trợ đổi.
 ```
 
-**Cổng riêng.** Có kết luận đạt hoặc không đạt cho từng mục trên **cả hai** phiên bản, vì đó là đầu vào quyết định nội dung hai preset ở chức năng 8.
+**Cổng riêng.** Có kết luận đạt hoặc không đạt cho từng mục trên **cả hai** phiên bản.
 
 ### 8. Hai preset Gọn và Làm việc
 
-Chỉ bắt đầu khi chức năng 7 đã đạt cổng. Nội dung preset phụ thuộc kết quả của chức năng 7.
-
-```
-Trong kho CustomizeWindows, nối các mục Taskbar đã đạt vào hai preset Gọn và Làm việc, rồi chạy bộ ca PS-01 đến PS-12.
-
-Bối cảnh: danh sách mục được phép chạy trong hai preset hiện để trống, vì TS-01, TS-02 và TS-07 chưa đạt trên cả hai phiên bản mục tiêu. Hai nút preset đang bị khóa kèm câu nêu lý do. Kết quả chức năng 7 trong docs/plans/kiem-thu-qa-ba.md quyết định mục nào được vào preset.
-
-Yêu cầu:
-- Đọc kết quả TS-01 đến TS-10 đã ghi trong docs/plans/kiem-thu-qa-ba.md. Chỉ nối vào preset những mục đã đạt trên một bản dựng của mỗi phiên bản mục tiêu.
-- Mục nào không đạt thì rút khỏi preset và ghi lý do vào docs/plans/ke-hoach-trien-khai.md, thay vì giữ trong preset ở trạng thái khóa.
-- Gọn chọn luôn gộp trên màn hình chính, biểu tượng Search và ẩn Widgets. Làm việc chọn gộp khi thanh đầy trên màn hình chính và hiện Task View. Chỉ gồm các mục đã đạt.
-- Mở khóa hai nút preset khi có ít nhất một mục vào được. Nếu không mục nào đạt, giữ khóa và giữ câu nêu lý do.
-- Mỗi lượt áp dụng preset dùng một giao dịch có khóa, chỉ một giao dịch Taskbar tại một thời điểm. Trong lúc xử lý, cửa sổ vẫn nhận thao tác điều hướng.
-- Chạy PS-01 đến PS-12 theo mục "Hai preset Gọn và Làm việc" trong docs/plans/kiem-thu-qa-ba.md. Gồm áp dụng hai lần, chuyển qua lại hai preset, đóng đột ngột giữa chừng rồi khôi phục, và gỡ cài đặt khi preset đang bật.
-- Dải xem trước trên trang Taskbar phải vẽ đúng giá trị sẽ có sau khi bấm Áp dụng, và nhường chỗ cho lưu ý khi hết khoảng trống.
-- Không thêm crate. Không thêm tùy chọn Taskbar mới trong lượt này.
-- Ghi bằng chứng vào docs/plans/kiem-thu-qa-ba.md mục "Hai preset Gọn và Làm việc", theo mẫu ở docs/plans/ke-hoach-chay-tung-chuc-nang.md, kèm số bản dựng Windows và sha commit.
-
-Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên quan trong docs/plans/ke-hoach-trien-khai.md và docs/plans/kiem-thu-qa-ba.md nếu hành vi hoặc điều kiện hỗ trợ đổi.
-```
-
-**Cổng riêng.** Hai nút preset không còn ở trạng thái khóa rỗng: hoặc có mục chạy được, hoặc đã rút khỏi bản đầu kèm lý do ghi trong kế hoạch.
+Hai preset đã được gỡ. Kiểm tra bố cục theo BA-04 và thử áp dụng, khôi phục từng tùy chọn theo nhóm TS và RV.
 
 ### 9. Hiện nhanh và Hiện Taskbar sau Alt+Tab
 

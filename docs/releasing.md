@@ -12,13 +12,14 @@ Bản đầu phát hành dưới dạng bộ cài Win32 x64 tải trực tiếp.
 
 1. Chọn commit ứng viên trên `main`. Ghi commit SHA, phiên bản, target `x86_64-pc-windows-msvc`, phiên bản Rust và Windows SDK, hồ sơ release và `Cargo.lock`.
 2. Build release với `--locked` từ workspace sạch. Lưu PDB tương ứng riêng và ghi danh sách tệp thực thi sẽ phân phối.
-3. Hoàn thành [bộ ca QA/BA](plans/kiem-thu-qa-ba.md) trên cùng bản build ứng viên. Xác nhận hai preset Taskbar trên 25H2 và 26H2, **Hiện nhanh** đạt mức phản hồi so với KDE Plasma trên ít nhất một bản dựng của mỗi phiên bản, và preset Explorer áp dụng và khôi phục được trên ít nhất một bản dựng mục tiêu. Kiểm tra cơ chế mặc định trên bản dựng chưa xác nhận.
+3. Hoàn thành [bộ ca QA/BA](plans/kiem-thu-qa-ba.md) trên cùng bản build ứng viên. Xác nhận các tùy chọn Taskbar trên 25H2 và 26H2, **Hiện nhanh** đạt mức phản hồi so với KDE Plasma trên ít nhất một bản dựng của mỗi phiên bản, và preset Explorer áp dụng và khôi phục được trên ít nhất một bản dựng mục tiêu. Kiểm tra cơ chế mặc định trên bản dựng chưa xác nhận.
 4. Lưu bằng chứng QA/BA, tương thích, khôi phục và số đo RAM, CPU, dung lượng. Dừng đóng gói khi ca bắt buộc chưa đạt hoặc có lỗi làm gián đoạn Taskbar, Explorer hay quá trình khôi phục.
 
 ## Đóng gói và ký số
 
 1. Hoàn thành mọi thay đổi, tài nguyên và metadata phiên bản của các tệp thực thi. Ký Authenticode bằng chứng thư từ nhà cung cấp đáng tin cậy và đóng dấu thời gian RFC 3161 với SHA-256.
 2. Ký EXE và DLL của ứng dụng trước khi đưa vào bộ cài. Khi trình gỡ cài đặt được công cụ tạo ra, dùng cơ chế ký của công cụ để trình gỡ cài đặt phân phối cũng có chữ ký. Ký bộ cài đã hoàn thiện sau cùng.
+   Đặt `customize_taskbar_xaml.dll` đã ký cạnh `customize-windows.exe`. Kiểm tra bật, tắt và khôi phục nền Taskbar bằng chính gói đã ký trên bản dựng hỗ trợ.
 3. Xác minh từng thành phần thuộc phạm vi phát hành, tên nhà phát hành, chuỗi tin cậy và dấu thời gian. Ghi SHA-256 của bộ cài sau khi ký. Kiểm thử chính tệp có hash này.
 4. Giữ khóa trong hệ thống ký được ủy quyền. Lưu PDB và bằng chứng xác minh cùng mã phiên bản trong kho nội bộ.
 
@@ -35,7 +36,7 @@ Phép xác minh SignTool phải thành công. Xử lý cảnh báo thiếu dấu
 ## Sau khi có bộ cài đã ký
 
 1. Trên máy Windows sạch, đối chiếu hash bộ cài. Xác nhận Smart App Control đang **On**. Có thể dùng `citool.exe -lp` và kiểm tra `VerifiedAndReputableDesktop` đang được thực thi.
-2. Trên Windows 11 25H2 và 26H2 x64, chạy bộ cài từ tài khoản thường và kiểm thử khởi chạy, các thiết lập Taskbar, hai preset, khôi phục, thoát và gỡ cài đặt. Chạy lại phép đo **Hiện nhanh** trên bản dựng đã xác nhận của mỗi phiên bản. Kiểm tra preset Explorer trên bản dựng đã xác nhận và chế độ mặc định trên bản dựng chưa hỗ trợ.
+2. Trên Windows 11 25H2 và 26H2 x64, chạy bộ cài từ tài khoản thường và kiểm thử khởi chạy, các thiết lập Taskbar, khôi phục, thoát và gỡ cài đặt. Chạy lại phép đo **Hiện nhanh** trên bản dựng đã xác nhận của mỗi phiên bản. Kiểm tra preset Explorer trên bản dựng đã xác nhận và chế độ mặc định trên bản dựng chưa hỗ trợ.
 3. Đo dung lượng bộ cài đã ký và dung lượng sau cài đặt trên máy sạch. Nếu một thành phần bị chặn, đối chiếu sự kiện `3077` trong nhật ký Code Integrity với tệp và thời điểm thử.
 4. Chỉ công bố bản phát hành khi bộ cài đã ký dùng đúng tệp qua kiểm thử, các ca phát hành đạt và đã có bằng chứng Smart App Control. [Kiểm thử Smart App Control trên bộ cài](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
 

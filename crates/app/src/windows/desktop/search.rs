@@ -57,7 +57,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     },
     Entry {
         title: "Tự căn giữa cửa sổ mới",
-        subtitle: "Tự đặt cỡ 90%/85%/80% và căn giữa cửa sổ theo vùng làm việc.",
+        subtitle: "Tự căn giữa cửa sổ mới, với mức gần toàn màn hình 98%.",
         page_tag: "Quản lý cửa sổ",
         icon: Icon::Monitor,
         keywords: "can giua cua so window manager auto center resize",

@@ -10,7 +10,7 @@ Một thao tác đi theo hướng:
 Giao diện và khay Win32
         │ yêu cầu áp dụng hoặc khôi phục
         ▼
-Core: preset, điều kiện tương thích, trạng thái khôi phục
+Core: tùy chọn, điều kiện tương thích, trạng thái khôi phục
         │ hợp đồng đọc, áp dụng, xác minh và lưu
         ▼
 Adapter: Taskbar, cài đặt Windows, hình nền, biểu tượng, chủ đề,
@@ -38,7 +38,7 @@ CustomizeWindows/
 │   │   ├── src/windows/       # Taskbar, Settings, Explorer, khả năng theo bản dựng
 │   │   └── src/state/         # Lưu và đọc dữ liệu khôi phục theo người dùng
 │   ├── core/
-│   │   ├── src/taskbar/       # Preset Gọn và Làm việc, lựa chọn thay đổi
+│   │   ├── src/taskbar/       # Tùy chọn và giao dịch Taskbar
 │   │   ├── src/explorer/      # Hợp đồng áp dụng preset và kiểm tra tương thích
 │   │   ├── src/wallpaper/     # Hình nền theo màn hình, nguồn nội dung, quy tắc tạm dừng
 │   │   ├── src/icons/         # Ánh xạ biểu tượng cho shortcut, thư mục và mục hệ thống
@@ -68,12 +68,14 @@ CustomizeWindows/
 
 Ưu tiên API công khai. Khi cần cơ chế phụ thuộc bản dựng, gom vào adapter có thể vô hiệu hóa độc lập. Tài liệu hóa cách phát hiện khả năng, điều kiện cấp quyền, rủi ro và các ca kiểm thử thật. Dùng Win32 message loop chờ sự kiện và đo thêm tài nguyên phát sinh trong Explorer khi mod hoạt động. [Taskbar và khay Win32](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) · [Mục tiêu RAM, CPU và dung lượng](plans/ke-hoach-trien-khai.md#ram-cpu-và-dung-lượng)
 
-Với **Hiện nhanh**, kiểm chứng riêng thời gian từ chạm cạnh đến lúc taskbar bắt đầu hiện và đến lúc bấm được. Giữ kiểm tra bản dựng và việc trở về hành vi Windows trong adapter, để cấu hình Taskbar và các preset vẫn dùng được khi chế độ nhanh tạm ngừng. [Tiêu chí Taskbar hiện nhanh](plans/ke-hoach-trien-khai.md#taskbar-hiện-nhanh)
+Với **Hiện nhanh**, kiểm chứng riêng thời gian từ chạm cạnh đến lúc taskbar bắt đầu hiện và đến lúc bấm được. Giữ kiểm tra bản dựng và việc trở về hành vi Windows trong adapter, để các tùy chọn Taskbar vẫn dùng được khi chế độ nhanh tạm ngừng. [Tiêu chí Taskbar hiện nhanh](plans/ke-hoach-trien-khai.md#taskbar-hiện-nhanh)
+
+Với **Nền Taskbar trong suốt**, adapter trong tiến trình ứng dụng kiểm tra bản dựng, nhận diện Explorer và quản lý phiên bằng sự kiện Win32. DLL riêng giữ và trả mốc độ mờ trên luồng sở hữu phần tử XAML. Mốc sống cùng phần tử trong Explorer. Không cần đọc mốc từ đĩa sau khi chính Explorer đã kết thúc. [Hiệu ứng nền Taskbar nâng cao](plans/kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
 
 ## Luồng áp dụng và khôi phục
 
 1. Đọc cấu hình thực tế và kiểm tra khả năng của từng mục.
-2. Lưu mốc khôi phục theo từng mục trước khi ghi. Giữ mốc gốc qua các lần đổi preset. Phân biệt mục vốn thiếu giá trị với mục có giá trị mặc định.
+2. Lưu mốc khôi phục theo từng mục trước khi ghi. Giữ mốc gốc qua các lần áp dụng. Phân biệt mục vốn thiếu giá trị với mục có giá trị mặc định.
 3. Áp dụng qua adapter rồi đọc lại. Ghi trạng thái từng mục để lần chạy sau có thể nhận biết thao tác dở dang.
 4. Khi khôi phục, so giá trị thực tế với giá trị do ứng dụng áp dụng gần nhất. Nếu đã thay đổi từ Windows, báo xung đột trước khi ghi đè.
 5. Giữ dữ liệu cho các mục còn lỗi để người dùng thử lại. Với bản dựng Explorer chưa kiểm chứng, đưa ra thông báo và giữ Taskbar khả dụng.

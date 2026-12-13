@@ -90,6 +90,16 @@ impl Panel {
         self.row(setting)?.value
     }
 
+    pub(super) fn title_bar_accent_on(&self) -> bool {
+        self.current(Setting::TitleBarAccent) == Some(Value::Mode(Some(1)))
+    }
+
+    pub(super) fn toggle_title_bar_accent(&mut self, window: HWND) {
+        if self.editable(Setting::TitleBarAccent) {
+            self.set_mode(window, Setting::TitleBarAccent, !self.title_bar_accent_on());
+        }
+    }
+
     pub(super) fn accent(&self) -> Option<Accent> {
         match self.current(Setting::Accent)? {
             Value::Accent(accent) => Some(accent),

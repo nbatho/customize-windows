@@ -111,28 +111,6 @@ impl Setting {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Preset {
-    Compact,
-    Work,
-}
-
-impl Preset {
-    pub const fn changes(self) -> &'static [(Setting, Value)] {
-        match self {
-            Self::Compact => &[
-                (Setting::Combine, Value::Number(0)),
-                (Setting::Search, Value::Number(1)),
-                (Setting::Widgets, Value::Off),
-            ],
-            Self::Work => &[
-                (Setting::Combine, Value::Number(1)),
-                (Setting::TaskView, Value::On),
-            ],
-        }
-    }
-}
-
 impl SettingSpec for Setting {
     fn index(self) -> usize {
         self as usize

@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "customize_taskbar_xaml"
+path = "src/windows/taskbar_xaml.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 customize-windows-core = { path = "../core" }
 

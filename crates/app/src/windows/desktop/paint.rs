@@ -28,7 +28,7 @@ use windows_sys::w;
 
 use super::frame::Viewport;
 use super::search;
-use super::taskbar::{label, select_label, value_label};
+use super::taskbar::{has_dropdown, label, select_label, value_label};
 use super::{
     Button, CAPTION_HEIGHT, Desktop, FOOTER_HEIGHT, NAV_GROUPS, Page, RestoreFilter, SLIDER_WIDTH,
     SLIDER_Y,
@@ -367,15 +367,14 @@ pub(super) enum SwitchNote {
     Static(&'static str),
     AltTab,
     FastReveal,
+    WindowBorder,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PresetKind {
-    TaskbarCompact,
-    TaskbarWork,
-    StartMorePins,
-    StartDefault,
-    StartMoreRecs,
+pub(super) enum StartLayoutCard {
+    MorePins,
+    Default,
+    MoreRecommendations,
 }
 
 #[derive(Clone, Copy)]
@@ -405,8 +404,11 @@ pub(super) enum Style {
     Segment {
         active: bool,
     },
+    Tab {
+        active: bool,
+    },
     PresetCard {
-        kind: PresetKind,
+        kind: StartLayoutCard,
         active: bool,
     },
     ShortcutCard {
@@ -433,6 +435,9 @@ pub(super) enum Style {
     ExpanderHeader {
         expanded: bool,
         supported: bool,
+    },
+    ListExpander {
+        expanded: bool,
     },
     SearchResult {
         entry_index: usize,
@@ -504,6 +509,37 @@ fn blend(base: u32, target: u32, amount: u32) -> u32 {
         let to = (target >> shift) & 255;
         rgb | (((from * (1000 - amount) + to * amount + 500) / 1000) << shift)
     })
+}
+
+const SWITCH_WIDTH: i32 = 42;
+const SWITCH_HEIGHT: i32 = 22;
+const SWITCH_MARGIN: i32 = 14;
+const SWITCH_ROW_TRAILING: i32 = SWITCH_WIDTH + SWITCH_MARGIN + 8;
+
+fn switch_pixels(width: i32, height: i32, on: bool, colors: [u32; 4]) -> Vec<u32> {
+    let [background, track, outline, knob] = colors;
+    let radius = f64::from(height) / 2.0;
+    let right_center = f64::from(width) - radius;
+    let knob_center = if on { right_center } else { radius };
+    let knob_radius = radius * 7.0 / 11.0;
+    let stroke = radius / 11.0;
+    // Blend a one-pixel transition at each edge in physical pixel coordinates.
+    let coverage = |inside: f64| ((inside + 0.5).clamp(0.0, 1.0) * 1000.0).round() as u32;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for y in 0..height {
+        let dy = f64::from(y) + 0.5 - radius;
+        for x in 0..width {
+            let x = f64::from(x) + 0.5;
+            let dx = x - x.clamp(radius, right_center);
+            let inside_track = radius - (dx * dx + dy * dy).sqrt();
+            let knob_dx = x - knob_center;
+            let inside_knob = knob_radius - (knob_dx * knob_dx + dy * dy).sqrt();
+            let rail = blend(outline, track, coverage(inside_track - stroke));
+            let rail = blend(background, rail, coverage(inside_track));
+            pixels.push(blend(rail, knob, coverage(inside_knob)));
+        }
+    }
+    pixels
 }
 
 pub(super) fn total_restore_count(desktop: &Desktop) -> usize {
@@ -728,15 +764,19 @@ impl Canvas {
             }
             let old_brush = SelectObject(self.dc, brush);
             let old_pen = SelectObject(self.dc, pen);
-            RoundRect(
-                self.dc,
-                rect.left,
-                rect.top,
-                rect.right,
-                rect.bottom,
-                diameter,
-                diameter,
-            );
+            if diameter == 0 {
+                Rectangle(self.dc, rect.left, rect.top, rect.right, rect.bottom);
+            } else {
+                RoundRect(
+                    self.dc,
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    diameter,
+                    diameter,
+                );
+            }
             SelectObject(self.dc, old_pen);
             SelectObject(self.dc, old_brush);
             DeleteObject(pen);
@@ -1020,12 +1060,7 @@ impl Canvas {
     }
 
     fn segmented_track(&self, rect: Rect) {
-        self.card_rgb(
-            rect,
-            self.palette.high,
-            self.palette.outline_variant,
-            rect.3 / 2,
-        );
+        self.card_rgb(rect, self.palette.high, self.palette.outline_variant, 0);
     }
 
     fn pill_badge(&self, rect: Rect, text: &str, fill: u32, ink: u32) {
@@ -1033,33 +1068,68 @@ impl Canvas {
         self.text_rgb(rect, text, 11, 600, ink, DT_CENTER);
     }
 
-    fn m3_switch(&self, track_x: i32, track_y: i32, on: bool, enabled: bool) {
+    fn draw_switch(&self, row: Rect, background: u32, on: bool, enabled: bool) {
         let p = self.palette;
-        let (track, outline, knob) = if enabled {
-            if on {
-                (p.primary, p.primary, p.on_primary)
-            } else {
-                (p.highest, p.outline, p.outline)
-            }
+        let (track, outline, knob) = if on {
+            (p.primary, p.primary, p.on_primary)
         } else {
-            let muted = blend(p.low, p.outline, 550);
-            (blend(p.low, p.highest, 550), muted, muted)
+            (p.high, p.outline, p.quiet)
         };
-        let knob_size = if on { 24 } else { 16 };
-        self.thick_card_rgb(
-            Rect(track_x, track_y, 52, 32),
-            color(track),
-            color(outline),
-            if on { 1 } else { 2 },
-            16,
+        let mute = |rgb| {
+            if enabled {
+                rgb
+            } else {
+                blend(background, rgb, 550)
+            }
+        };
+        let rect = Rect(
+            row.0 + row.2 - SWITCH_MARGIN - SWITCH_WIDTH,
+            row.1 + (row.3 - SWITCH_HEIGHT) / 2,
+            SWITCH_WIDTH,
+            SWITCH_HEIGHT,
+        )
+        .scaled(self.scale);
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if height <= 0 || width < height {
+            return;
+        }
+        let pixels = switch_pixels(
+            width,
+            height,
+            on,
+            [background, mute(track), mute(outline), mute(knob)],
         );
-        let knob_x = track_x + if on { 24 } else { 8 };
-        self.card_rgb(
-            Rect(knob_x, track_y + (32 - knob_size) / 2, knob_size, knob_size),
-            knob,
-            knob,
-            knob_size / 2,
-        );
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        // SAFETY: The paint DC is live and the top-down DIB has width * height
+        // initialized pixels, each laid out as BGRX on Windows x64.
+        unsafe {
+            SetDIBitsToDevice(
+                self.dc,
+                rect.left,
+                rect.top,
+                width as u32,
+                height as u32,
+                0,
+                0,
+                0,
+                height as u32,
+                pixels.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+            );
+        }
     }
 
     fn m3_select(&self, rect: Rect, value: &str, enabled: bool, hovered: bool) {
@@ -1084,7 +1154,7 @@ impl Canvas {
         } else {
             blend(p.low, p.quiet, 550)
         };
-        self.card_rgb(rect, fill, p.outline_variant, 8);
+        self.card_rgb(rect, fill, p.outline_variant, 0);
         self.label(
             Rect(rect.0 + 12, rect.1, rect.2 - 34, rect.3),
             value,
@@ -1096,6 +1166,43 @@ impl Canvas {
             Rect(rect.0 + rect.2 - 22, rect.1 + (rect.3 - 14) / 2, 14, 14),
             Icon::ChevronDown,
             chevron,
+        );
+    }
+
+    pub(super) fn dropdown_item(
+        &self,
+        area: RECT,
+        label: &str,
+        checked: bool,
+        selected: bool,
+        p: SidebarPalette,
+    ) {
+        let (fill, ink) = if selected {
+            (p.selection, p.selected_text)
+        } else {
+            (p.rail, p.text)
+        };
+        self.fill_pixels(&area, fill);
+        let dip = |px| (f64::from(px) / self.scale).round() as i32;
+        let x = dip(area.left);
+        let y = dip(area.top);
+        let width = dip(area.right - area.left);
+        let height = dip(area.bottom - area.top);
+        if checked {
+            self.text_color(
+                Rect(x + 10, y, 20, height),
+                "✓",
+                (13, 600, w!("Segoe UI")),
+                ink,
+                DT_LEFT,
+            );
+        }
+        self.text_color(
+            Rect(x + 32, y, width - 42, height),
+            label,
+            (13, 400, w!("Segoe UI")),
+            ink,
+            DT_LEFT,
         );
     }
 
@@ -1468,39 +1575,30 @@ impl Canvas {
                 } else {
                     subtitle.to_string()
                 };
-                match setting {
-                    Setting::Alignment
-                    | Setting::Combine
-                    | Setting::CombineSecondary
-                    | Setting::Search
-                    | Setting::MultiMonitorMode
-                    | Setting::ThumbnailHoverDelay
-                    | Setting::JumpListMax => {
-                        let select_w = if width >= 460 { 156 } else { 132 };
-                        let select = Rect(width - select_w - 14, (height - 34) / 2, select_w, 34);
-                        self.draw_row_with_icon(
-                            bounds,
-                            icon,
-                            &button.label,
-                            Some(&dynamic_sub),
-                            select_w + 22,
-                            (button.enabled, false),
-                        );
-                        let shown = select_label(setting, desktop.taskbar.value(setting));
-                        self.m3_select(select, &shown, button.enabled, hovered);
-                    }
-                    _ => {
-                        let on = desktop.taskbar.value(setting) == Some(Value::On);
-                        self.draw_row_with_icon(
-                            bounds,
-                            icon,
-                            &button.label,
-                            Some(&dynamic_sub),
-                            74,
-                            (button.enabled, on),
-                        );
-                        self.m3_switch(width - 66, (height - 32) / 2, on, button.enabled);
-                    }
+                if has_dropdown(setting) {
+                    let select_w = if width >= 460 { 156 } else { 132 };
+                    let select = Rect(width - select_w - 14, (height - 34) / 2, select_w, 34);
+                    self.draw_row_with_icon(
+                        bounds,
+                        icon,
+                        &button.label,
+                        Some(&dynamic_sub),
+                        select_w + 22,
+                        (button.enabled, false),
+                    );
+                    let shown = select_label(setting, desktop.taskbar.value(setting));
+                    self.m3_select(select, &shown, button.enabled, hovered);
+                } else {
+                    let on = desktop.taskbar.value(setting) == Some(Value::On);
+                    self.draw_row_with_icon(
+                        bounds,
+                        icon,
+                        &button.label,
+                        Some(&dynamic_sub),
+                        SWITCH_ROW_TRAILING,
+                        (button.enabled, on),
+                    );
+                    self.draw_switch(bounds, card_bg, on, button.enabled);
                 }
             }
             Style::SwitchRow {
@@ -1543,16 +1641,31 @@ impl Canvas {
                     } else {
                         "Phản hồi tương đương KDE Plasma.".into()
                     }),
+                    SwitchNote::WindowBorder => Some(if desktop.theme.busy() {
+                        "Đang đọc hoặc cập nhật màu nhấn…".into()
+                    } else if desktop.locks().lock_individuals {
+                        "Gói chủ đề đang quản lý màu nhấn.".into()
+                    } else if !desktop.theme.supported {
+                        "Cần Windows 11 25H2 hoặc 26H2 x64.".into()
+                    } else if let Some(reason) = desktop
+                        .theme
+                        .row(ThemeSetting::TitleBarAccent)
+                        .and_then(|row| row.unavailable.as_ref())
+                    {
+                        reason.clone()
+                    } else {
+                        "Màu nhấn Windows cho viền và thanh tiêu đề.".into()
+                    }),
                 };
                 self.draw_row_with_icon(
                     bounds,
                     icon,
                     &button.label,
                     dynamic_note.as_deref(),
-                    74,
+                    SWITCH_ROW_TRAILING,
                     (button.enabled, on && highlight_when_on),
                 );
-                self.m3_switch(width - 66, (height - 32) / 2, on, button.enabled);
+                self.draw_switch(bounds, card_bg, on, button.enabled);
             }
             Style::WallpaperPosition => {
                 self.fill_rgb(bounds, p.surface);
@@ -1619,7 +1732,6 @@ impl Canvas {
                 self.m3_select(bounds, &button.label, button.enabled, hovered);
             }
             Style::Segment { active } => {
-                self.fill_rgb(bounds, p.high);
                 let (fill, ink, weight) = if active {
                     let f = if button.enabled {
                         self.state_tint(
@@ -1645,7 +1757,7 @@ impl Canvas {
                     };
                     (f, text_rgb, 500)
                 };
-                self.card_rgb(bounds, fill, fill, height / 2);
+                self.fill_rgb(bounds, fill);
                 self.text_rgb(bounds, &button.label, 12, weight, ink, DT_CENTER);
             }
             Style::PresetCard { kind, active } => {
@@ -1689,60 +1801,12 @@ impl Canvas {
                     self.card_rgb(bounds, fill, border, 14);
                 }
                 match kind {
-                    PresetKind::TaskbarCompact | PresetKind::TaskbarWork => {
-                        let preview = Rect(14, 12, width - 28, 24);
-                        self.card_rgb(preview, p.lowest, p.lowest, 8);
-                        if matches!(kind, PresetKind::TaskbarCompact) {
-                            let start_x = preview.0 + (preview.2 - 94) / 2;
-                            for i in 0..5 {
-                                let c = if i == 0 { 0x8fc7ff } else { 0xa996d8 };
-                                self.card_rgb(
-                                    Rect(start_x + i * 20, preview.1 + 6, 14, 12),
-                                    c,
-                                    c,
-                                    4,
-                                );
-                            }
-                        } else {
-                            for (dx, bw, c) in [
-                                (10, 26, 0x8fc7ff),
-                                (42, 44, 0xa996d8),
-                                (92, 26, 0xa996d8),
-                                (124, 26, 0xa996d8),
-                            ] {
-                                self.card_rgb(Rect(preview.0 + dx, preview.1 + 6, bw, 12), c, c, 4);
-                            }
-                        }
-                        self.label(
-                            Rect(14, 44, width - 110, 20),
-                            &button.label,
-                            13,
-                            600,
-                            title_ink,
-                        );
-                        let badge = if active {
-                            Some(("Đang chọn", p.primary, p.on_primary))
-                        } else if !button.enabled {
-                            Some(("Chờ QA 25H2", p.high, p.quiet))
-                        } else {
-                            None
-                        };
-                        if let Some((text, bf, bi)) = badge {
-                            self.pill_badge(Rect(width - 96, 43, 82, 21), text, bf, bi);
-                        }
-                        let desc = if matches!(kind, PresetKind::TaskbarCompact) {
-                            "Căn giữa · Luôn gộp nút · Thu Search thành biểu tượng · Ẩn Widget"
-                        } else {
-                            "Hiển thị nhãn cửa sổ · Gộp khi thanh đầy · Bật nút Task View"
-                        };
-                        self.label(Rect(14, 70, width - 28, 16), desc, 11, 400, desc_ink);
-                    }
-                    PresetKind::StartMorePins
-                    | PresetKind::StartDefault
-                    | PresetKind::StartMoreRecs => {
+                    StartLayoutCard::MorePins
+                    | StartLayoutCard::Default
+                    | StartLayoutCard::MoreRecommendations => {
                         let preview = Rect(14, 12, width - 28, 48);
                         self.card_rgb(preview, p.lowest, p.lowest, 10);
-                        let pin_count = if matches!(kind, PresetKind::StartMorePins) {
+                        let pin_count = if matches!(kind, StartLayoutCard::MorePins) {
                             6
                         } else {
                             4
@@ -1756,7 +1820,8 @@ impl Canvas {
                                 4,
                             );
                         }
-                        let (bar_w, bar_h) = if matches!(kind, PresetKind::StartMoreRecs) {
+                        let (bar_w, bar_h) = if matches!(kind, StartLayoutCard::MoreRecommendations)
+                        {
                             (74, 10)
                         } else {
                             (52, 6)
@@ -1789,10 +1854,10 @@ impl Canvas {
                             );
                         }
                         let desc = match kind {
-                            PresetKind::StartMorePins => {
+                            StartLayoutCard::MorePins => {
                                 "Ưu tiên 4 hàng ứng dụng đã ghim, thu gọn đề xuất."
                             }
-                            PresetKind::StartDefault => {
+                            StartLayoutCard::Default => {
                                 "Cân bằng giữa ứng dụng đã ghim và mục đề xuất."
                             }
                             _ => "Mở rộng danh sách tệp và ứng dụng dùng gần đây.",
@@ -1967,7 +2032,7 @@ impl Canvas {
                     DT_CENTER,
                 );
             }
-            Style::FilterPill { active } => {
+            Style::Tab { active } | Style::FilterPill { active } => {
                 self.fill_rgb(bounds, p.surface);
                 let (fill, ink) = if active {
                     (
@@ -1989,7 +2054,11 @@ impl Canvas {
                     bounds,
                     fill,
                     if active { p.primary } else { fill },
-                    height / 2,
+                    if matches!(button.style, Style::Tab { .. }) {
+                        0
+                    } else {
+                        height / 2
+                    },
                 );
                 self.text_rgb(bounds, &button.label, 11, 600, ink, DT_CENTER);
             }
@@ -2033,6 +2102,23 @@ impl Canvas {
                         Icon::ChevronRight
                     },
                     p.quiet,
+                );
+            }
+            Style::ListExpander { expanded } => {
+                self.fill_rgb(bounds, p.low);
+                let base = if expanded { p.high } else { p.low };
+                let fill = self.state_tint(base, p.ink, hovered, pressed);
+                self.card_rgb(bounds, fill, fill, CONTROL_RADIUS);
+                let ink = if expanded { p.primary } else { p.ink };
+                self.label(Rect(12, 0, width - 44, height), &button.label, 12, 600, ink);
+                self.icon(
+                    Rect(width - 24, (height - 16) / 2, 16, 16),
+                    if expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    ink,
                 );
             }
             Style::SearchResult {
@@ -2080,7 +2166,7 @@ impl Canvas {
                     sub_ink,
                 );
                 if let Some((on, enabled)) = desktop.search_toggle_state(entry.action) {
-                    self.m3_switch(width - 66, (height - 32) / 2, on, enabled);
+                    self.draw_switch(bounds, fill, on, enabled);
                 } else {
                     self.card_rgb(
                         Rect(width - 122, (height - 30) / 2, 108, 30),
@@ -2169,20 +2255,23 @@ impl Canvas {
             Style::Nav(_) | Style::SearchTrigger => (1, 10, desktop.sidebar_palette.indicator),
             Style::Brand => (1, 10, desktop.sidebar_palette.indicator),
             Style::Filled(_) => (2, CONTROL_RADIUS, color(self.palette.on_primary)),
-            Style::Tonal(_) | Style::Outlined(_) | Style::Text(_) | Style::Caption(_) => {
-                (1, CONTROL_RADIUS, color(self.palette.primary))
+            Style::Tonal(_)
+            | Style::Outlined(_)
+            | Style::Text(_)
+            | Style::Caption(_)
+            | Style::ListExpander { .. } => (1, CONTROL_RADIUS, color(self.palette.primary)),
+            Style::Segment { .. } | Style::Tab { .. } => (1, 0, color(self.palette.primary)),
+            Style::FilterPill { .. } => (1, (height - 2) / 2, color(self.palette.primary)),
+            Style::SelectPill { .. } | Style::WallpaperPosition | Style::WallpaperMonitor => {
+                (1, 0, color(self.palette.primary))
             }
-            Style::Segment { .. } | Style::FilterPill { .. } => {
-                (1, (height - 2) / 2, color(self.palette.primary))
+            Style::Setting { setting, .. } if has_dropdown(setting) => {
+                (1, 0, color(self.palette.primary))
             }
-            Style::ColorSwatch { .. } | Style::SelectPill { .. } => {
-                (1, 9, color(self.palette.primary))
-            }
+            Style::ColorSwatch { .. } => (1, 9, color(self.palette.primary)),
             Style::PresetCard { .. } => (1, 14, color(self.palette.primary)),
             Style::Setting { .. }
             | Style::SwitchRow { .. }
-            | Style::WallpaperPosition
-            | Style::WallpaperMonitor
             | Style::ShortcutCard { .. }
             | Style::CursorCard { .. }
             | Style::IconTile { .. }
@@ -2204,15 +2293,19 @@ impl Canvas {
             let pen = CreatePen(PS_SOLID, thickness, stroke);
             let old_pen = SelectObject(self.dc, pen);
             let old_brush = SelectObject(self.dc, GetStockObject(NULL_BRUSH));
-            RoundRect(
-                self.dc,
-                rect.left,
-                rect.top,
-                rect.right,
-                rect.bottom,
-                diameter,
-                diameter,
-            );
+            if diameter == 0 {
+                Rectangle(self.dc, rect.left, rect.top, rect.right, rect.bottom);
+            } else {
+                RoundRect(
+                    self.dc,
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    diameter,
+                    diameter,
+                );
+            }
             SelectObject(self.dc, old_pen);
             SelectObject(self.dc, old_brush);
             DeleteObject(pen);
@@ -2383,7 +2476,7 @@ impl Canvas {
             x,
             width,
             "Taskbar",
-            "Tùy chỉnh hành vi thanh tác vụ, bộ cài sẵn 1-chạm và tùy chọn nâng cao ngay trên cùng một trang.",
+            "Tùy chỉnh hiển thị và hành vi thanh tác vụ.",
             None,
             160,
         );
@@ -2391,7 +2484,7 @@ impl Canvas {
         let half = (width - 12) / 2;
 
         // Row 2 Left: Căn chỉnh biểu tượng card (drawn behind its 2 segmented pills)
-        let align_card = Rect(x, 306, half, 57);
+        let align_card = Rect(x, 192, half, 57);
         self.surface_card(align_card);
         self.draw_row_with_icon(
             align_card,
@@ -2401,20 +2494,17 @@ impl Canvas {
             126,
             (desktop.taskbar.available(Setting::Alignment), false),
         );
-        self.segmented_track(Rect(x + half - 122, 318, 108, 33));
+        self.segmented_track(Rect(x + half - 122, 204, 108, 33));
 
         // Expandable card: Hành vi nâng cao & Tùy chọn mở rộng
-        let exp_h = if desktop.taskbar_advanced_expanded {
-            if desktop.taskbar_subtab == 1 {
-                232
-            } else {
-                210
-            }
-        } else {
-            46
-        };
-        self.low_card(Rect(x, 376, width, exp_h), 14);
-        if desktop.taskbar_advanced_expanded && desktop.taskbar_subtab == 3 {
+        let exp_h = super::taskbar_advanced_bottom(
+            desktop.taskbar_advanced_expanded,
+            desktop.taskbar_group,
+        ) - 262;
+        self.low_card(Rect(x, 262, width, exp_h), 14);
+        if desktop.taskbar_advanced_expanded
+            && desktop.taskbar_group == Some(super::TASKBAR_RULES_GROUP)
+        {
             let hint = if !desktop.advanced.supported {
                 "Cần Windows 11 25H2 hoặc 26H2 x64."
             } else if !desktop.taskbar.adaptive_readable() {
@@ -2424,7 +2514,9 @@ impl Canvas {
             } else {
                 "Các quy tắc thay đổi tự ẩn tạm thời trong phiên hiện tại · Phím tắt chuyển nhanh: Ctrl+Alt+Shift+F9."
             };
-            self.label(Rect(x + 16, 560, width - 32, 18), hint, 11, 400, p.quiet);
+            let hint_y = super::taskbar_group_content_y(super::TASKBAR_RULES_GROUP)
+                + super::TASKBAR_RULES_HINT_OFFSET;
+            self.label(Rect(x + 16, hint_y, width - 32, 18), hint, 11, 400, p.quiet);
         }
     }
 
@@ -2452,9 +2544,10 @@ impl Canvas {
             desktop,
             11,
         );
-        let pct = i32::from(panel.config.width_percent.clamp(75, 95));
-        let win_w = (mock.2 - 16) * pct / 100;
-        let win_h = (mock.3 - 26) * pct / 100;
+        let width_percent = i32::from(panel.config.width_percent);
+        let height_percent = i32::from(panel.config.height_percent);
+        let win_w = (mock.2 - 16) * width_percent / 100;
+        let win_h = (mock.3 - 26) * height_percent / 100;
         let win_x = mock.0 + (mock.2 - win_w) / 2;
         let win_y = mock.1 + ((mock.3 - 16) - win_h) / 2;
         self.thick_card_rgb(
@@ -2466,7 +2559,7 @@ impl Canvas {
         );
         self.label(
             Rect(win_x + 10, win_y + 8, win_w - 20, 15),
-            &format!("Cửa sổ mới · {pct}% × {pct}%"),
+            &format!("Cửa sổ mới · {width_percent}% × {height_percent}%"),
             10,
             600,
             p.primary,
@@ -2495,7 +2588,10 @@ impl Canvas {
         );
         self.pill_badge(
             Rect(x + width - 166, 134, 150, 22),
-            &format!("{pct}% × {pct}% · Lề {} px", panel.config.gap_px),
+            &format!(
+                "{width_percent}% × {height_percent}% · Lề {} px",
+                panel.config.gap_px
+            ),
             p.primary_container,
             p.on_primary_container,
         );
@@ -2507,9 +2603,12 @@ impl Canvas {
             p.quiet,
         );
         self.label(Rect(rx, 195, 76, 33), "Tỷ lệ nhanh:", 11, 500, p.quiet);
-        self.segmented_track(Rect(rx + 78, 195, 240, 33));
-        self.label(Rect(rx + 328, 195, 24, 33), "Lề:", 11, 500, p.quiet);
-        self.segmented_track(Rect(rx + 354, 195, 164, 33));
+        let ratio_track_width = super::window_manager::SIZE_CHOICES.len() as i32
+            * super::window_manager::SIZE_CHOICE_STEP
+            + 6;
+        self.segmented_track(Rect(rx + 78, 195, ratio_track_width, 33));
+        self.label(Rect(rx, 230, 76, 33), "Lề:", 11, 500, p.quiet);
+        self.segmented_track(Rect(rx + 78, 230, 164, 33));
 
         // Interactive Exceptions Card (y = 394, h = 114)
         let exc = Rect(x, 394, width, 114);
@@ -2539,7 +2638,7 @@ impl Canvas {
         self.info_banner(
             Rect(x, 516, width, 38),
             Icon::Info,
-            "Quy tắc an toàn: Tự bỏ qua game, toàn màn hình, hộp thoại và bấm thẻ ngoại lệ (×) để gỡ ngay.",
+            "Bỏ qua cửa sổ toàn màn hình, hộp thoại và ứng dụng trong danh sách ngoại lệ.",
             false,
         );
 
@@ -2688,9 +2787,11 @@ impl Canvas {
         let preview = Rect(x + 16, 136, 250, 138);
         self.thick_card_rgb(preview, color(p.lowest), color(p.primary), 2, 12);
         let inner = Rect(preview.0 + 2, preview.1 + 2, preview.2 - 4, preview.3 - 4);
-        if active_source == super::wallpaper::ActiveSource::Solid {
-            let fill = solid_rgb.unwrap_or(p.high);
+        if let Some(fill) =
+            solid_rgb.filter(|_| active_source == super::wallpaper::ActiveSource::Solid)
+        {
             self.card_rgb(inner, fill, fill, 10);
+            self.fill_rgb(Rect(inner.0, inner.1 + inner.3 - 16, inner.2, 16), p.lowest);
             self.pill_badge(
                 Rect(preview.0 + 10, preview.1 + 10, 88, 22),
                 &format!("#{fill:06X}"),
@@ -2699,27 +2800,36 @@ impl Canvas {
             );
         } else if let Some(bytes) = active_path.and_then(cached_wallpaper_preview) {
             self.rounded_bitmap(inner, &bytes, 10);
-        } else {
-            self.draw_wallpaper_thumbnail(inner, desktop, 10);
-        }
-        // Bottom mini taskbar overlay + monitor badge on preview
-        self.fill_rgb(Rect(inner.0, inner.1 + inner.3 - 16, inner.2, 16), p.lowest);
-        let mon_badge = view
-            .and_then(|v| v.monitors.first())
-            .map(|m| {
-                format!(
-                    "Màn hình 1 · {}×{}",
-                    m.bounds[2] - m.bounds[0],
-                    m.bounds[3] - m.bounds[1]
-                )
-            })
-            .unwrap_or_else(|| "Màn hình chính".into());
-        if active_source != super::wallpaper::ActiveSource::Solid {
+            self.fill_rgb(Rect(inner.0, inner.1 + inner.3 - 16, inner.2, 16), p.lowest);
+            let mon_badge = view
+                .and_then(|v| v.monitors.first())
+                .map(|m| {
+                    format!(
+                        "Màn hình 1 · {}×{}",
+                        m.bounds[2] - m.bounds[0],
+                        m.bounds[3] - m.bounds[1]
+                    )
+                })
+                .unwrap_or_else(|| "Màn hình chính".into());
             self.pill_badge(
                 Rect(preview.0 + 10, preview.1 + 10, 154, 21),
                 &mon_badge,
                 p.lowest,
                 p.ink,
+            );
+        } else {
+            self.icon(
+                Rect(inner.0 + (inner.2 - 20) / 2, inner.1 + 42, 20, 20),
+                Icon::Wallpaper,
+                p.quiet,
+            );
+            self.text_rgb(
+                Rect(inner.0, inner.1 + 68, inner.2, 20),
+                "Chưa có bản xem trước",
+                11,
+                400,
+                p.quiet,
+                DT_CENTER,
             );
         }
 
@@ -2728,7 +2838,7 @@ impl Canvas {
         let rw = (width - 300).max(200);
         self.label(
             Rect(rx, 140, rw - 156, 22),
-            "Hình nền hiện tại & Chọn màu nhanh",
+            "Xem trước hình nền",
             13,
             600,
             p.ink,
@@ -2754,7 +2864,7 @@ impl Canvas {
                 .map(|path| format!("Đang chọn: {} · {}", path.display(), panel.monitor_text()))
                 .unwrap_or_else(|| format!("Chưa chọn tệp ảnh · {}", panel.monitor_text())),
         };
-        self.label(Rect(rx, 250, rw, 18), &detail_line, 11, 400, p.quiet);
+        self.label(Rect(rx, 176, rw, 18), &detail_line, 11, 400, p.quiet);
 
         // Row 1: Nguồn hình nền card (y = 300, h = 58) with segmented track
         let src_row = Rect(x, 300, width, 58);
@@ -4393,6 +4503,9 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
             }
         }
         Page::WindowManager => {
+            if desktop.theme.failed {
+                return (Icon::Info, desktop.theme.message.clone(), true);
+            }
             let (managed, pinned) = desktop.window_manager.stats();
             (
                 Icon::Bolt,
@@ -4744,8 +4857,9 @@ fn cover_crop(src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) -> (i32, i32, i32,
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTROL_RADIUS, OVERLAY_RADIUS, Palette, ROW_GAP, ROW_H_MAX, ROW_H_MIN, TABLE_TOP,
-        box_downscale, fluent_radius, restore_table_fit, with_accent,
+        CONTROL_RADIUS, OVERLAY_RADIUS, Palette, ROW_GAP, ROW_H_MAX, ROW_H_MIN, Rect,
+        SWITCH_HEIGHT, SWITCH_WIDTH, TABLE_TOP, box_downscale, fluent_radius, restore_table_fit,
+        switch_pixels, with_accent,
     };
     use crate::windows::desktop::{FOOTER_HEIGHT, HEIGHT};
 
@@ -4781,6 +4895,46 @@ mod tests {
         // No value in the registry leaves the built-in accent alone.
         let fallback = with_accent(Palette::defaults(true), true, None);
         assert_eq!(fallback.primary, Palette::defaults(true).primary);
+    }
+
+    #[test]
+    fn switch_uses_smooth_edges_and_moves_the_thumb_at_each_scale() {
+        let background = 0x303030;
+        let accent = 0x93c4e6;
+        let outline = 0x8a8a8a;
+        let knob = 0x080808;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let rect = Rect(0, 0, SWITCH_WIDTH, SWITCH_HEIGHT).scaled(scale);
+            let (width, height) = (rect.right, rect.bottom);
+            let on = switch_pixels(width, height, true, [background, accent, accent, knob]);
+            let off = switch_pixels(
+                width,
+                height,
+                false,
+                [background, background, outline, knob],
+            );
+            let middle = (height / 2 * width) as usize;
+            let left = middle + (height / 2) as usize;
+            let right = middle + (width - 1 - height / 2) as usize;
+            assert_eq!((on[left], on[right]), (accent, knob));
+            assert_eq!((off[left], off[right]), (knob, background));
+            assert_eq!(on[0], background);
+            assert!(
+                on[..(height / 2) as usize]
+                    .iter()
+                    .any(|pixel| *pixel != background && *pixel != accent)
+            );
+            assert!(
+                on.chunks_exact(width as usize)
+                    .skip((height / 4) as usize)
+                    .take((height / 2) as usize)
+                    .any(
+                        |row| row[(width / 2) as usize..(width - height / 2) as usize]
+                            .iter()
+                            .any(|pixel| *pixel != accent && *pixel != knob)
+                    )
+            );
+        }
     }
 
     #[test]

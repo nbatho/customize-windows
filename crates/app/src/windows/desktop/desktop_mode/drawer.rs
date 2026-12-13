@@ -423,7 +423,7 @@ impl State {
             rounded(
                 item.hDC,
                 &area,
-                px(12),
+                0,
                 palette.raised,
                 (item.itemState & ODS_FOCUS != 0).then_some(palette.focus),
             );

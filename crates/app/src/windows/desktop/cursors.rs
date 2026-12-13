@@ -2,25 +2,23 @@ use std::ffi::OsString;
 use std::io;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
-use std::ptr::null_mut;
 use std::thread::{self, JoinHandle};
 
 use customize_windows_core::cursors::{Role, Snapshot};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetWindowRect, IDYES, MB_DEFBUTTON2,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_CHECKED, MF_STRING, MessageBoxW,
-    PostMessageW, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu,
+    IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
+    PostMessageW,
 };
 use windows_sys::w;
 
 use crate::windows::cursors::{self, Conflict, Job, Outcome, View};
 
-use super::{CURSORS_FINISHED, wide};
+use super::{CURSORS_FINISHED, dropdown, wide};
 
 pub(super) const PICK_SCHEME: usize = 240;
 pub(super) const PICK_ROLE: usize = 241;
@@ -213,7 +211,14 @@ impl Panel {
         self.start(window, job, true)
     }
 
-    pub(super) fn command(&mut self, window: HWND, button: HWND, id: usize, locked_by_pack: bool) {
+    pub(super) fn command(
+        &mut self,
+        window: HWND,
+        button: HWND,
+        id: usize,
+        locked_by_pack: bool,
+        dark: bool,
+    ) {
         if id == DETAILS {
             let text = wide(&self.details_text());
             // SAFETY: The owner HWND and UTF-16 buffers stay live until MessageBoxW returns.
@@ -234,12 +239,15 @@ impl Panel {
             PICK_SCHEME => {
                 let Some(view) = &self.view else { return };
                 let current_name = self.scheme_label();
-                if let Some(index) = pick_menu(
+                if let Some(index) = dropdown::choose(
                     window,
                     button,
+                    view.schemes.iter().map(|scheme| scheme.name.as_str()),
                     view.schemes
                         .iter()
-                        .map(|scheme| (scheme.name.as_str(), scheme.name == current_name)),
+                        .position(|scheme| scheme.name == current_name),
+                    dark,
+                    false,
                 ) {
                     if let Some(scheme) = view.schemes.get(index) {
                         let next = scheme.to_snapshot();
@@ -257,12 +265,15 @@ impl Panel {
                 }
             }
             PICK_ROLE => {
-                if let Some(index) = pick_menu(
+                if let Some(index) = dropdown::choose(
                     window,
                     button,
+                    Role::ALL.into_iter().map(Role::label),
                     Role::ALL
-                        .into_iter()
-                        .map(|role| (role.label(), role == self.selected_role)),
+                        .iter()
+                        .position(|&role| role == self.selected_role),
+                    dark,
+                    false,
                 ) {
                     if let Some(&role) = Role::ALL.get(index) {
                         self.selected_role = role;
@@ -338,44 +349,6 @@ pub(super) fn confirm_conflict(window: HWND, conflict: &Conflict) -> bool {
             title,
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
         ) == IDYES
-    }
-}
-
-fn pick_menu<'a>(
-    window: HWND,
-    button: HWND,
-    items: impl Iterator<Item = (&'a str, bool)>,
-) -> Option<usize> {
-    // SAFETY: Popup menu is created, tracked, and destroyed on the owning GUI thread.
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return None;
-        }
-        for (index, (label, checked)) in items.enumerate() {
-            let mut flags = MF_STRING;
-            if checked {
-                flags |= MF_CHECKED;
-            }
-            let text = wide(label);
-            AppendMenuW(menu, flags, index + 1, text.as_ptr());
-        }
-        let mut anchor = RECT::default();
-        let chosen = if GetWindowRect(button, &mut anchor) != 0 {
-            TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY,
-                anchor.left,
-                anchor.bottom,
-                0,
-                window,
-                null_mut(),
-            )
-        } else {
-            0
-        };
-        DestroyMenu(menu);
-        (chosen as usize).checked_sub(1)
     }
 }
 

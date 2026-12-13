@@ -1807,12 +1807,12 @@ fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
 }
 
 fn rounded(dc: HDC, rect: &RECT, diameter: i32, color: COLORREF, stroke: Option<COLORREF>) {
-    let diameter = diameter
-        .min(rect.right - rect.left)
-        .min(rect.bottom - rect.top);
-    if diameter <= 0 {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 0 || height <= 0 {
         return;
     }
+    let diameter = diameter.clamp(0, width.min(height));
     // SAFETY: The DC belongs to this paint dispatch. Stock brush and pen handles
     // are borrowed from GDI. RestoreDC restores the caller's selections and colors.
     unsafe {
@@ -1828,15 +1828,19 @@ fn rounded(dc: HDC, rect: &RECT, diameter: i32, color: COLORREF, stroke: Option<
         } else {
             SelectObject(dc, GetStockObject(NULL_PEN));
         }
-        RoundRect(
-            dc,
-            rect.left,
-            rect.top,
-            rect.right,
-            rect.bottom,
-            diameter,
-            diameter,
-        );
+        if diameter == 0 {
+            Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
+        } else {
+            RoundRect(
+                dc,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                diameter,
+                diameter,
+            );
+        }
         RestoreDC(dc, saved);
     }
 }

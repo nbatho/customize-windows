@@ -4,6 +4,7 @@ mod appearance;
 mod clock;
 mod cursors;
 mod desktop_mode;
+mod dropdown;
 mod explorer;
 mod fast;
 mod frame;
@@ -35,7 +36,7 @@ use customize_windows_core::explorer_settings::{
 use customize_windows_core::live_wallpaper::Rule;
 use customize_windows_core::start_settings::{Setting as StartSetting, Value as StartValue};
 use customize_windows_core::taskbar::WindowsBuild;
-use customize_windows_core::taskbar_settings::{Preset, Setting, Value};
+use customize_windows_core::taskbar_settings::{Setting, Value};
 use customize_windows_core::theme::{Setting as ThemeSetting, Value as ThemeValue};
 use customize_windows_core::theme_pack::{ModuleLocks, module_locks};
 use windows_sys::Win32::Foundation::*;
@@ -53,8 +54,7 @@ use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, IsWindowEnabled, ReleaseCapture, SetActiveWindow, SetCapture,
     SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DOWN,
-    VK_ESCAPE, VK_K,
-    VK_RETURN, VK_UP,
+    VK_ESCAPE, VK_K, VK_RETURN, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -64,11 +64,11 @@ use super::live_wallpaper::{Controller as LiveController, LIVE_TIMER};
 use super::reveal::Attempt;
 use super::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 use super::taskbar_settings::Settings;
-use super::{advanced_events, journal, reveal};
+use super::{advanced_events, journal, reveal, taskbar_background};
 use fast::FastReveal;
 use frame::Viewport;
 use paint::{
-    Canvas, CaptionKind, Icon, Palette, PresetKind, Rect, SidebarPalette, Style, Surface,
+    Canvas, CaptionKind, Icon, Palette, Rect, SidebarPalette, StartLayoutCard, Style, Surface,
     SwitchNote,
 };
 use taskbar::{Action, Panel};
@@ -124,8 +124,6 @@ const OPACITY_UP: usize = 106;
 const MINIMIZE: usize = 107;
 const MAXIMIZE: usize = 108;
 const CLOSE: usize = 109;
-const COMPACT: usize = 110;
-const WORK: usize = 111;
 const SETTINGS: usize = 112;
 const RESTORE: usize = 113;
 const APPLY: usize = 114;
@@ -146,7 +144,6 @@ const WALLPAPER_NAV: usize = 129;
 const TASKBAR_OPTION: usize = 130;
 const ICONS_NAV: usize = 137;
 const THEME_NAV: usize = 138;
-const CURSORS_NAV: usize = 140;
 const FOLLOW_WINDOWS: usize = 139;
 const TASKBAR_OPTIONS: [Setting; 7] = [
     Setting::Alignment,
@@ -205,14 +202,40 @@ const TASKBAR_EXT_OPTIONS: [Setting; 10] = [
     Setting::JumpListMax,
 ];
 const LAST_TASKBAR_EXT_OPTION: usize = TASKBAR_EXT_BASE + TASKBAR_EXT_OPTIONS.len() - 1;
-const TASKBAR_SUBTAB_BASE: usize = 410;
-const TASKBAR_SUBTAB_COUNT: usize = 4;
-const TASKBAR_SUBTAB_LAST: usize = TASKBAR_SUBTAB_BASE + TASKBAR_SUBTAB_COUNT - 1;
+const TASKBAR_GROUP_BASE: usize = 410;
+const TASKBAR_GROUP_LABELS: [&str; 5] = [
+    if SHOW_HIGH_RISK_FEATURES {
+        "Hiện nhanh & Nút"
+    } else {
+        "Nút & Đồng hồ"
+    },
+    "Hiển thị",
+    "Đa màn hình",
+    "Tự ẩn theo cửa sổ",
+    "Nền Taskbar",
+];
+const TASKBAR_GROUP_TOP: i32 = 306;
+const TASKBAR_GROUP_STRIDE: i32 = 30;
+const TASKBAR_GROUP_HEIGHTS: [i32; TASKBAR_GROUP_LABELS.len()] = [128, 156, 128, 150, 62];
+const TASKBAR_RULES_GROUP: usize = 3;
+const TASKBAR_RULES_HINT_OFFSET: i32 = 126;
+
+fn taskbar_group_content_y(group: usize) -> i32 {
+    TASKBAR_GROUP_TOP + (group as i32 + 1) * TASKBAR_GROUP_STRIDE
+}
+
+fn taskbar_advanced_bottom(expanded: bool, group: Option<usize>) -> i32 {
+    if !expanded {
+        return 308;
+    }
+    TASKBAR_GROUP_TOP
+        + TASKBAR_GROUP_LABELS.len() as i32 * TASKBAR_GROUP_STRIDE
+        + group.map_or(0, |group| TASKBAR_GROUP_HEIGHTS[group])
+        + 4
+}
+const TASKBAR_GROUP_LAST: usize = TASKBAR_GROUP_BASE + TASKBAR_GROUP_LABELS.len() - 1;
 const WALLPAPER_TAB_STATIC: usize = 327;
 const WALLPAPER_TAB_LIVE: usize = 328;
-const WALLPAPER_SWATCH_BASE: usize = 330;
-const WALLPAPER_SOLID_SWATCHES: &[u32] = &[0x852440, 0x57380f, 0x472970, 0x3d1c17];
-const WALLPAPER_SWATCH_LAST: usize = WALLPAPER_SWATCH_BASE + WALLPAPER_SOLID_SWATCHES.len() - 1;
 const ICON_TILE_BASE: usize = 340;
 const ICON_TILE_MAX: usize = 6;
 const ICON_TILE_LAST: usize = ICON_TILE_BASE + ICON_TILE_MAX - 1;
@@ -226,6 +249,7 @@ const RESTORE_RECHECK: usize = 359;
 const RESTORE_FILTER_BASE: usize = 360;
 const RESTORE_FILTER_LAST: usize = RESTORE_FILTER_BASE + 7;
 const RESTORE_NAV: usize = 370;
+const CURSORS_NAV: usize = 371;
 const CLOCK_CORNER_BASE: usize = 480;
 const CLOCK_CORNER_LAST: usize = CLOCK_CORNER_BASE + 3;
 const CLOCK_SIZE_BASE: usize = 484;
@@ -354,7 +378,7 @@ struct Desktop {
     clock_error: Option<String>,
     dragging_opacity: bool,
     taskbar_advanced_expanded: bool,
-    taskbar_subtab: usize,
+    taskbar_group: Option<usize>,
     restore_filter: RestoreFilter,
     search_edit: HWND,
     wm_exc_edit: HWND,
@@ -377,6 +401,7 @@ struct Desktop {
     profiles: profiles::Panel,
     live: LiveController,
     advanced: advanced::Advanced,
+    taskbar_background: taskbar_background::Background,
     fast: FastReveal,
     switch_event: Option<SwitchEvent>,
     exit_after_operation: bool,
@@ -1094,6 +1119,7 @@ impl Desktop {
         !self.taskbar.busy()
             && (self.taskbar.can_restore()
                 || self.fast.can_restore()
+                || self.taskbar_background.can_restore()
                 || self.switch_event.is_some())
     }
 
@@ -1311,7 +1337,7 @@ impl Desktop {
                 // 2x2 PowerToys-style 1-click Quick Module Toggles (y = 330 & 398)
                 add(
                     HOME_WM_CENTER,
-                    Cow::Borrowed("Tự căn giữa cửa sổ 90%"),
+                    Cow::Borrowed("Tự căn giữa cửa sổ mới"),
                     Rect(left, 330, half, 58),
                     Style::SwitchRow {
                         icon: Icon::Monitor,
@@ -1417,7 +1443,6 @@ impl Desktop {
             Page::Taskbar => {
                 let half = (width - 12) / 2;
                 let right_col = left + half + 12;
-                let presets_enabled = !self.taskbar.busy() && !taskbar::PRESET_VERIFIED.is_empty();
 
                 // Header right button: Khôi phục Taskbar
                 add(
@@ -1428,37 +1453,11 @@ impl Desktop {
                     true,
                 );
 
-                // Visual Preset Cards (y = 122, h = 100)
-                let compact_active = self.taskbar.value(Setting::Alignment)
-                    == Some(Value::Number(1))
-                    && self.taskbar.value(Setting::Combine) == Some(Value::Number(0));
-                add(
-                    COMPACT,
-                    Cow::Borrowed("Preset Gọn gàng"),
-                    Rect(left, 122, half, 100),
-                    Style::PresetCard {
-                        kind: PresetKind::TaskbarCompact,
-                        active: compact_active,
-                    },
-                    presets_enabled,
-                );
-                add(
-                    WORK,
-                    Cow::Borrowed("Preset Làm việc"),
-                    Rect(right_col, 122, half, 100),
-                    Style::PresetCard {
-                        kind: PresetKind::TaskbarWork,
-                        active: !compact_active
-                            && self.taskbar.value(Setting::Combine) == Some(Value::Number(1)),
-                    },
-                    presets_enabled,
-                );
-
-                // Row 1 Basic 2-col (y = 236, h = 57)
+                // Row 1 Basic 2-col (y = 122, h = 57)
                 add(
                     AUTO_HIDE,
                     Cow::Borrowed("Tự động ẩn Taskbar"),
-                    Rect(left, 236, half, 57),
+                    Rect(left, 122, half, 57),
                     Style::Setting {
                         setting: Setting::AutoHide,
                         icon: Icon::EyeOff,
@@ -1470,7 +1469,7 @@ impl Desktop {
                 add(
                     TRANSPARENCY,
                     Cow::Borrowed("Hiệu ứng trong suốt"),
-                    Rect(right_col, 236, half, 57),
+                    Rect(right_col, 122, half, 57),
                     Style::Setting {
                         setting: Setting::Transparency,
                         icon: Icon::Sparkles,
@@ -1480,27 +1479,27 @@ impl Desktop {
                     self.taskbar.available(Setting::Transparency),
                 );
 
-                // Row 2 Basic: Left segmented pills inside Căn chỉnh card + Right Select card (y = 306)
+                // Row 2 Basic: Left segmented pills inside Căn chỉnh card + Right Select card (y = 192)
                 let align_avail = self.taskbar.available(Setting::Alignment);
                 let is_left = self.taskbar.value(Setting::Alignment) == Some(Value::Number(0));
                 add(
                     TASKBAR_ALIGN_LEFT,
                     Cow::Borrowed("Trái"),
-                    Rect(left + half - 118, 321, 48, 27),
+                    Rect(left + half - 118, 207, 48, 27),
                     Style::Segment { active: is_left },
                     align_avail,
                 );
                 add(
                     TASKBAR_ALIGN_CENTER,
                     Cow::Borrowed("Giữa"),
-                    Rect(left + half - 66, 321, 48, 27),
+                    Rect(left + half - 66, 207, 48, 27),
                     Style::Segment { active: !is_left },
                     align_avail,
                 );
                 add(
                     TASKBAR_OPTION + 2,
                     Cow::Borrowed("Gộp nút trên màn chính"),
-                    Rect(right_col, 306, half, 57),
+                    Rect(right_col, 192, half, 57),
                     Style::Setting {
                         setting: Setting::Combine,
                         icon: Icon::Widgets,
@@ -1510,16 +1509,16 @@ impl Desktop {
                     self.taskbar.available(Setting::Combine),
                 );
 
-                // Expandable Card Header (y = 382)
+                // Expandable Card Header (y = 268)
                 let expander_title = if SHOW_HIGH_RISK_FEATURES {
-                    "Hành vi nâng cao & Hiện nhanh (Mở rộng tại chỗ)"
+                    "Hành vi nâng cao & Hiện nhanh"
                 } else {
-                    "Tùy chọn bổ sung & Quy tắc tự ẩn (Mở rộng tại chỗ)"
+                    "Tùy chọn bổ sung & Quy tắc tự ẩn"
                 };
                 add(
                     TASKBAR_EXPANDER,
                     Cow::Borrowed(expander_title),
-                    Rect(left + 12, 384, width - 24, 30),
+                    Rect(left + 12, 270, width - 24, 30),
                     Style::ExpanderHeader {
                         expanded: self.taskbar_advanced_expanded,
                         supported: if SHOW_HIGH_RISK_FEATURES {
@@ -1537,315 +1536,322 @@ impl Desktop {
                     let ihalf = (inner_w - 10) / 2;
                     let iright = inner_x + ihalf + 10;
 
-                    // 4 clean sub-tabs inside expander (y = 416, h = 24)
-                    let tab_labels = [
-                        if SHOW_HIGH_RISK_FEATURES {
-                            "Hiện nhanh & Nút"
-                        } else {
-                            "Nút & Đồng hồ"
-                        },
-                        "Hiển thị & Hành vi",
-                        "Đa màn hình & Nâng cao",
-                        "Tự ẩn theo cửa sổ",
-                    ];
-                    let tab_widths = [128, 138, 168, 138];
-                    let mut tx = inner_x;
-                    for (idx, (lbl, tw)) in tab_labels.into_iter().zip(tab_widths).enumerate() {
+                    let mut group_y = TASKBAR_GROUP_TOP;
+                    for (group, label) in TASKBAR_GROUP_LABELS.into_iter().enumerate() {
+                        let expanded = self.taskbar_group == Some(group);
                         add(
-                            TASKBAR_SUBTAB_BASE + idx,
-                            Cow::Borrowed(lbl),
-                            Rect(tx, 416, tw, 24),
-                            Style::FilterPill {
-                                active: self.taskbar_subtab == idx,
-                            },
+                            TASKBAR_GROUP_BASE + group,
+                            Cow::Borrowed(label),
+                            Rect(inner_x, group_y, inner_w, TASKBAR_GROUP_STRIDE - 3),
+                            Style::ListExpander { expanded },
                             true,
                         );
-                        tx += tw + 8;
-                    }
+                        group_y += TASKBAR_GROUP_STRIDE;
+                        if !expanded {
+                            continue;
+                        }
 
-                    match self.taskbar_subtab {
-                        0 => {
-                            if SHOW_HIGH_RISK_FEATURES {
+                        let content_y = taskbar_group_content_y(group);
+                        group_y += TASKBAR_GROUP_HEIGHTS[group];
+                        match group {
+                            0 => {
+                                if SHOW_HIGH_RISK_FEATURES {
+                                    add(
+                                        FAST_REVEAL,
+                                        Cow::Borrowed("Hiện nhanh (khi tự ẩn)"),
+                                        Rect(inner_x, content_y, ihalf, 56),
+                                        Style::SwitchRow {
+                                            icon: Icon::Bolt,
+                                            on: self.fast.selected(),
+                                            note: SwitchNote::FastReveal,
+                                            outer: Surface::Footer,
+                                            highlight_when_on: false,
+                                        },
+                                        !self.taskbar.busy()
+                                            && self.fast.available(self.auto_hide_selected()),
+                                    );
+                                    add(
+                                        ALT_TAB,
+                                        Cow::Borrowed("Hiện sau Alt+Tab"),
+                                        Rect(iright, content_y, ihalf, 56),
+                                        Style::SwitchRow {
+                                            icon: Icon::Keyboard,
+                                            on: self.switch_event.is_some(),
+                                            note: SwitchNote::AltTab,
+                                            outer: Surface::Footer,
+                                            highlight_when_on: false,
+                                        },
+                                        self.switch_event.is_some()
+                                            || (!self.taskbar.busy()
+                                                && self.fast.supported()
+                                                && self.taskbar.auto_hide()),
+                                    );
+                                    add(
+                                        TASKBAR_OPTION + 1,
+                                        Cow::Borrowed("Ô tìm kiếm"),
+                                        Rect(inner_x, content_y + 66, ihalf, 56),
+                                        Style::Setting {
+                                            setting: Setting::Search,
+                                            icon: Icon::Search,
+                                            subtitle: "Kiểu hiển thị trên thanh tác vụ.",
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(Setting::Search),
+                                    );
+                                    add(
+                                        TASKBAR_OPTION + 6,
+                                        Cow::Borrowed("Hiển thị giây đồng hồ"),
+                                        Rect(iright, content_y + 66, ihalf, 56),
+                                        Style::Setting {
+                                            setting: Setting::ClockSeconds,
+                                            icon: Icon::Clock,
+                                            subtitle: "ShowSecondsInSystemClock (HKCU).",
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(Setting::ClockSeconds),
+                                    );
+                                } else {
+                                    // Nút & Đồng hồ
+                                    add(
+                                        TASKBAR_OPTION + 1,
+                                        Cow::Borrowed("Ô tìm kiếm"),
+                                        Rect(inner_x, content_y, ihalf, 56),
+                                        Style::Setting {
+                                            setting: Setting::Search,
+                                            icon: Icon::Search,
+                                            subtitle: "Kiểu hiển thị trên thanh tác vụ.",
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(Setting::Search),
+                                    );
+                                    add(
+                                        TASKBAR_OPTION + 6,
+                                        Cow::Borrowed("Hiển thị giây đồng hồ"),
+                                        Rect(iright, content_y, ihalf, 56),
+                                        Style::Setting {
+                                            setting: Setting::ClockSeconds,
+                                            icon: Icon::Clock,
+                                            subtitle: "ShowSecondsInSystemClock (HKCU).",
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(Setting::ClockSeconds),
+                                    );
+                                    add(
+                                        TASKBAR_OPTION + 4,
+                                        Cow::Borrowed("Nút Widget"),
+                                        Rect(inner_x, content_y + 66, ihalf, 56),
+                                        Style::Setting {
+                                            setting: Setting::Widgets,
+                                            icon: Icon::Widgets,
+                                            subtitle: "Bảng tin & thời tiết trên Taskbar.",
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(Setting::Widgets),
+                                    );
+                                    add(
+                                        TASKBAR_OPTION + 5,
+                                        Cow::Borrowed("Nút Task View"),
+                                        Rect(iright, content_y + 66, ihalf, 56),
+                                        Style::Setting {
+                                            setting: Setting::TaskView,
+                                            icon: Icon::Monitor,
+                                            subtitle: "Chuyển nhanh desktop ảo & cửa sổ.",
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(Setting::TaskView),
+                                    );
+                                }
+                            }
+                            1 => {
+                                // Hiển thị
+                                let items: [(usize, &str, &str, Icon, Setting); 6] = [
+                                    (
+                                        0,
+                                        "Màu nhấn Taskbar & Start",
+                                        "ColorPrevalence (rõ nhất ở Hệ thống Tối).",
+                                        Icon::Palette,
+                                        Setting::AccentOnTaskbar,
+                                    ),
+                                    (
+                                        1,
+                                        "Hoạt ảnh Taskbar",
+                                        "TaskbarAnimations (bật/tắt hiệu ứng trượt).",
+                                        Icon::Sparkles,
+                                        Setting::Animations,
+                                    ),
+                                    (
+                                        2,
+                                        "Huy hiệu số thông báo",
+                                        "TaskbarBadges trên biểu tượng ứng dụng.",
+                                        Icon::Info,
+                                        Setting::Badges,
+                                    ),
+                                    (
+                                        3,
+                                        "Nút Show Desktop góc phải",
+                                        "TaskbarSd ở mép cuối thanh tác vụ.",
+                                        Icon::Monitor,
+                                        Setting::ShowDesktopButton,
+                                    ),
+                                    (
+                                        4,
+                                        "Aero Peek xem Desktop",
+                                        "Rê chuột vào góc phải để nhìn xuyên cửa sổ.",
+                                        Icon::EyeOff,
+                                        Setting::AeroPeek,
+                                    ),
+                                    (
+                                        5,
+                                        "End Task chuột phải",
+                                        "Thêm nút kết thúc tác vụ trong menu Taskbar.",
+                                        Icon::Bolt,
+                                        Setting::EndTask,
+                                    ),
+                                ];
+                                for (slot, (ext_idx, title, subtitle, icon, setting)) in
+                                    items.into_iter().enumerate()
+                                {
+                                    let col = if slot % 2 == 0 { inner_x } else { iright };
+                                    let row_y = content_y + (slot as i32 / 2) * 52;
+                                    add(
+                                        TASKBAR_EXT_BASE + ext_idx,
+                                        Cow::Borrowed(title),
+                                        Rect(col, row_y, ihalf, 46),
+                                        Style::Setting {
+                                            setting,
+                                            icon,
+                                            subtitle,
+                                            outer: Surface::Footer,
+                                        },
+                                        self.taskbar.available(setting),
+                                    );
+                                }
+                            }
+                            2 => {
+                                // Đa màn hình
                                 add(
-                                    FAST_REVEAL,
-                                    Cow::Borrowed("Hiện nhanh (khi tự ẩn)"),
-                                    Rect(inner_x, 448, ihalf, 56),
-                                    Style::SwitchRow {
-                                        icon: Icon::Bolt,
-                                        on: self.fast.selected(),
-                                        note: SwitchNote::FastReveal,
+                                    TASKBAR_EXT_BASE + 6,
+                                    Cow::Borrowed("Taskbar trên mọi màn hình"),
+                                    Rect(inner_x, content_y, ihalf, 56),
+                                    Style::Setting {
+                                        setting: Setting::MultiMonitorEnabled,
+                                        icon: Icon::Monitor,
+                                        subtitle: "MMTaskbarEnabled · Hiện thanh ở màn phụ.",
                                         outer: Surface::Footer,
-                                        highlight_when_on: false,
                                     },
-                                    !self.taskbar.busy()
-                                        && self.fast.available(self.auto_hide_selected()),
+                                    self.taskbar.available(Setting::MultiMonitorEnabled),
                                 );
                                 add(
-                                    ALT_TAB,
-                                    Cow::Borrowed("Hiện sau Alt+Tab"),
-                                    Rect(iright, 448, ihalf, 56),
+                                    TASKBAR_EXT_BASE + 7,
+                                    Cow::Borrowed("Chế độ Taskbar màn phụ"),
+                                    Rect(iright, content_y, ihalf, 56),
+                                    Style::Setting {
+                                        setting: Setting::MultiMonitorMode,
+                                        icon: Icon::Taskbar,
+                                        subtitle: "MMTaskbarMode · Chọn nút hiện trên màn phụ.",
+                                        outer: Surface::Footer,
+                                    },
+                                    self.taskbar.available(Setting::MultiMonitorMode),
+                                );
+                                add(
+                                    TASKBAR_EXT_BASE + 8,
+                                    Cow::Borrowed("Độ trễ hình thu nhỏ"),
+                                    Rect(inner_x, content_y + 66, ihalf, 56),
+                                    Style::Setting {
+                                        setting: Setting::ThumbnailHoverDelay,
+                                        icon: Icon::Clock,
+                                        subtitle: "ExtendedUIHoverTime khi rê vào nút Taskbar.",
+                                        outer: Surface::Footer,
+                                    },
+                                    self.taskbar.available(Setting::ThumbnailHoverDelay),
+                                );
+                                add(
+                                    TASKBAR_EXT_BASE + 9,
+                                    Cow::Borrowed("Số mục tối đa Jump List"),
+                                    Rect(iright, content_y + 66, ihalf, 56),
+                                    Style::Setting {
+                                        setting: Setting::JumpListMax,
+                                        icon: Icon::Menu,
+                                        subtitle: "JumpListItems_Maximum trong menu chuột phải.",
+                                        outer: Surface::Footer,
+                                    },
+                                    self.taskbar.available(Setting::JumpListMax),
+                                );
+                            }
+                            TASKBAR_RULES_GROUP => {
+                                // Tự ẩn theo cửa sổ & Gộp màn phụ
+                                let editable = self.advanced.can_change_rules(&self.taskbar);
+                                add(
+                                    TASKBAR_OPTION + 3,
+                                    Cow::Borrowed("Gộp nút màn hình phụ"),
+                                    Rect(inner_x, content_y, ihalf, 56),
+                                    Style::Setting {
+                                        setting: Setting::CombineSecondary,
+                                        icon: Icon::Taskbar,
+                                        subtitle: "Hiển thị nhãn cửa sổ trên màn hình phụ.",
+                                        outer: Surface::Footer,
+                                    },
+                                    self.taskbar.available(Setting::CombineSecondary),
+                                );
+                                add(
+                                    advanced::HOTKEY,
+                                    Cow::Borrowed("Phím tắt bật/tắt tự ẩn"),
+                                    Rect(iright, content_y, ihalf, 56),
                                     Style::SwitchRow {
                                         icon: Icon::Keyboard,
-                                        on: self.switch_event.is_some(),
-                                        note: SwitchNote::AltTab,
+                                        on: self.advanced.hotkey(),
+                                        note: SwitchNote::Static(super::advanced_events::CHORD),
                                         outer: Surface::Footer,
                                         highlight_when_on: false,
                                     },
-                                    self.switch_event.is_some()
-                                        || (!self.taskbar.busy()
-                                            && self.fast.supported()
-                                            && self.taskbar.auto_hide()),
+                                    self.advanced.supported,
                                 );
                                 add(
-                                    TASKBAR_OPTION + 1,
-                                    Cow::Borrowed("Ô tìm kiếm"),
-                                    Rect(inner_x, 514, ihalf, 56),
-                                    Style::Setting {
-                                        setting: Setting::Search,
-                                        icon: Icon::Search,
-                                        subtitle: "Kiểu hiển thị trên thanh tác vụ.",
-                                        outer: Surface::Footer,
-                                    },
-                                    self.taskbar.available(Setting::Search),
-                                );
-                                add(
-                                    TASKBAR_OPTION + 6,
-                                    Cow::Borrowed("Hiển thị giây đồng hồ"),
-                                    Rect(iright, 514, ihalf, 56),
-                                    Style::Setting {
-                                        setting: Setting::ClockSeconds,
-                                        icon: Icon::Clock,
-                                        subtitle: "ShowSecondsInSystemClock (HKCU).",
-                                        outer: Surface::Footer,
-                                    },
-                                    self.taskbar.available(Setting::ClockSeconds),
-                                );
-                            } else {
-                                // Tab 0: Nút & Đồng hồ (2x2)
-                                add(
-                                    TASKBAR_OPTION + 1,
-                                    Cow::Borrowed("Ô tìm kiếm"),
-                                    Rect(inner_x, 448, ihalf, 56),
-                                    Style::Setting {
-                                        setting: Setting::Search,
-                                        icon: Icon::Search,
-                                        subtitle: "Kiểu hiển thị trên thanh tác vụ.",
-                                        outer: Surface::Footer,
-                                    },
-                                    self.taskbar.available(Setting::Search),
-                                );
-                                add(
-                                    TASKBAR_OPTION + 6,
-                                    Cow::Borrowed("Hiển thị giây đồng hồ"),
-                                    Rect(iright, 448, ihalf, 56),
-                                    Style::Setting {
-                                        setting: Setting::ClockSeconds,
-                                        icon: Icon::Clock,
-                                        subtitle: "ShowSecondsInSystemClock (HKCU).",
-                                        outer: Surface::Footer,
-                                    },
-                                    self.taskbar.available(Setting::ClockSeconds),
-                                );
-                                add(
-                                    TASKBAR_OPTION + 4,
-                                    Cow::Borrowed("Nút Widget"),
-                                    Rect(inner_x, 514, ihalf, 56),
-                                    Style::Setting {
-                                        setting: Setting::Widgets,
-                                        icon: Icon::Widgets,
-                                        subtitle: "Bảng tin & thời tiết trên Taskbar.",
-                                        outer: Surface::Footer,
-                                    },
-                                    self.taskbar.available(Setting::Widgets),
-                                );
-                                add(
-                                    TASKBAR_OPTION + 5,
-                                    Cow::Borrowed("Nút Task View"),
-                                    Rect(iright, 514, ihalf, 56),
-                                    Style::Setting {
-                                        setting: Setting::TaskView,
+                                    advanced::MAXIMIZED,
+                                    Cow::Borrowed("Ẩn khi có cửa sổ phóng to"),
+                                    Rect(inner_x, content_y + 66, ihalf, 56),
+                                    Style::SwitchRow {
                                         icon: Icon::Monitor,
-                                        subtitle: "Chuyển nhanh desktop ảo & cửa sổ.",
+                                        on: self.advanced.rule(advanced::Rule::Maximized),
+                                        note: SwitchNote::Static(
+                                            "Tự bật ẩn Taskbar khi cửa sổ ở trạng thái Maximized.",
+                                        ),
                                         outer: Surface::Footer,
+                                        highlight_when_on: false,
                                     },
-                                    self.taskbar.available(Setting::TaskView),
+                                    editable,
                                 );
-                            }
-                        }
-                        1 => {
-                            // Tab 1: Hiển thị & Hành vi (3x2 compact grid, h=46)
-                            let items: [(usize, &str, &str, Icon, Setting); 6] = [
-                                (
-                                    0,
-                                    "Màu nhấn Taskbar & Start",
-                                    "ColorPrevalence (rõ nhất ở Hệ thống Tối).",
-                                    Icon::Palette,
-                                    Setting::AccentOnTaskbar,
-                                ),
-                                (
-                                    1,
-                                    "Hoạt ảnh Taskbar",
-                                    "TaskbarAnimations (bật/tắt hiệu ứng trượt).",
-                                    Icon::Sparkles,
-                                    Setting::Animations,
-                                ),
-                                (
-                                    2,
-                                    "Huy hiệu số thông báo",
-                                    "TaskbarBadges trên biểu tượng ứng dụng.",
-                                    Icon::Info,
-                                    Setting::Badges,
-                                ),
-                                (
-                                    3,
-                                    "Nút Show Desktop góc phải",
-                                    "TaskbarSd ở mép cuối thanh tác vụ.",
-                                    Icon::Monitor,
-                                    Setting::ShowDesktopButton,
-                                ),
-                                (
-                                    4,
-                                    "Aero Peek xem Desktop",
-                                    "Rê chuột vào góc phải để nhìn xuyên cửa sổ.",
-                                    Icon::EyeOff,
-                                    Setting::AeroPeek,
-                                ),
-                                (
-                                    5,
-                                    "End Task chuột phải",
-                                    "Thêm nút kết thúc tác vụ trong menu Taskbar.",
-                                    Icon::Bolt,
-                                    Setting::EndTask,
-                                ),
-                            ];
-                            for (slot, (ext_idx, title, subtitle, icon, setting)) in
-                                items.into_iter().enumerate()
-                            {
-                                let col = if slot % 2 == 0 { inner_x } else { iright };
-                                let row_y = 446 + (slot as i32 / 2) * 52;
                                 add(
-                                    TASKBAR_EXT_BASE + ext_idx,
-                                    Cow::Borrowed(title),
-                                    Rect(col, row_y, ihalf, 46),
-                                    Style::Setting {
-                                        setting,
-                                        icon,
-                                        subtitle,
+                                    advanced::FULLSCREEN,
+                                    Cow::Borrowed("Tự ẩn khi toàn màn hình"),
+                                    Rect(iright, content_y + 66, ihalf, 56),
+                                    Style::SwitchRow {
+                                        icon: Icon::EyeOff,
+                                        on: self.advanced.rule(advanced::Rule::Fullscreen),
+                                        note: SwitchNote::Static(
+                                            "Giữ ẩn Taskbar khi ứng dụng chạy toàn màn hình.",
+                                        ),
                                         outer: Surface::Footer,
+                                        highlight_when_on: false,
                                     },
-                                    self.taskbar.available(setting),
+                                    editable,
                                 );
                             }
-                        }
-                        2 => {
-                            // Tab 2: Đa màn hình & Nâng cao (2x2)
-                            add(
-                                TASKBAR_EXT_BASE + 6,
-                                Cow::Borrowed("Taskbar trên mọi màn hình"),
-                                Rect(inner_x, 448, ihalf, 56),
-                                Style::Setting {
-                                    setting: Setting::MultiMonitorEnabled,
-                                    icon: Icon::Monitor,
-                                    subtitle: "MMTaskbarEnabled · Hiện thanh ở màn phụ.",
-                                    outer: Surface::Footer,
-                                },
-                                self.taskbar.available(Setting::MultiMonitorEnabled),
-                            );
-                            add(
-                                TASKBAR_EXT_BASE + 7,
-                                Cow::Borrowed("Chế độ Taskbar màn phụ"),
-                                Rect(iright, 448, ihalf, 56),
-                                Style::Setting {
-                                    setting: Setting::MultiMonitorMode,
-                                    icon: Icon::Taskbar,
-                                    subtitle: "MMTaskbarMode · Chọn nút hiện trên màn phụ.",
-                                    outer: Surface::Footer,
-                                },
-                                self.taskbar.available(Setting::MultiMonitorMode),
-                            );
-                            add(
-                                TASKBAR_EXT_BASE + 8,
-                                Cow::Borrowed("Độ trễ hình thu nhỏ"),
-                                Rect(inner_x, 514, ihalf, 56),
-                                Style::Setting {
-                                    setting: Setting::ThumbnailHoverDelay,
-                                    icon: Icon::Clock,
-                                    subtitle: "ExtendedUIHoverTime khi rê vào nút Taskbar.",
-                                    outer: Surface::Footer,
-                                },
-                                self.taskbar.available(Setting::ThumbnailHoverDelay),
-                            );
-                            add(
-                                TASKBAR_EXT_BASE + 9,
-                                Cow::Borrowed("Số mục tối đa Jump List"),
-                                Rect(iright, 514, ihalf, 56),
-                                Style::Setting {
-                                    setting: Setting::JumpListMax,
-                                    icon: Icon::Menu,
-                                    subtitle: "JumpListItems_Maximum trong menu chuột phải.",
-                                    outer: Surface::Footer,
-                                },
-                                self.taskbar.available(Setting::JumpListMax),
-                            );
-                        }
-                        _ => {
-                            // Tab 3: Tự ẩn theo cửa sổ & Gộp màn phụ (2x2)
-                            let editable = self.advanced.can_change_rules(&self.taskbar);
-                            add(
-                                TASKBAR_OPTION + 3,
-                                Cow::Borrowed("Gộp nút màn hình phụ"),
-                                Rect(inner_x, 448, ihalf, 56),
-                                Style::Setting {
-                                    setting: Setting::CombineSecondary,
-                                    icon: Icon::Taskbar,
-                                    subtitle: "Hiển thị nhãn cửa sổ trên màn hình phụ.",
-                                    outer: Surface::Footer,
-                                },
-                                self.taskbar.available(Setting::CombineSecondary),
-                            );
-                            add(
-                                advanced::HOTKEY,
-                                Cow::Borrowed("Phím tắt bật/tắt tự ẩn"),
-                                Rect(iright, 448, ihalf, 56),
-                                Style::SwitchRow {
-                                    icon: Icon::Keyboard,
-                                    on: self.advanced.hotkey(),
-                                    note: SwitchNote::Static(super::advanced_events::CHORD),
-                                    outer: Surface::Footer,
-                                    highlight_when_on: false,
-                                },
-                                self.advanced.supported,
-                            );
-                            add(
-                                advanced::MAXIMIZED,
-                                Cow::Borrowed("Ẩn khi có cửa sổ phóng to"),
-                                Rect(inner_x, 514, ihalf, 56),
-                                Style::SwitchRow {
-                                    icon: Icon::Monitor,
-                                    on: self.advanced.rule(advanced::Rule::Maximized),
-                                    note: SwitchNote::Static(
-                                        "Tự bật ẩn Taskbar khi cửa sổ ở trạng thái Maximized.",
-                                    ),
-                                    outer: Surface::Footer,
-                                    highlight_when_on: false,
-                                },
-                                editable,
-                            );
-                            add(
-                                advanced::FULLSCREEN,
-                                Cow::Borrowed("Tự ẩn khi toàn màn hình"),
-                                Rect(iright, 514, ihalf, 56),
-                                Style::SwitchRow {
-                                    icon: Icon::EyeOff,
-                                    on: self.advanced.rule(advanced::Rule::Fullscreen),
-                                    note: SwitchNote::Static(
-                                        "Giữ ẩn Taskbar khi ứng dụng chạy toàn màn hình.",
-                                    ),
-                                    outer: Surface::Footer,
-                                    highlight_when_on: false,
-                                },
-                                editable,
-                            );
+                            _ => {
+                                add(
+                                    taskbar_background::TOGGLE,
+                                    Cow::Borrowed("Nền Taskbar trong suốt"),
+                                    Rect(inner_x, content_y, inner_w, 56),
+                                    Style::SwitchRow {
+                                        icon: Icon::Sparkles,
+                                        on: self.taskbar_background.on(),
+                                        note: SwitchNote::Static(self.taskbar_background.note()),
+                                        outer: Surface::Footer,
+                                        highlight_when_on: false,
+                                    },
+                                    self.taskbar_background.available(),
+                                );
+                            }
                         }
                     }
                 }
@@ -1903,63 +1909,40 @@ impl Desktop {
                 let half = (width - 12) / 2;
                 let right_col = left + half + 12;
 
-                // Ratio segmented pills inside Hero card (y = 198)
-                add(
-                    window_manager::SET_SIZE_90,
-                    Cow::Borrowed("90% Chuẩn"),
-                    Rect(rx + 82, 198, 80, 27),
-                    Style::Segment {
-                        active: panel.config.width_percent == 90,
-                    },
-                    true,
-                );
-                add(
-                    window_manager::SET_SIZE_85,
-                    Cow::Borrowed("85% Thoáng"),
-                    Rect(rx + 164, 198, 82, 27),
-                    Style::Segment {
-                        active: panel.config.width_percent == 85,
-                    },
-                    true,
-                );
-                add(
-                    window_manager::SET_SIZE_80,
-                    Cow::Borrowed("80% Gọn"),
-                    Rect(rx + 248, 198, 66, 27),
-                    Style::Segment {
-                        active: panel.config.width_percent == 80,
-                    },
-                    true,
-                );
-
-                // Gap segmented pills inside Hero card (y = 198)
-                add(
-                    window_manager::SET_GAP_0,
-                    Cow::Borrowed("0 px"),
-                    Rect(rx + 358, 198, 48, 27),
-                    Style::Segment {
-                        active: panel.config.gap_px == 0,
-                    },
-                    true,
-                );
-                add(
-                    window_manager::SET_GAP_12,
-                    Cow::Borrowed("12 px"),
-                    Rect(rx + 408, 198, 54, 27),
-                    Style::Segment {
-                        active: panel.config.gap_px == 12,
-                    },
-                    true,
-                );
-                add(
-                    window_manager::SET_GAP_24,
-                    Cow::Borrowed("24 px"),
-                    Rect(rx + 464, 198, 50, 27),
-                    Style::Segment {
-                        active: panel.config.gap_px == 24,
-                    },
-                    true,
-                );
+                for (index, (id, percent, title)) in
+                    window_manager::SIZE_CHOICES.into_iter().enumerate()
+                {
+                    add(
+                        id,
+                        Cow::Borrowed(title),
+                        Rect(
+                            rx + 82 + index as i32 * window_manager::SIZE_CHOICE_STEP,
+                            198,
+                            window_manager::SIZE_CHOICE_WIDTH,
+                            27,
+                        ),
+                        Style::Segment {
+                            active: panel.config.width_percent == percent
+                                && panel.config.height_percent == percent,
+                        },
+                        true,
+                    );
+                }
+                for (id, gap, title, offset, width) in [
+                    (window_manager::SET_GAP_0, 0, "0 px", 0, 48),
+                    (window_manager::SET_GAP_12, 12, "12 px", 50, 54),
+                    (window_manager::SET_GAP_24, 24, "24 px", 106, 50),
+                ] {
+                    add(
+                        id,
+                        Cow::Borrowed(title),
+                        Rect(rx + 82 + offset, 233, width, 27),
+                        Style::Segment {
+                            active: panel.config.gap_px == gap,
+                        },
+                        true,
+                    );
+                }
 
                 // Switch cards (y = 276 & 334, h = 52)
                 add(
@@ -1991,17 +1974,29 @@ impl Desktop {
                 add(
                     window_manager::ALWAYS_ON_TOP,
                     Cow::Borrowed("Ghim cửa sổ nổi trên cùng"),
-                    Rect(left, 334, width, 52),
+                    Rect(left, 334, half, 52),
                     Style::SwitchRow {
                         icon: Icon::Bolt,
                         on: panel.config.always_on_top_hotkey,
-                        note: SwitchNote::Static(
-                            "Phím tắt Ctrl+Alt+T · Tự động hoàn tác ghim (HWND_TOPMOST) an toàn khi thoát app.",
-                        ),
+                        note: SwitchNote::Static("Ctrl+Alt+T · Gỡ ghim khi thoát ứng dụng."),
                         outer: Surface::Canvas,
                         highlight_when_on: true,
                     },
                     true,
+                );
+                add(
+                    window_manager::WINDOW_BORDER,
+                    Cow::Borrowed("Viền cửa sổ ứng dụng"),
+                    Rect(right_col, 334, half, 52),
+                    Style::SwitchRow {
+                        icon: Icon::Palette,
+                        on: self.theme.title_bar_accent_on(),
+                        note: SwitchNote::WindowBorder,
+                        outer: Surface::Canvas,
+                        highlight_when_on: true,
+                    },
+                    !self.locks().lock_individuals
+                        && self.theme.editable(ThemeSetting::TitleBarAccent),
                 );
 
                 // Exceptions toolbar buttons inside Exceptions card (y = 404, h = 28)
@@ -2180,13 +2175,13 @@ impl Desktop {
                     (
                         start::LAYOUT_MORE_PINS,
                         "Nhiều ghim hơn",
-                        PresetKind::StartMorePins,
+                        StartLayoutCard::MorePins,
                         layout_val == Some(StartValue::Number(1)),
                     ),
                     (
                         start::LAYOUT_DEFAULT,
                         "Mặc định Windows",
-                        PresetKind::StartDefault,
+                        StartLayoutCard::Default,
                         !matches!(
                             layout_val,
                             Some(StartValue::Number(1)) | Some(StartValue::Number(2))
@@ -2195,7 +2190,7 @@ impl Desktop {
                     (
                         start::LAYOUT_MORE_RECS,
                         "Nhiều đề xuất hơn",
-                        PresetKind::StartMoreRecs,
+                        StartLayoutCard::MoreRecommendations,
                         layout_val == Some(StartValue::Number(2)),
                     ),
                 ]
@@ -2299,8 +2294,6 @@ impl Desktop {
                     );
                 }
 
-                // Inside Hero Card right column: Pick Picture button + 4 quick solid color swatches
-                let rx = left + 284;
                 add(
                     WALLPAPER_PICK_FILE,
                     Cow::Borrowed("Chọn ảnh từ máy..."),
@@ -2308,21 +2301,6 @@ impl Desktop {
                     Style::Tonal(Surface::Card),
                     panel.enabled() && !locked,
                 );
-                let swatch_w = 104;
-                for (i, &bgr) in WALLPAPER_SOLID_SWATCHES.iter().enumerate() {
-                    let rgb = ((bgr & 0xff) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 0xff);
-                    add(
-                        WALLPAPER_SWATCH_BASE + i,
-                        Cow::Borrowed("Màu nền nhanh"),
-                        Rect(rx + i as i32 * (swatch_w + 10), 180, swatch_w, 58),
-                        Style::ColorSwatch {
-                            rgb,
-                            selected: active == wallpaper::ActiveSource::Solid
-                                && panel.selected_color() == Some(bgr),
-                        },
-                        com && !locked,
-                    );
-                }
 
                 // Row 1: Nguồn hình nền segmented pills (inside card at y = 300)
                 add(
@@ -2618,7 +2596,7 @@ impl Desktop {
                 // Title bar & window border accent card (y = 296, h = 56)
                 let tb_current = panel.current(ThemeSetting::TitleBarAccent);
                 let tb_editable = panel.editable(ThemeSetting::TitleBarAccent) && unlocked;
-                let tb_on = tb_current == Some(ThemeValue::Mode(Some(1)));
+                let tb_on = panel.title_bar_accent_on();
                 let tb_off = tb_current == Some(ThemeValue::Mode(Some(0)));
                 let tb_pending = panel
                     .row(ThemeSetting::TitleBarAccent)
@@ -2712,7 +2690,7 @@ impl Desktop {
                     icons::TAB_FILES,
                     Cow::Borrowed("Lối tắt (.lnk) & Thư mục"),
                     Rect(left, 114, 178, 26),
-                    Style::FilterPill {
+                    Style::Tab {
                         active: !panel.system_tab,
                     },
                     true,
@@ -2724,7 +2702,7 @@ impl Desktop {
                         panel.system_saved_count()
                     )),
                     Rect(left + 186, 114, 196, 26),
-                    Style::FilterPill {
+                    Style::Tab {
                         active: panel.system_tab,
                     },
                     true,
@@ -3214,7 +3192,7 @@ impl Desktop {
                         RESTORE_FILTER_BASE + idx,
                         Cow::Owned(lbl),
                         Rect(fx, 122, pw, 26),
-                        Style::FilterPill {
+                        Style::Tab {
                             active: self.restore_filter == filter,
                         },
                         true,
@@ -3448,6 +3426,29 @@ impl Desktop {
                     DestroyWindow(button.window);
                 }
             }
+            if self.page == Page::Taskbar
+                && !self
+                    .buttons
+                    .iter()
+                    .map(|button| button.id)
+                    .eq(next.iter().map(|button| button.id))
+            {
+                // IsDialogMessageW follows child Z order. Place newly revealed
+                // settings directly after their group for keyboard navigation.
+                let mut previous = HWND_TOP;
+                for button in &next {
+                    SetWindowPos(
+                        button.window,
+                        previous,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    previous = button.window;
+                }
+            }
             for button in &next {
                 if let Some(old) = self.buttons.iter().find(|old| old.id == button.id) {
                     if old.label != button.label {
@@ -3543,7 +3544,9 @@ impl Desktop {
                 self.icons.refresh(window);
                 self.layout(window);
             }
-            if matches!(page, Page::Theme | Page::Restore) && self.theme.refresh(window) {
+            if matches!(page, Page::Theme | Page::Restore | Page::WindowManager)
+                && self.theme.refresh(window)
+            {
                 self.layout(window);
             }
             if matches!(page, Page::Cursors | Page::Restore) && self.cursors.refresh(window) {
@@ -3637,6 +3640,41 @@ impl Desktop {
             && self.taskbar.auto_hide_available()
     }
 
+    fn edit_taskbar_setting(&mut self, window: HWND, id: usize, setting: Setting) {
+        if !self.taskbar.available(setting) {
+            return;
+        }
+        if taskbar::has_dropdown(setting) {
+            let Some(button) = self.buttons.iter().find(|button| button.id == id) else {
+                return;
+            };
+            let choices: Vec<_> = self.taskbar.dropdown_values(setting).collect();
+            let current = self.taskbar.value(setting);
+            let checked = choices.iter().position(|&value| Some(value) == current);
+            let labels: Vec<_> = choices
+                .iter()
+                .map(|&value| taskbar::value_label(setting, Some(value)))
+                .collect();
+            let Some(index) = dropdown::choose(
+                window,
+                button.window,
+                labels.iter().map(String::as_str),
+                checked,
+                self.dark,
+                true,
+            ) else {
+                return;
+            };
+            let Some(&value) = choices.get(index) else {
+                return;
+            };
+            self.taskbar.set_value(setting, value);
+        } else {
+            self.taskbar.toggle(setting);
+        }
+        self.layout(window);
+    }
+
     fn command(&mut self, window: HWND, id: usize) {
         if let Some((_, _, page, _)) = NAV_ITEMS.iter().find(|(item, _, _, _)| *item == id) {
             self.navigate(window, *page);
@@ -3679,16 +3717,6 @@ impl Desktop {
             HOME_OPEN_CURSORS => self.navigate(window, Page::Cursors),
             WALLPAPER_TAB_STATIC => self.navigate(window, Page::Wallpaper),
             WALLPAPER_TAB_LIVE => self.navigate(window, Page::LiveWallpaper),
-            WALLPAPER_SWATCH_BASE..=WALLPAPER_SWATCH_LAST if self.page == Page::Wallpaper => {
-                if !self.locks().lock_individuals && !self.live.active() {
-                    if let Some(&bgr) = WALLPAPER_SOLID_SWATCHES.get(id - WALLPAPER_SWATCH_BASE) {
-                        self.wallpaper.changes.source = None;
-                        self.wallpaper.changes.color = Some(bgr);
-                        self.wallpaper.status.clear();
-                        self.layout(window);
-                    }
-                }
-            }
             id if self.page == Page::Wallpaper
                 && (wallpaper::COMMANDS.contains(&id) || id == WALLPAPER_PICK_FILE) =>
             {
@@ -3705,7 +3733,8 @@ impl Desktop {
                     return;
                 }
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
-                    self.wallpaper.command(window, button.window, effective_id);
+                    self.wallpaper
+                        .command(window, button.window, effective_id, self.dark);
                     self.layout(window);
                 }
             }
@@ -3769,6 +3798,12 @@ impl Desktop {
             id if self.page == Page::Icons && icons::handles_command(id) => {
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
                     self.icons.command(window, button.window, id);
+                    self.layout(window);
+                }
+            }
+            window_manager::WINDOW_BORDER if self.page == Page::WindowManager => {
+                if !self.locks().lock_individuals {
+                    self.theme.toggle_title_bar_accent(window);
                     self.layout(window);
                 }
             }
@@ -3839,7 +3874,7 @@ impl Desktop {
                 let locked_by_pack = self.locks().lock_individuals;
                 if let Some(button) = self.buttons.iter().find(|button| button.id == id) {
                     self.cursors
-                        .command(window, button.window, id, locked_by_pack);
+                        .command(window, button.window, id, locked_by_pack, self.dark);
                     self.layout(window);
                 }
             }
@@ -3890,8 +3925,9 @@ impl Desktop {
                 self.taskbar_advanced_expanded = !self.taskbar_advanced_expanded;
                 self.layout(window);
             }
-            TASKBAR_SUBTAB_BASE..=TASKBAR_SUBTAB_LAST if self.page == Page::Taskbar => {
-                self.taskbar_subtab = id - TASKBAR_SUBTAB_BASE;
+            TASKBAR_GROUP_BASE..=TASKBAR_GROUP_LAST if self.page == Page::Taskbar => {
+                let group = id - TASKBAR_GROUP_BASE;
+                self.taskbar_group = (self.taskbar_group != Some(group)).then_some(group);
                 self.layout(window);
             }
             TASKBAR_ALIGN_LEFT | TASKBAR_ALIGN_CENTER if self.page == Page::Taskbar => {
@@ -3906,6 +3942,10 @@ impl Desktop {
             TASKBAR_DISCARD if self.page == Page::Taskbar && !self.taskbar.busy() => {
                 self.taskbar.discard_drafts();
                 self.fast.discard();
+                self.layout(window);
+            }
+            taskbar_background::TOGGLE if self.page == Page::Taskbar => {
+                self.taskbar_background.toggle(window);
                 self.layout(window);
             }
             advanced::HOTKEY
@@ -4015,23 +4055,11 @@ impl Desktop {
                     self.collapsed = !self.collapsed;
                 }
             }
-            COMPACT | WORK if self.page == Page::Taskbar && !self.taskbar.busy() => {
-                let preset = if id == WORK {
-                    Preset::Work
-                } else {
-                    Preset::Compact
-                };
-                self.start_settings(window, Action::Preset(preset));
-                self.layout(window);
-            }
             TASKBAR_OPTION..=LAST_TASKBAR_OPTION if self.page == Page::Taskbar => {
-                self.taskbar.toggle(TASKBAR_OPTIONS[id - TASKBAR_OPTION]);
-                self.layout(window);
+                self.edit_taskbar_setting(window, id, TASKBAR_OPTIONS[id - TASKBAR_OPTION]);
             }
             TASKBAR_EXT_BASE..=LAST_TASKBAR_EXT_OPTION if self.page == Page::Taskbar => {
-                self.taskbar
-                    .toggle(TASKBAR_EXT_OPTIONS[id - TASKBAR_EXT_BASE]);
-                self.layout(window);
+                self.edit_taskbar_setting(window, id, TASKBAR_EXT_OPTIONS[id - TASKBAR_EXT_BASE]);
             }
             AUTO_HIDE | TRANSPARENCY if self.page == Page::Taskbar => {
                 let setting = if id == AUTO_HIDE {
@@ -4078,9 +4106,13 @@ impl Desktop {
                     self.taskbar.details.clear();
                 }
                 if restore {
+                    let restore_background = self.taskbar_background.can_restore();
+                    self.taskbar_background.restore();
                     self.stop_fast();
                     self.switch_event = None;
-                    if !windows_changes && self.taskbar.details.is_empty() {
+                    if restore_background && !windows_changes {
+                        self.taskbar.feedback = self.taskbar_background.note().into();
+                    } else if !windows_changes && self.taskbar.details.is_empty() {
                         self.taskbar.feedback =
                             "Đã khôi phục cơ chế kích hoạt Taskbar của Windows.".into();
                     }
@@ -4558,8 +4590,8 @@ unsafe extern "system" fn window_proc(
             }
             WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 desktop.refresh_appearance(window);
-                if desktop.page == Page::Theme {
-                    // SAFETY: Keep Theme-page registry reads out of the broadcast handler.
+                if matches!(desktop.page, Page::Theme | Page::WindowManager) {
+                    // SAFETY: Defer theme reads until after the system broadcast.
                     unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
                 }
                 None
@@ -4573,7 +4605,10 @@ unsafe extern "system" fn window_proc(
                 if desktop.page == Page::Start && visible && desktop.start.refresh(window) {
                     desktop.layout(window);
                 }
-                if desktop.page == Page::Theme && visible && desktop.theme.refresh(window) {
+                if matches!(desktop.page, Page::Theme | Page::WindowManager)
+                    && visible
+                    && desktop.theme.refresh(window)
+                {
                     desktop.layout(window);
                 }
                 if desktop.page == Page::Cursors && visible && desktop.cursors.refresh(window) {
@@ -4642,7 +4677,7 @@ unsafe extern "system" fn window_proc(
             THEME_FINISHED => {
                 let conflict = desktop.theme.finish();
                 desktop.refresh_appearance(window);
-                if matches!(desktop.page, Page::Theme | Page::Restore) {
+                if matches!(desktop.page, Page::Theme | Page::Restore | Page::WindowManager) {
                     desktop.layout(window);
                 }
                 if desktop.exit_after_operation && !desktop.busy() {
@@ -4701,8 +4736,9 @@ unsafe extern "system" fn window_proc(
                 if matches!(
                     desktop.page,
                     Page::Theme | Page::Wallpaper | Page::Cursors | Page::LiveWallpaper | Page::Restore
+                        | Page::WindowManager
                 ) {
-                    if desktop.page == Page::Theme {
+                    if matches!(desktop.page, Page::Theme | Page::WindowManager) {
                         desktop.theme.refresh(window);
                     }
                     desktop.layout(window);
@@ -4768,7 +4804,18 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
+            taskbar_background::UPDATE => {
+                desktop.taskbar_background.update(wparam);
+                if desktop.page == Page::Taskbar {
+                    desktop.layout(window);
+                } else if desktop.page == Page::Restore {
+                    desktop.taskbar.feedback = desktop.taskbar_background.note().into();
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
             WM_ENDSESSION if wparam != 0 => {
+                desktop.taskbar_background.stop();
                 desktop.live.stop(window, "Windows đang kết thúc phiên.");
                 desktop.advanced.stop();
                 desktop.reconcile_advanced(window);
@@ -4988,6 +5035,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_DESTROY => {
                 desktop.clear_minimize_attention(window);
+                desktop.taskbar_background.stop();
                 desktop.stop_fast();
                 desktop.switch_event = None;
                 desktop.live.teardown();
@@ -5122,7 +5170,7 @@ unsafe extern "system" fn window_proc(
             };
             if !desktop.exit_after_operation
                 && desktop.theme.continue_conflict(window, conflict)
-                && desktop.page == Page::Theme
+                && matches!(desktop.page, Page::Theme | Page::WindowManager)
             {
                 desktop.layout(window);
             }
@@ -5411,7 +5459,7 @@ pub(super) fn run() -> io::Result<()> {
                 clock_error: None,
                 dragging_opacity: false,
                 taskbar_advanced_expanded: true,
-                taskbar_subtab: 0,
+                taskbar_group: None,
                 restore_filter: RestoreFilter::All,
                 search_edit: null_mut(),
                 wm_exc_edit: null_mut(),
@@ -5434,6 +5482,7 @@ pub(super) fn run() -> io::Result<()> {
                 profiles: profiles::Panel::new(),
                 live: LiveController::new(build),
                 advanced: advanced::Advanced::new(build),
+                taskbar_background: taskbar_background::Background::new(build),
                 fast: FastReveal::new(build),
                 switch_event: None,
                 exit_after_operation: false,
@@ -5544,8 +5593,31 @@ fn flash_taskbar_button(window: HWND, flags: u32, count: u32) {
 mod tests {
     use super::{
         CAPTION_HEIGHT, HEIGHT, Instance, NAV_GROUPS, NAV_ITEMS, NAV_ROW_HEIGHT, WIDTH, io,
-        maximize_box,
+        maximize_box, wallpaper,
     };
+
+    #[test]
+    fn taskbar_group_list_fits_above_the_footer_at_minimum_height() {
+        let footer = HEIGHT - super::FOOTER_HEIGHT;
+        assert!(super::taskbar_advanced_bottom(false, None) < footer);
+        assert!(super::taskbar_advanced_bottom(true, None) < footer);
+        for (group, label) in super::TASKBAR_GROUP_LABELS.into_iter().enumerate() {
+            assert!(
+                super::taskbar_advanced_bottom(true, Some(group)) < footer,
+                "{label} overlaps the footer when expanded",
+            );
+        }
+    }
+
+    #[test]
+    fn wallpaper_controls_do_not_share_ids_with_the_sidebar() {
+        for &(id, label, _, _) in NAV_ITEMS {
+            assert!(
+                !wallpaper::COMMANDS.contains(&id),
+                "Sidebar item {label} shares control ID {id} with the wallpaper page"
+            );
+        }
+    }
 
     #[test]
     fn sidebar_nav_rows_stay_inside_the_rail() {

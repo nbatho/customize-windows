@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
-use customize_windows_core::window_manager::Config;
+use customize_windows_core::window_manager::{Config, NEAR_FULL_PERCENT};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
@@ -31,6 +31,16 @@ pub(super) const SET_SIZE_80: usize = 278;
 pub(super) const SET_GAP_0: usize = 279;
 pub(super) const SET_GAP_12: usize = 290;
 pub(super) const SET_GAP_24: usize = 291;
+pub(super) const SET_SIZE_98: usize = 463;
+pub(super) const WINDOW_BORDER: usize = 464;
+pub(super) const SIZE_CHOICES: [(usize, u8, &str); 4] = [
+    (SET_SIZE_98, NEAR_FULL_PERCENT, "98% Gần đầy"),
+    (SET_SIZE_90, 90, "90% Chuẩn"),
+    (SET_SIZE_85, 85, "85% Thoáng"),
+    (SET_SIZE_80, 80, "80% Gọn"),
+];
+pub(super) const SIZE_CHOICE_WIDTH: i32 = 94;
+pub(super) const SIZE_CHOICE_STEP: i32 = SIZE_CHOICE_WIDTH + 2;
 pub(super) const EXC_EDIT: usize = 450;
 pub(super) const EXC_ADD: usize = 451;
 pub(super) const EXC_PICK_EXE: usize = 452;
@@ -50,6 +60,7 @@ pub(super) const COMMANDS: &[usize] = &[
     SET_SIZE_90,
     SET_SIZE_85,
     SET_SIZE_80,
+    SET_SIZE_98,
     SET_GAP_0,
     SET_GAP_12,
     SET_GAP_24,
@@ -181,20 +192,11 @@ impl Panel {
                 self.config.auto_resize_center = !self.config.auto_resize_center;
             }
             SIZE_PRESET => {
-                let next = match self.config.width_percent {
-                    90 => 85,
-                    85 => 80,
-                    _ => 90,
-                };
-                self.config.width_percent = next;
-                self.config.height_percent = next;
-            }
-            SET_SIZE_90 | SET_SIZE_85 | SET_SIZE_80 => {
-                let next = match id {
-                    SET_SIZE_85 => 85,
-                    SET_SIZE_80 => 80,
-                    _ => 90,
-                };
+                let index = SIZE_CHOICES
+                    .iter()
+                    .position(|&(_, percent, _)| percent == self.config.width_percent);
+                let next =
+                    SIZE_CHOICES[index.map_or(0, |index| (index + 1) % SIZE_CHOICES.len())].1;
                 self.config.width_percent = next;
                 self.config.height_percent = next;
             }
@@ -235,7 +237,15 @@ impl Panel {
                     manager.unpin_all();
                 }
             }
-            _ => return,
+            _ => {
+                let Some(&(_, percent, _)) =
+                    SIZE_CHOICES.iter().find(|&&(choice, _, _)| choice == id)
+                else {
+                    return;
+                };
+                self.config.width_percent = percent;
+                self.config.height_percent = percent;
+            }
         }
         self.persist_and_apply(None);
     }

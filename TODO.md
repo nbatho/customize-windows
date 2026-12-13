@@ -36,14 +36,12 @@ DPI đã xong: `PER_MONITOR_AWARE_V2` được đặt ở `desktop.rs:2241`.
 
 ---
 
-## Giai đoạn 2 — Mở khóa hai preset Taskbar
+## Giai đoạn 2 — Nghiệm thu tùy chọn Taskbar
 
-Hiện hai nút **Gọn** và **Làm việc** bị khóa và danh sách mục để trống, vì TS-01, TS-02 và TS-07 chưa đạt trên cả hai phiên bản mục tiêu. Đây là tính năng đầu bảng của bản đầu mà người dùng bấm vào không thấy gì xảy ra.
+Đã gỡ hai preset **Gọn** và **Làm việc**. Chạy lại ca BA-04 cho bố cục Taskbar.
 
 - [ ] Chạy TS-01 đến TS-10 trên một bản dựng của 25H2 và một của 26H2
 - [ ] TS-01 (căn nút `TaskbarAl`), TS-02 (gộp nút `TaskbarGlomLevel`) và TS-07 (kiểu Search) phải đạt trên cả hai phiên bản
-- [ ] Mục nào không đạt thì rút khỏi preset và ghi lý do vào kế hoạch, thay vì giữ trong preset ở trạng thái khóa
-- [ ] Mở khóa hai nút preset và bỏ câu nêu lý do khi đã có ít nhất một mục đạt
 - [ ] TS-09: giả lập bộ chuyển báo ghi thành công nhưng đọc lại giữ giá trị cũ, kiểm tra ứng dụng báo mục đó chưa đạt
 
 ---
@@ -99,7 +97,7 @@ Thiếu dữ liệu, chưa có nguồn: đo sáng, thông tin pin và thời ti�
 ## Giai đoạn 6 — Khôi phục và tài nguyên
 
 - [ ] RV-06 và RV-15: ghi mốc hoặc đọc lại mốc thất bại thì không thay đổi gì, giao diện nêu lý do
-- [ ] Thử áp dụng hai lần, chuyển qua lại hai preset, đóng đột ngột giữa chừng, mở lại rồi khôi phục
+- [ ] Áp dụng hai bộ giá trị Taskbar liên tiếp, đóng đột ngột giữa chừng, mở lại rồi khôi phục
 - [ ] Đổi cài đặt từ Windows rồi áp dụng lại, kiểm tra báo xung đột trước khi ghi đè
 - [ ] Gỡ cài đặt khi preset đang bật
 - [ ] Đọc được mốc `CWT1` cũ bằng định dạng `CWT2`
@@ -127,10 +125,10 @@ Thiếu dữ liệu, chưa có nguồn: đo sáng, thông tin pin và thời ti�
 
 Giữ gói ở giai đoạn kiểm thử khi còn một điều kiện chưa đạt:
 
-- [ ] Taskbar và hai preset qua QA trên **cả** 25H2 và 26H2 x64
+- [ ] Taskbar qua QA trên **cả** 25H2 và 26H2 x64
 - [ ] Hiện nhanh đạt trên ít nhất một bản dựng của **mỗi** phiên bản
 - [ ] Preset Explorer áp dụng và khôi phục được trên ít nhất một bản dựng mục tiêu
 - [ ] Công bố rõ bản dựng nào bật được từng tính năng
 - [ ] Gói đã ký vượt qua toàn bộ luồng với Smart App Control On
 
-Rủi ro: nếu TS-01, TS-02 và TS-07 không đạt trên 25H2, phải chọn giữa cắt hai preset Taskbar khỏi bản đầu hay hạ phạm vi bản đầu xuống chỉ 26H2.
+Ghi riêng kết quả TS-01, TS-02 và TS-07 trên từng phiên bản mục tiêu.

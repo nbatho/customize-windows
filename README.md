@@ -13,7 +13,7 @@ Trên Windows 11 25H2 hoặc 26H2 x64, bấm chuột phải vào biểu tượng
 | Hạng mục | Phạm vi |
 |---|---|
 | Windows | Windows 11 25H2 và 26H2 x64. |
-| Taskbar | Tự ẩn theo Windows, tùy chọn **Hiện nhanh** có độ phản hồi tương đương KDE Plasma trên các bản dựng đã kiểm thử, hiệu ứng trong suốt của Windows và hai preset **Gọn** và **Làm việc**. |
+| Taskbar | Tự ẩn theo Windows, **Hiện nhanh** theo bản dựng, căn nút, gộp nút, Search, Widgets và Task View. **Nền Taskbar trong suốt** có trong phần tùy chọn bổ sung trên Windows 11 26H2 x64 bản dựng **26300.10248**. |
 | File Explorer | Một preset cho dải tab, thanh địa chỉ và thanh lệnh. Chỉ bật trên các bản dựng được kiểm thử. |
 | Khôi phục | Lưu cài đặt trước khi áp dụng, có thao tác khôi phục và thông báo khi phát hiện xung đột. |
 | Chạy nền | Ứng dụng Win32 có khay hệ thống. QA đo RAM, CPU và dung lượng bản phát hành theo kế hoạch. |

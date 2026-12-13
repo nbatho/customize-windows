@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use customize_windows_core::wallpaper::{
     Changes, Monitor, Position, Slideshow, Source, SourceChoice, State,
 };
-use windows_sys::Win32::Foundation::{HWND, MAX_PATH, RECT};
+use windows_sys::Win32::Foundation::{HWND, MAX_PATH};
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
@@ -23,7 +23,7 @@ use windows_sys::w;
 
 use crate::windows::wallpaper::{self as service, Job, Outcome, View};
 
-use super::{WALLPAPER_FINISHED, wide};
+use super::{WALLPAPER_FINISHED, dropdown, wide};
 
 pub(super) const MONITOR: usize = 140;
 pub(super) const PICTURE: usize = 141;
@@ -231,7 +231,7 @@ impl Panel {
         )
     }
 
-    pub(super) fn command(&mut self, window: HWND, button: HWND, id: usize) {
+    pub(super) fn command(&mut self, window: HWND, button: HWND, id: usize, dark: bool) {
         let result = match id {
             REFRESH => {
                 self.refresh(window);
@@ -271,11 +271,13 @@ impl Panel {
                         .iter()
                         .position(|monitor| Some(&monitor.id) == self.monitor.as_ref())
                         .map_or(0, |index| index + 1);
-                    if let Some(item) = popup(
+                    if let Some(item) = dropdown::choose(
                         window,
                         button,
                         labels.iter().map(String::as_str),
                         Some(selected),
+                        dark,
+                        false,
                     ) {
                         self.monitor = item
                             .checked_sub(1)
@@ -312,11 +314,13 @@ impl Panel {
             }),
             POSITION => {
                 let selected = self.selected_position().map(|position| position as usize);
-                if let Some(item) = popup(
+                if let Some(item) = dropdown::choose(
                     window,
                     button,
                     Position::ALL.into_iter().map(position_label),
                     selected,
+                    dark,
+                    false,
                 ) {
                     self.changes.position = Position::ALL.get(item).copied();
                     self.status.clear();
@@ -328,11 +332,13 @@ impl Panel {
                     let selected = INTERVALS
                         .iter()
                         .position(|(interval, _)| *interval == slide.interval);
-                    if let Some(item) = popup(
+                    if let Some(item) = dropdown::choose(
                         window,
                         button,
                         INTERVALS.iter().map(|(_, label)| *label),
                         selected,
+                        dark,
+                        false,
                     ) {
                         slide.interval = INTERVALS[item].0;
                         self.changes.source = Some(SourceChoice::Slideshow(slide));
@@ -371,47 +377,6 @@ fn monitor_name(index: usize, monitor: &Monitor) -> String {
         right - left,
         bottom - top
     )
-}
-
-fn popup<'a>(
-    window: HWND,
-    button: HWND,
-    labels: impl Iterator<Item = &'a str>,
-    checked: Option<usize>,
-) -> Option<usize> {
-    // SAFETY: These are temporary menu resources owned by the UI thread. Win32
-    // copies the label buffers, and returns a command without posting WM_COMMAND.
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return None;
-        }
-        for (index, label) in labels.enumerate() {
-            let flags = MF_STRING
-                | if checked == Some(index) {
-                    MF_CHECKED
-                } else {
-                    0
-                };
-            AppendMenuW(menu, flags, index + 1, wide(label).as_ptr());
-        }
-        let mut anchor = RECT::default();
-        let selected = if GetWindowRect(button, &mut anchor) != 0 {
-            TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY,
-                anchor.left,
-                anchor.bottom,
-                0,
-                window,
-                null_mut(),
-            )
-        } else {
-            0
-        };
-        DestroyMenu(menu);
-        (selected as usize).checked_sub(1)
-    }
 }
 
 fn dialog_result(success: i32, operation: &str) -> io::Result<bool> {

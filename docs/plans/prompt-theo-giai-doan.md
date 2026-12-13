@@ -2,7 +2,7 @@
 
 [Kế hoạch triển khai](./ke-hoach-trien-khai.md) · [Bộ ca QA và BA](./kiem-thu-qa-ba.md) · [Quy ước đóng góp](../../CONTRIBUTING.md)
 
-Tài liệu này chia phần việc taskbar của bản đầu thành các giai đoạn nhỏ, mỗi giai đoạn một prompt dùng được ngay trong phiên làm việc mới. Phạm vi là năm tùy chọn đã vào bản đầu cộng phần nối vào hai preset, tương ứng [bước 2](./ke-hoach-trien-khai.md#2-xây-dựng-phần-taskbar-bằng-win32) và [bước 3](./ke-hoach-trien-khai.md#3-hoàn-thiện-áp-dụng-và-khôi-phục) của kế hoạch triển khai.
+Tài liệu này chia phần việc taskbar của bản đầu thành các giai đoạn nhỏ, mỗi giai đoạn một prompt dùng được ngay trong phiên làm việc mới. Phạm vi là năm tùy chọn Taskbar của bản đầu, tương ứng [bước 2](./ke-hoach-trien-khai.md#2-xây-dựng-phần-taskbar-bằng-win32) và [bước 3](./ke-hoach-trien-khai.md#3-hoàn-thiện-áp-dụng-và-khôi-phục) của kế hoạch triển khai.
 
 ## Cách dùng
 
@@ -35,7 +35,7 @@ cargo test --workspace --locked --target x86_64-pc-windows-msvc
 | 2 | Gộp nút cửa sổ, gồm màn hình phụ | `feat/taskbar-gop-nut` | TS-01, TS-03 |
 | 3 | Kiểu hiển thị Search | `feat/taskbar-kieu-search` | TS-01, TS-04 |
 | 4 | Hiện Widgets và hiện nút Task View, kèm nhận diện khả dụng | `feat/taskbar-widgets-taskview` | TS-01, TS-06 |
-| 5 | Nối năm mục vào hai preset Gọn và Làm việc | `feat/taskbar-presets` | PS-01 đến PS-12, TS-09 |
+| 5 | Hai preset Taskbar đã được gỡ | — | BA-04 |
 | 6 | Hồi quy giả lập cho lỗi giữa chừng và giá trị lạ | `test/taskbar-truong-hop-bien` | TS-09, TS-10, RV-05, RV-09 |
 | 7 | Chạy bộ ca TS trên máy thật và ghi bằng chứng | `docs/ket-qua-ts` | TS-01 đến TS-10 |
 | 8 | Đo lại tài nguyên và dung lượng sau khi thêm năm mục | `docs/do-tai-nguyen-taskbar` | PF-01, PF-02, PF-04, PF-06 |
@@ -126,25 +126,9 @@ Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên
 
 **Điều kiện xong.** Ba kiểm tra đạt. TS-06 có kết quả trên một máy đã gỡ hoặc tắt Widgets. TS-01 chạy lại cho cả năm mục sau giai đoạn này.
 
-## Giai đoạn 5 — Nối vào hai preset
+## Giai đoạn 5 — Hai preset Taskbar đã được gỡ
 
-```
-Trong kho CustomizeWindows, nối năm tùy chọn Taskbar đã có vào hai preset Gọn và Làm việc, thay cho trạng thái chờ xác minh hiện tại.
-
-Gọn: gộp cửa sổ theo ứng dụng, Search ở mức biểu tượng, Widgets ẩn.
-Làm việc: gộp nút khi thanh đầy, hiện nút Task View.
-
-Yêu cầu:
-- Một lượt áp dụng preset là một giao dịch, chạy trên luồng công việc, mỗi mục vẫn được lưu mốc và đọc lại xác minh riêng.
-- Lỗi của một mục không làm mất mốc của các mục khác, và thông báo nêu đúng mục bị lỗi.
-- Lần áp dụng thứ hai không ghi đè mốc gốc của lần đầu.
-- Mục không khả dụng bị loại khỏi preset kèm lý do, và giao diện không báo cả preset đã đạt.
-- Thêm unit test cho chọn preset, cho ca lỗi giữa chừng và cho ca áp dụng lại.
-
-Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên quan trong docs/plans/ke-hoach-trien-khai.md và docs/plans/kiem-thu-qa-ba.md nếu hành vi hoặc điều kiện hỗ trợ đổi.
-```
-
-**Điều kiện xong.** Ba kiểm tra đạt. PS-01 đến PS-12 chạy trên một bản dựng của mỗi phiên bản mục tiêu. RV-03 và RV-04 đạt.
+Kiểm tra bố cục theo BA-04 và luồng áp dụng, khôi phục theo BA-05 đến BA-07.
 
 ## Giai đoạn 6 — Hồi quy trường hợp biên
 
@@ -165,7 +149,7 @@ Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên
 
 ## Giai đoạn 7 — Chạy bộ ca TS trên máy thật
 
-Giai đoạn này không viết mã sản phẩm. Nó biến các ca đang chờ chạy thành kết quả có bằng chứng, và là điều kiện để năm mục được giữ trong preset.
+Giai đoạn này ghi bằng chứng nghiệm thu cho từng tùy chọn Taskbar trên máy thật.
 
 ```
 Trong kho CustomizeWindows, chạy bộ ca TS-01 đến TS-10 trong docs/plans/kiem-thu-qa-ba.md trên máy Windows 11 x64 và ghi kết quả.
@@ -174,7 +158,7 @@ Yêu cầu:
 - Ghi bản dựng và KB Windows, cấu hình màn hình, DPI, giá trị trước và sau của từng khóa, ảnh chụp taskbar trước và sau.
 - Với TS-03, TS-04 và TS-10, ghi rõ từng mức đã thử. Với TS-05, ghi kèm số đo độ phản hồi để đối chiếu TB-13.
 - Ghi kết quả vào mục Năm tùy chọn Taskbar của bản đầu trong docs/plans/kiem-thu-qa-ba.md theo cùng cách các mục kiểm tra khói khác đã ghi.
-- Mục nào không đạt thì nêu lý do và đề xuất rút khỏi preset, không giữ ở trạng thái chưa xác minh.
+- Ghi lý do và kết quả thực tế của từng mục chưa đạt.
 ```
 
 **Điều kiện xong.** TS-01, TS-02 và TS-07 đạt trên một bản dựng của mỗi phiên bản mục tiêu. Các ca còn lại có kết quả hoặc lý do bị chặn.

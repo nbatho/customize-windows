@@ -2,7 +2,9 @@
 use std::collections::HashSet;
 use std::io;
 
-pub const DEFAULT_PERCENT: u8 = 90;
+pub const NEAR_FULL_PERCENT: u8 = 98;
+pub const DEFAULT_PERCENT: u8 = NEAR_FULL_PERCENT;
+const LEGACY_DEFAULT_PERCENT: u8 = 90;
 pub const MIN_PERCENT: u8 = 50;
 pub const MAX_PERCENT: u8 = 100;
 pub const MAX_GAP_PX: i32 = 96;
@@ -217,7 +219,7 @@ pub fn should_manage(
 }
 
 /// Computes the centered target rectangle inside the monitor's work area (`rcWork`).
-/// Default 90% width and 90% height equals 81% area with 5% breathing margin on every edge.
+/// The near-full preset uses 98% of each dimension, leaving about 1% on each edge.
 pub fn compute_centered_rect(work_area: Rect, config: &Config) -> Option<Rect> {
     if work_area.is_empty() {
         return None;
@@ -295,6 +297,9 @@ pub fn decode_config(text: &str) -> io::Result<Config> {
         ));
     }
     let mut config = Config {
+        // Older files may omit either dimension and relied on the 90% default.
+        width_percent: LEGACY_DEFAULT_PERCENT,
+        height_percent: LEGACY_DEFAULT_PERCENT,
         exceptions: Vec::new(),
         ..Config::default()
     };
@@ -380,6 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn near_full_default_fits_inside_the_work_area() {
+        let work = Rect::new(-1920, 0, 0, 1032);
+        let config = Config::default();
+        assert_eq!((config.width_percent, config.height_percent), (98, 98));
+        assert_eq!(
+            compute_centered_rect(work, &config),
+            Some(Rect::new(-1901, 10, -19, 1021))
+        );
+    }
+
+    #[test]
+    fn old_config_keeps_its_saved_or_implicit_size() {
+        let config = decode_config("CWWM1\nauto_resize_center=1\nwidth_percent=85\n").unwrap();
+        assert_eq!((config.width_percent, config.height_percent), (85, 90));
+        assert!(config.auto_resize_center);
+    }
+
+    #[test]
     fn centered_90_percent_uses_work_area_and_leaves_5_percent_margins() {
         let work = Rect::new(0, 0, 1920, 1032);
         let config = Config {
@@ -435,6 +458,7 @@ mod tests {
         assert!(!should_manage(&excluded, &config, &handled));
 
         let mut fullscreen = sample_candidate("game.exe");
+        assert!(should_manage(&fullscreen, &config, &handled));
         fullscreen.rect = fullscreen.monitor_rect;
         assert!(!should_manage(&fullscreen, &config, &handled));
 

@@ -8,8 +8,8 @@ Tài liệu này dành cho các ca bắt buộc phải chạy trên máy ảo c�
 
 | Nhóm | Ca | Lý do cần máy ảo |
 |---|---|---|
-| Phủ phiên bản | TS-01 đến TS-10, PS-01 đến PS-12 trên 25H2 | Điều kiện ra mắt đòi kết quả trên cả 25H2 và 26H2. Máy phát triển chỉ có 26H2. |
-| Gián đoạn và lỗi | RV-06 đến RV-09, RV-11 đến RV-16, TS-10, PS-10, BA-11 | Cố ý làm hỏng mốc, chặn ghi tệp, buộc tắt ứng dụng giữa chừng. Quay snapshot giữa các lượt. |
+| Phủ phiên bản | TS-01 đến TS-10 trên 25H2 | Điều kiện ra mắt đòi kết quả trên cả 25H2 và 26H2. Máy phát triển chỉ có 26H2. |
+| Gián đoạn và lỗi | RV-06 đến RV-09, RV-11 đến RV-16, TS-09, TS-10, BA-11 | Cố ý làm hỏng mốc, chặn ghi tệp, buộc tắt ứng dụng giữa chừng. Quay snapshot giữa các lượt. |
 | Nhiều tài khoản | SM-05 | Cần hai tài khoản Windows có cấu hình Taskbar khác nhau. |
 | Mod Explorer | EX-12, EX-13, EX-15 | Explorer có thể sập. Chỉ thử trên máy có snapshot. |
 
@@ -96,7 +96,7 @@ Quy ước bắt buộc cho mọi ca:
 Chạy lần lượt từng ca, mỗi ca báo thao tác đã làm, kết quả đọc lại được, và trạng thái Đạt, Không đạt hoặc Bị chặn kèm lý do. Ca nào cần giá trị Registry lạ thì đặt trước bằng PowerShell rồi mới mở ứng dụng. Nếu một ca làm taskbar hỏng, dừng lại và báo để tôi quay snapshot.
 ```
 
-**Điều kiện xong.** Mười ca có trạng thái và bằng chứng. TS-01, TS-02 và TS-07 phải đạt, vì đây là điều kiện để một tùy chọn được vào hai preset.
+**Điều kiện xong.** Mười ca có trạng thái và bằng chứng. TS-01, TS-02 và TS-07 phải đạt.
 
 ## Prompt 3 — Các ca gián đoạn và lỗi
 
@@ -133,10 +133,9 @@ Trong kho CustomizeWindows, tôi vừa chạy bộ ca TS và nhóm ca gián đo�
 Hãy làm đúng những việc sau:
 - Ghi đoạn bằng chứng vào docs/plans/kiem-thu-qa-ba.md theo đúng cách các đoạn bằng chứng hiện có đang viết, gồm phiên bản Windows, số bản dựng và mã ca đã xác nhận.
 - Cập nhật trạng thái các ca liên quan. Ca nào chưa chạy thì giữ nguyên, không suy đoán kết quả.
-- Nếu TS-01, TS-02 và TS-07 đã đạt trên một bản dựng của cả 25H2 và 26H2 cho một tùy chọn, thêm tùy chọn đó vào PRESET_VERIFIED trong crates/app/src/windows/desktop/taskbar.rs và cập nhật câu nêu lý do ở trang Taskbar.
 - Nếu kết quả cho thấy một hành vi khác với tài liệu, sửa mục tương ứng trong docs/plans/ke-hoach-trien-khai.md.
 
-Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Không thêm tùy chọn nào vào preset nếu chưa có bằng chứng trên cả hai phiên bản.
+Chạy cargo fmt, clippy và test theo CONTRIBUTING.md.
 ```
 
-**Điều kiện xong.** Ba kiểm tra đạt. Bằng chứng có trong bộ ca QA. `PRESET_VERIFIED` chỉ chứa tùy chọn đã có bằng chứng trên cả hai phiên bản.
+**Điều kiện xong.** Ba kiểm tra đạt. Bằng chứng có trong bộ ca QA.

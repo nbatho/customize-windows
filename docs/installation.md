@@ -17,6 +17,7 @@
 3. Mở bộ cài đã xác minh, làm theo hướng dẫn trên màn hình rồi mở **CustomizeWindows** từ Start.
 4. Chọn **Taskbar** hoặc **File Explorer**, chọn tùy chỉnh và bấm **Áp dụng**. Dùng **Khôi phục** để trở về giá trị cũ. Mở lại ứng dụng từ biểu tượng khay nếu cửa sổ đã đóng xuống khay.
 5. Để dùng **Hiện nhanh**, vào mục **Taskbar**, bật **Tự ẩn** rồi bật **Hiện nhanh** nếu tùy chọn khả dụng. Tắt riêng **Hiện nhanh** để trở về tốc độ tự ẩn của Windows.
+6. Để làm trong suốt riêng nền thanh tác vụ, mở **Taskbar → Tùy chọn bổ sung → Nền Taskbar** và bật **Nền Taskbar trong suốt**. Bản dựng đã kiểm tra áp dụng và khôi phục là Windows 11 26H2 x64 **26300.10248**. Tắt công tắc hoặc thoát ứng dụng để khôi phục nền.
 
 Có thể đối chiếu mã SHA-256 do nhà phát hành công bố và kiểm tra chữ ký từ PowerShell. Chạy trong thư mục chứa bộ cài và thay tên ví dụ bằng tên tệp đã tải.
 
@@ -60,3 +61,5 @@ cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
 Mặc định, Cargo lưu đầu ra theo target trong `target/x86_64-pc-windows-msvc/` ở thư mục gốc workspace. Kiểm chứng thao tác thay đổi Settings và Explorer trên máy thử Windows 11 x64 với snapshot trước khi thử nghiệm. [Quy ước kiểm tra và PR](../CONTRIBUTING.md) · [Bộ ca QA/BA](plans/kiem-thu-qa-ba.md)
 
 Trang **Hình nền động** cần `customize-wallpaper-renderer.exe` nằm cùng thư mục với `customize-windows.exe`. Lệnh build workspace tạo cả hai tệp ở cùng hồ sơ debug hoặc release.
+
+Hiệu ứng nền Taskbar cần `customize_taskbar_xaml.dll` nằm cạnh `customize-windows.exe`. Lệnh build workspace tạo DLL. Khi thử nhiều bản DLL trên cùng máy, chạy từng bản từ thư mục QA riêng vì Explorer có thể giữ tệp đã nạp tới khi khởi động lại.
