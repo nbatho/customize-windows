@@ -10,9 +10,11 @@ use windows_sys::w;
 use super::clock;
 use super::frame::Viewport;
 use super::taskbar::{label, select_label, value_label};
-use super::{Button, CAPTION_HEIGHT, Desktop, FOOTER_HEIGHT, Page, SLIDER_WIDTH, SLIDER_Y};
+use super::{
+    Button, CAPTION_HEIGHT, Desktop, FOOTER_HEIGHT, NAV_GROUPS, Page, SLIDER_WIDTH, SLIDER_Y,
+};
 
-// Material 3 Dark palette from Figma "Cài đặt · Material 3" (node 28:357).
+// Material 3 Dark palette from Figma "Cài đặt · Material 3 (v2)" (node 161:1076).
 // RGB hex values are converted to Win32 COLORREF (0x00BBGGRR) only at the GDI boundary.
 pub(super) mod m3 {
     pub const LOWEST: u32 = 0x0f0d13;
@@ -27,9 +29,12 @@ pub(super) mod m3 {
     pub const QUIET: u32 = 0xcac4d0;
     pub const PRIMARY: u32 = 0xd0bcff;
     pub const ON_PRIMARY: u32 = 0x381e72;
+    pub const PRIMARY_CONTAINER: u32 = 0x4f378b;
+    pub const ON_PRIMARY_CONTAINER: u32 = 0xeaddff;
     pub const TONAL: u32 = 0x4a4458;
     pub const ON_TONAL: u32 = 0xe8def8;
     pub const AMBER: u32 = 0xf6ca83;
+    pub const GREEN: u32 = 0x73e39e;
 }
 
 // Companion Material 3 Light palette so switching to Light mode keeps the exact same M3 structure.
@@ -37,6 +42,7 @@ mod light {
     pub const LOWEST: u32 = 0xf3eff7;
     pub const SURFACE: u32 = 0xfef7ff;
     pub const LOW: u32 = 0xf7f2fa;
+    pub const CONTAINER: u32 = 0xf3edf7;
     pub const HIGH: u32 = 0xece6f0;
     pub const HIGHEST: u32 = 0xe6e0e9;
     pub const OUTLINE: u32 = 0x79747e;
@@ -45,9 +51,12 @@ mod light {
     pub const QUIET: u32 = 0x49454f;
     pub const PRIMARY: u32 = 0x6750a4;
     pub const ON_PRIMARY: u32 = 0xffffff;
+    pub const PRIMARY_CONTAINER: u32 = 0xeaddff;
+    pub const ON_PRIMARY_CONTAINER: u32 = 0x21005d;
     pub const TONAL: u32 = 0xe8def8;
     pub const ON_TONAL: u32 = 0x1d192b;
     pub const AMBER: u32 = 0x764000;
+    pub const GREEN: u32 = 0x1b7a46;
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +64,7 @@ struct Palette {
     lowest: u32,
     surface: u32,
     low: u32,
+    container: u32,
     high: u32,
     highest: u32,
     outline: u32,
@@ -63,9 +73,12 @@ struct Palette {
     quiet: u32,
     primary: u32,
     on_primary: u32,
+    primary_container: u32,
+    on_primary_container: u32,
     tonal: u32,
     on_tonal: u32,
     amber: u32,
+    green: u32,
 }
 
 impl Palette {
@@ -75,6 +88,7 @@ impl Palette {
                 lowest: m3::LOWEST,
                 surface: m3::SURFACE,
                 low: m3::LOW,
+                container: m3::CONTAINER,
                 high: m3::HIGH,
                 highest: m3::HIGHEST,
                 outline: m3::OUTLINE,
@@ -83,15 +97,19 @@ impl Palette {
                 quiet: m3::QUIET,
                 primary: m3::PRIMARY,
                 on_primary: m3::ON_PRIMARY,
+                primary_container: m3::PRIMARY_CONTAINER,
+                on_primary_container: m3::ON_PRIMARY_CONTAINER,
                 tonal: m3::TONAL,
                 on_tonal: m3::ON_TONAL,
                 amber: m3::AMBER,
+                green: m3::GREEN,
             }
         } else {
             Self {
                 lowest: light::LOWEST,
                 surface: light::SURFACE,
                 low: light::LOW,
+                container: light::CONTAINER,
                 high: light::HIGH,
                 highest: light::HIGHEST,
                 outline: light::OUTLINE,
@@ -100,9 +118,12 @@ impl Palette {
                 quiet: light::QUIET,
                 primary: light::PRIMARY,
                 on_primary: light::ON_PRIMARY,
+                primary_container: light::PRIMARY_CONTAINER,
+                on_primary_container: light::ON_PRIMARY_CONTAINER,
                 tonal: light::TONAL,
                 on_tonal: light::ON_TONAL,
                 amber: light::AMBER,
+                green: light::GREEN,
             }
         }
     }
@@ -221,15 +242,11 @@ impl SidebarPalette {
         let palette = Palette::for_mode(dark);
         Self {
             rail: color(palette.low),
-            divider: color(if dark {
-                palette.low
-            } else {
-                palette.outline_variant
-            }),
+            divider: color(palette.outline_variant),
             toggle: color(palette.high),
-            selection: color(palette.tonal),
-            text: color(palette.ink),
-            selected_text: color(palette.on_tonal),
+            selection: color(palette.primary_container),
+            text: color(palette.quiet),
+            selected_text: color(palette.on_primary_container),
             indicator: color(palette.primary),
         }
     }
@@ -540,12 +557,12 @@ impl Canvas {
     }
 
     fn surface_card(&self, rect: Rect) {
-        let border = if self.dark {
-            self.palette.low
-        } else {
-            self.palette.outline_variant
-        };
-        self.card_rgb(rect, self.palette.low, border, 12);
+        self.card_rgb(
+            rect,
+            self.palette.container,
+            self.palette.outline_variant,
+            12,
+        );
     }
 
     fn pill_badge(&self, rect: Rect, text: &str, fill: u32, ink: u32) {
@@ -599,7 +616,7 @@ impl Canvas {
         } else {
             blend(p.low, p.quiet, 550)
         };
-        self.card_rgb(rect, fill, fill, 8);
+        self.card_rgb(rect, fill, p.outline_variant, 8);
         self.label(
             Rect(rect.0 + 12, rect.1, rect.2 - 36, rect.3),
             value,
@@ -609,7 +626,7 @@ impl Canvas {
         );
         self.text_rgb(
             Rect(rect.0 + rect.2 - 26, rect.1, 18, rect.3),
-            "↓",
+            "▾",
             13,
             400,
             chevron,
@@ -732,10 +749,17 @@ impl Canvas {
                         Some(color(p.on_primary)),
                     );
                     self.text_color(
-                        Rect(44, 0, width - 48, height),
+                        Rect(44, 4, width - 48, 20),
                         "CustomizeWindows",
-                        (16, 600, w!("Segoe UI")),
-                        palette.text,
+                        (14, 600, w!("Segoe UI")),
+                        color(p.ink),
+                        DT_LEFT,
+                    );
+                    self.text_color(
+                        Rect(44, 24, width - 48, 16),
+                        "Material 3 · Win11",
+                        (11, 400, w!("Segoe UI")),
+                        color(p.quiet),
                         DT_LEFT,
                     );
                 }
@@ -745,7 +769,15 @@ impl Canvas {
                 let active = desktop.page.sidebar_page() == page;
                 self.fill_color(bounds, palette.rail);
                 if active || pressed {
-                    self.card_color(bounds, palette.selection, palette.selection, height / 2);
+                    self.card_color(bounds, palette.selection, palette.selection, 10);
+                }
+                if active {
+                    self.card_color(
+                        Rect(4, (height - 16) / 2, 3, 16),
+                        palette.indicator,
+                        palette.indicator,
+                        2,
+                    );
                 }
                 let ink = if active || pressed {
                     palette.selected_text
@@ -753,25 +785,27 @@ impl Canvas {
                     palette.text
                 };
                 let icon: &[u8] = match page {
+                    Page::Home => asset!("home"),
                     Page::Taskbar => asset!("panel"),
                     Page::AdvancedTaskbar => asset!("layers"),
-                    Page::WindowManager => asset!("command_panel"),
+                    Page::WindowManager => asset!("window_manager"),
                     Page::Explorer => asset!("folder"),
-                    Page::Start => asset!("small_search"),
+                    Page::Start => asset!("start"),
                     Page::Wallpaper => asset!("wallpaper"),
                     Page::Icons => asset!("file"),
-                    Page::Theme => asset!("command_panel"),
-                    Page::Cursors => asset!("fast"),
+                    Page::Theme => asset!("theme"),
+                    Page::Cursors => asset!("cursor"),
                     Page::LiveWallpaper => asset!("switch_apps"),
                     Page::Widgets => asset!("command_plus"),
                     Page::Background => asset!("shield"),
-                    Page::Appearance | Page::Restore => asset!("history"),
+                    Page::Appearance => asset!("settings"),
+                    Page::Restore => asset!("history"),
                 };
-                self.bitmap(Rect(12, (height - 18) / 2, 18, 18), icon, 255, Some(ink));
+                self.bitmap(Rect(13, (height - 18) / 2, 18, 18), icon, 255, Some(ink));
                 self.text_color(
-                    Rect(38, 0, width - 46, height),
+                    Rect(39, 0, width - 45, height),
                     button.label,
-                    (13, 500, w!("Segoe UI")),
+                    (13, if active { 600 } else { 500 }, w!("Segoe UI")),
                     ink,
                     DT_LEFT,
                 );
@@ -781,14 +815,9 @@ impl Canvas {
                 let card_bg = if button.enabled && pressed {
                     p.high
                 } else {
-                    p.low
+                    p.container
                 };
-                let border = if self.dark {
-                    card_bg
-                } else {
-                    p.outline_variant
-                };
-                self.card_rgb(bounds, card_bg, border, 12);
+                self.card_rgb(bounds, card_bg, p.outline_variant, 12);
                 let subtitle = if desktop.taskbar.busy() {
                     Some("Đang xử lý…".to_string())
                 } else if let Some(reason) = desktop.taskbar.unavailable_reason(setting) {
@@ -832,14 +861,9 @@ impl Canvas {
                 let card_bg = if button.enabled && pressed {
                     p.high
                 } else {
-                    p.low
+                    p.container
                 };
-                let border = if self.dark {
-                    card_bg
-                } else {
-                    p.outline_variant
-                };
-                self.card_rgb(bounds, card_bg, border, 12);
+                self.card_rgb(bounds, card_bg, p.outline_variant, 12);
                 let dynamic_note: Option<String> = match note {
                     SwitchNote::None => None,
                     SwitchNote::Static(text) => Some((*text).into()),
@@ -882,14 +906,9 @@ impl Canvas {
                 let card_bg = if button.enabled && pressed {
                     p.high
                 } else {
-                    p.low
+                    p.container
                 };
-                let border = if self.dark {
-                    card_bg
-                } else {
-                    p.outline_variant
-                };
-                self.card_rgb(bounds, card_bg, border, 12);
+                self.card_rgb(bounds, card_bg, p.outline_variant, 12);
                 self.draw_setting_row_text(bounds, button.label, None, 200, button.enabled);
                 let value = desktop
                     .wallpaper
@@ -1019,6 +1038,70 @@ impl Canvas {
             SelectObject(self.dc, old_brush);
             DeleteObject(pen);
         }
+    }
+
+    fn home(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+
+        // Hero status card (y = 118, h = 114)
+        let hero = Rect(x, 118, width, 114);
+        self.surface_card(hero);
+        let build_text = desktop.build.map_or_else(
+            || "Windows 11 x64".into(),
+            |b| format!("Windows 11 · Build {}.{}", b.build, b.revision),
+        );
+        self.pill_badge(
+            Rect(x + width - 224, 132, 208, 24),
+            &build_text,
+            p.primary_container,
+            p.on_primary_container,
+        );
+        self.label(
+            Rect(x + 16, 130, width - 248, 24),
+            "Không gian cá nhân hóa nhanh",
+            16,
+            600,
+            p.ink,
+        );
+        let active_count = usize::from(desktop.window_manager.config.auto_resize_center)
+            + usize::from(desktop.window_manager.config.always_on_top_hotkey)
+            + usize::from(desktop.window_manager.config.smart_maximize_hotkey)
+            + usize::from(desktop.desktop_mode.is_some())
+            + usize::from(desktop.clock.is_some());
+        let saved = restore_count(desktop);
+        let summary = format!(
+            "{active_count} tính năng nhanh đang bật · {saved} mốc Taskbar sẵn sàng khôi phục · Không DLL injection."
+        );
+        self.label(
+            Rect(x + 16, 156, width - 248, 20),
+            &summary,
+            12,
+            400,
+            p.quiet,
+        );
+
+        self.label(
+            Rect(x, 242, width, 20),
+            "Bật tắt nhanh mô-đun (Áp dụng tức thì)",
+            14,
+            600,
+            p.ink,
+        );
+
+        self.label(
+            Rect(x, 416, width, 20),
+            "Lối tắt cá nhân hóa thường dùng",
+            14,
+            600,
+            p.ink,
+        );
+
+        let wm_note = if !desktop.window_manager.message.is_empty() {
+            desktop.window_manager.message.clone()
+        } else {
+            "Mọi thay đổi Registry đều lưu mốc khôi phục trước khi ghi để hoàn tác an toàn.".into()
+        };
+        self.label(Rect(x, 498, width, 20), &wm_note, 12, 400, p.quiet);
     }
 
     fn taskbar(&self, desktop: &Desktop, x: i32, width: i32) {
@@ -1933,6 +2016,7 @@ pub(super) fn draw_clock(dc: HDC, area: RECT, time: &str, date: &str) {
 
 fn page_header(page: Page) -> (&'static str, &'static str) {
     match page {
+        Page::Home => ("TỔNG QUAN · MATERIAL 3", "Trang chủ"),
         Page::Taskbar => ("CÀI ĐẶT", "Taskbar"),
         Page::AdvancedTaskbar => ("THANH TÁC VỤ", "Taskbar nâng cao"),
         Page::WindowManager => ("QUẢN LÝ CỬA SỔ · RỦI RO THẤP", "Quản lý cửa sổ"),
@@ -1952,6 +2036,12 @@ fn page_header(page: Page) -> (&'static str, &'static str) {
 
 fn footer_caption(desktop: &Desktop) -> String {
     match desktop.page {
+        Page::Home => {
+            format!(
+                "An toàn khôi phục · {} mốc Taskbar đang lưu · Chế độ chờ sự kiện Win32",
+                restore_count(desktop)
+            )
+        }
         Page::Taskbar => {
             if !desktop.taskbar.feedback.is_empty() {
                 desktop.taskbar.feedback.clone()
@@ -2057,40 +2147,74 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let mut rail_bounds = Rect(0, 0, rail, viewport.height).scaled(viewport.scale);
     rail_bounds.right = rail_px;
     canvas.fill_pixels(&rail_bounds, desktop.sidebar_palette.rail);
-    if !desktop.dark {
-        rail_bounds.left = rail_px - viewport.dip_to_px(1);
-        canvas.fill_pixels(&rail_bounds, desktop.sidebar_palette.divider);
+    rail_bounds.left = rail_px - viewport.dip_to_px(1);
+    canvas.fill_pixels(&rail_bounds, desktop.sidebar_palette.divider);
+
+    if !desktop.collapsed {
+        for &(group_label, group_y) in NAV_GROUPS {
+            canvas.label(
+                Rect(22, group_y, rail - 32, 14),
+                group_label,
+                10,
+                600,
+                p.outline,
+            );
+        }
+        // Subtle tray status chip at bottom of sidebar (y = 648..672)
+        let tray_chip = Rect(12, viewport.height - 32, rail - 24, 24);
+        canvas.card_rgb(tray_chip, p.container, p.outline_variant, 8);
+        canvas.card_rgb(
+            Rect(tray_chip.0 + 10, tray_chip.1 + 8, 8, 8),
+            p.green,
+            p.green,
+            4,
+        );
+        canvas.label(
+            Rect(tray_chip.0 + 24, tray_chip.1, tray_chip.2 - 30, tray_chip.3),
+            if desktop.tray {
+                "Đang chạy ở khay"
+            } else {
+                "Chế độ cửa sổ"
+            },
+            11,
+            500,
+            p.quiet,
+        );
     }
 
     // Right pane title bar (height 48, surfaceContainerLowest)
+    let (overline, title) = page_header(desktop.page);
+    let breadcrumb = format!("CustomizeWindows  ›  {title}");
     canvas.fill_rgb(Rect(rail, 0, pane_w, CAPTION_HEIGHT), p.lowest);
+    canvas.fill_rgb(Rect(rail, CAPTION_HEIGHT - 1, pane_w, 1), p.outline_variant);
     canvas.label(
-        Rect(rail + 16, 0, 160, CAPTION_HEIGHT),
-        "Cài đặt",
+        Rect(rail + 24, 0, pane_w - 160, CAPTION_HEIGHT),
+        &breadcrumb,
         12,
-        400,
+        500,
         p.quiet,
     );
 
     // Right pane footer bar (height 52, surfaceContainerLow)
     canvas.fill_rgb(Rect(rail, footer_y, pane_w, FOOTER_HEIGHT), p.low);
+    canvas.fill_rgb(Rect(rail, footer_y, pane_w, 1), p.outline_variant);
     let footer_text = footer_caption(desktop);
     canvas.label(
-        Rect(rail + 16, footer_y, pane_w - 320, FOOTER_HEIGHT),
+        Rect(rail + 24, footer_y, pane_w - 320, FOOTER_HEIGHT),
         &footer_text,
         12,
         400,
-        p.outline,
+        p.quiet,
     );
 
     // Page header (overline + 24px title)
     let x = desktop.left(&viewport);
     let width = viewport.width - 24 - x;
-    let (overline, title) = page_header(desktop.page);
-    canvas.label(Rect(x, 64, width, 16), overline, 12, 600, p.primary);
-    canvas.label(Rect(x, 82, width, 32), title, 24, 500, p.ink);
+    canvas.label(Rect(x, 62, width, 16), overline, 11, 600, p.primary);
+    canvas.label(Rect(x, 80, width, 32), title, 22, 600, p.ink);
 
     match desktop.page {
+        Page::Home => canvas.home(desktop, x, width),
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::AdvancedTaskbar => canvas.advanced_taskbar(desktop, x, width),
         Page::WindowManager => canvas.window_manager(desktop, x, width),

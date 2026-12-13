@@ -80,15 +80,13 @@ const CURSORS_FINISHED: u32 = WM_APP + 16;
 const THEME_PACK_FINISHED: u32 = WM_APP + 17;
 const EXPLORER_FINISHED: u32 = WM_APP + 18;
 const WIDTH: i32 = 1200;
-const HEIGHT: i32 = 620;
+const HEIGHT: i32 = 680;
 const CAPTION_HEIGHT: i32 = 48;
 const FOOTER_HEIGHT: i32 = 52;
 const SIDEBAR_EXPANDED: i32 = 232;
 const SIDEBAR_COLLAPSED: i32 = 64;
 const SIDEBAR_INSET: i32 = 12;
-const NAV_ROW_TOP: i32 = 56;
-const NAV_ROW_HEIGHT: i32 = 38;
-const NAV_ROW_GAP: i32 = 2;
+const NAV_ROW_HEIGHT: i32 = 34;
 const TRAY_ICON_ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const SLIDER_WIDTH: i32 = 200;
@@ -143,33 +141,58 @@ const LAST_RULE: usize = live::FIRST_RULE + Rule::ALL.len() - 1;
 const WIDGETS: usize = 220;
 const TOGGLE_CLOCK: usize = 221;
 const TOGGLE_DESKTOP_MODE: usize = 222;
+const HOME_NAV: usize = 225;
 const WALLPAPER_PICK_FILE: usize = 226;
 const APPLY_APPEARANCE: usize = 227;
 const EXPLORER_NAV: usize = 228;
 const WINDOW_MANAGER_NAV: usize = 229;
+const HOME_WM_CENTER: usize = 280;
+const HOME_WM_TOPMOST: usize = 281;
+const HOME_OPEN_WM: usize = 282;
+const HOME_OPEN_EXPLORER: usize = 283;
+const HOME_OPEN_TASKBAR: usize = 284;
+const HOME_OPEN_RESTORE: usize = 285;
+const HOME_OPEN_WALLPAPER: usize = 286;
+const HOME_OPEN_THEME: usize = 287;
+const HOME_OPEN_ICONS: usize = 288;
+const HOME_OPEN_CURSORS: usize = 289;
 
-const NAV_ITEMS: &[(usize, &str, Page)] = &[
-    (NAV, "Taskbar", Page::Taskbar),
+pub(super) const NAV_GROUPS: &[(&str, i32)] = &[
+    ("THANH TÁC VỤ & CỬA SỔ", 108),
+    ("CÁ NHÂN HÓA", 314),
+    ("KHÔNG GIAN & HỆ THỐNG", 520),
+];
+
+const NAV_ITEMS: &[(usize, &str, Page, i32)] = &[
+    (HOME_NAV, "Trang chủ", Page::Home, 66),
+    (NAV, "Taskbar", Page::Taskbar, 126),
     (
         advanced::OPEN_ADVANCED,
         "Taskbar nâng cao",
         Page::AdvancedTaskbar,
+        162,
     ),
-    (WINDOW_MANAGER_NAV, "Quản lý cửa sổ", Page::WindowManager),
-    (EXPLORER_NAV, "File Explorer", Page::Explorer),
-    (START_NAV, "Start", Page::Start),
-    (WALLPAPER_NAV, "Hình nền", Page::Wallpaper),
-    (ICONS_NAV, "Biểu tượng", Page::Icons),
-    (THEME_NAV, "Chủ đề Windows", Page::Theme),
-    (CURSORS_NAV, "Con trỏ chuột", Page::Cursors),
-    (LIVE_NAV, "Hình nền động", Page::LiveWallpaper),
-    (WIDGETS, "Widget desktop", Page::Widgets),
-    (NAV + 2, "Chạy nền", Page::Background),
-    (APPEARANCE, "Cài đặt", Page::Appearance),
+    (
+        WINDOW_MANAGER_NAV,
+        "Quản lý cửa sổ",
+        Page::WindowManager,
+        198,
+    ),
+    (EXPLORER_NAV, "File Explorer", Page::Explorer, 234),
+    (START_NAV, "Menu Start", Page::Start, 270),
+    (WALLPAPER_NAV, "Hình nền", Page::Wallpaper, 332),
+    (ICONS_NAV, "Biểu tượng", Page::Icons, 368),
+    (THEME_NAV, "Chủ đề Windows", Page::Theme, 404),
+    (CURSORS_NAV, "Con trỏ chuột", Page::Cursors, 440),
+    (LIVE_NAV, "Hình nền động", Page::LiveWallpaper, 476),
+    (WIDGETS, "Widget desktop", Page::Widgets, 538),
+    (NAV + 2, "Chạy nền", Page::Background, 574),
+    (APPEARANCE, "Cài đặt", Page::Appearance, 610),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Home,
     Taskbar,
     AdvancedTaskbar,
     WindowManager,
@@ -538,16 +561,11 @@ impl Desktop {
             Style::Brand,
             true,
         );
-        for (index, &(id, label, page)) in NAV_ITEMS.iter().enumerate() {
+        for &(id, label, page, y) in NAV_ITEMS {
             add(
                 id,
                 label,
-                Rect(
-                    SIDEBAR_INSET,
-                    NAV_ROW_TOP + (NAV_ROW_HEIGHT + NAV_ROW_GAP) * index as i32,
-                    rail - 2 * SIDEBAR_INSET,
-                    NAV_ROW_HEIGHT,
-                ),
+                Rect(SIDEBAR_INSET, y, rail - 2 * SIDEBAR_INSET, NAV_ROW_HEIGHT),
                 Style::Nav(page),
                 true,
             );
@@ -574,6 +592,112 @@ impl Desktop {
             true,
         );
         match self.page {
+            Page::Home => {
+                let half = (width - 12) / 2;
+                let right_col = left + half + 12;
+                let q_w = (width - 36) / 4;
+
+                // Hero quick action buttons inside top status card (y = 186)
+                add(
+                    HOME_OPEN_WM,
+                    "Quản lý cửa sổ",
+                    Rect(left + 16, 186, 134, 32),
+                    Style::Filled(Surface::Card),
+                    true,
+                );
+                add(
+                    HOME_OPEN_EXPLORER,
+                    "File Explorer",
+                    Rect(left + 158, 186, 118, 32),
+                    Style::Tonal(Surface::Card),
+                    true,
+                );
+                add(
+                    HOME_OPEN_TASKBAR,
+                    "Taskbar",
+                    Rect(left + 284, 186, 92, 32),
+                    Style::Tonal(Surface::Card),
+                    true,
+                );
+                add(
+                    HOME_OPEN_RESTORE,
+                    "Mốc khôi phục",
+                    Rect(left + width - 134, 186, 118, 32),
+                    Style::Outlined(Surface::Card),
+                    true,
+                );
+
+                // 2x2 PowerToys-style 1-click Quick Module Toggles (y = 266..400)
+                add(
+                    HOME_WM_CENTER,
+                    "Tự căn giữa cửa sổ 90%",
+                    Rect(left, 268, half, 62),
+                    Style::SwitchRow {
+                        on: self.window_manager.config.auto_resize_center,
+                        note: SwitchNote::Static(
+                            "Căn giữa cửa sổ mới theo vùng làm việc (rcWork).",
+                        ),
+                    },
+                    true,
+                );
+                add(
+                    TOGGLE_DESKTOP_MODE,
+                    "Chế độ Desktop (TopBar)",
+                    Rect(right_col, 268, half, 62),
+                    Style::SwitchRow {
+                        on: self.desktop_mode.is_some(),
+                        note: SwitchNote::Static("Thanh AppBar nổi 48px & Điều khiển nhanh."),
+                    },
+                    desktop_mode::Mode::supported(self.build),
+                );
+                add(
+                    HOME_WM_TOPMOST,
+                    "Ghim cửa sổ (Ctrl+Alt+T)",
+                    Rect(left, 338, half, 62),
+                    Style::SwitchRow {
+                        on: self.window_manager.config.always_on_top_hotkey,
+                        note: SwitchNote::Static("Bật/tắt nổi trên cùng, tự gỡ khi thoát app."),
+                    },
+                    true,
+                );
+                add(
+                    TOGGLE_CLOCK,
+                    "Đồng hồ desktop",
+                    Rect(right_col, 338, half, 62),
+                    Style::SwitchRow {
+                        on: self.clock.is_some(),
+                        note: SwitchNote::Static("Hiện ngày giờ gọn nhẹ theo định dạng Windows."),
+                    },
+                    self.clock_available(),
+                );
+
+                // 4 Personalization quick jump buttons (y = 442)
+                for (index, (id, label)) in [
+                    (HOME_OPEN_WALLPAPER, "Hình nền"),
+                    (HOME_OPEN_THEME, "Chủ đề Windows"),
+                    (HOME_OPEN_ICONS, "Biểu tượng"),
+                    (HOME_OPEN_CURSORS, "Con trỏ chuột"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    add(
+                        id,
+                        label,
+                        Rect(left + (q_w + 12) * index as i32, 442, q_w, 40),
+                        Style::Tonal(Surface::Canvas),
+                        true,
+                    );
+                }
+
+                add(
+                    HOME_OPEN_RESTORE,
+                    "Mở Trung tâm Khôi phục",
+                    Rect(right_edge - 178, btn_y, 178, 32),
+                    Style::Tonal(Surface::Card),
+                    true,
+                );
+            }
             Page::Taskbar => {
                 let presets = !self.taskbar.busy() && !taskbar::PRESET_VERIFIED.is_empty();
                 add(
@@ -1658,8 +1782,8 @@ impl Desktop {
             } else {
                 NAV_ITEMS
                     .iter()
-                    .find(|(_, _, candidate)| *candidate == page.sidebar_page())
-                    .map_or(SIDEBAR, |(id, _, _)| *id)
+                    .find(|(_, _, candidate, _)| *candidate == page.sidebar_page())
+                    .map_or(SIDEBAR, |(id, _, _, _)| *id)
             };
             if let Some(button) = self.buttons.iter().find(|button| button.id == focused_id) {
                 // SAFETY: The selected control is visible and owned by this GUI thread.
@@ -1739,11 +1863,27 @@ impl Desktop {
     }
 
     fn command(&mut self, window: HWND, id: usize) {
-        if let Some((_, _, page)) = NAV_ITEMS.iter().find(|(item, _, _)| *item == id) {
+        if let Some((_, _, page, _)) = NAV_ITEMS.iter().find(|(item, _, _, _)| *item == id) {
             self.navigate(window, *page);
             return;
         }
         match id {
+            HOME_WM_CENTER => {
+                self.window_manager.command(window_manager::AUTO_CENTER);
+                self.layout(window);
+            }
+            HOME_WM_TOPMOST => {
+                self.window_manager.command(window_manager::ALWAYS_ON_TOP);
+                self.layout(window);
+            }
+            HOME_OPEN_WM => self.navigate(window, Page::WindowManager),
+            HOME_OPEN_EXPLORER => self.navigate(window, Page::Explorer),
+            HOME_OPEN_TASKBAR => self.navigate(window, Page::Taskbar),
+            HOME_OPEN_RESTORE => self.navigate(window, Page::Restore),
+            HOME_OPEN_WALLPAPER => self.navigate(window, Page::Wallpaper),
+            HOME_OPEN_THEME => self.navigate(window, Page::Theme),
+            HOME_OPEN_ICONS => self.navigate(window, Page::Icons),
+            HOME_OPEN_CURSORS => self.navigate(window, Page::Cursors),
             id if self.page == Page::Wallpaper
                 && (wallpaper::COMMANDS.contains(&id) || id == WALLPAPER_PICK_FILE) =>
             {
@@ -3093,7 +3233,7 @@ pub(super) fn run() -> io::Result<()> {
             let dark = appearance_theme.dark();
             *slot.borrow_mut() = Some(Desktop {
                 build,
-                page: Page::Taskbar,
+                page: Page::Home,
                 collapsed: false,
                 opacity,
                 appearance_theme,
