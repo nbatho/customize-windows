@@ -10,11 +10,13 @@ from statistics import median
 def read_trials(path):
     first_frames, interactions, seen = [], [], set()
     with path.open(encoding="utf-8-sig", newline="") as source:
-        reader = csv.DictReader(source)
+        reader = csv.DictReader(source, strict=True)
         if reader.fieldnames != ["trial", "first_frame_ms", "interactive_ms"]:
             raise ValueError(f"{path}: expected trial,first_frame_ms,interactive_ms.")
         for row in reader:
-            trial_id = row["trial"]
+            if None in row:
+                raise ValueError(f"{path}:{reader.line_num}: unexpected extra column.")
+            trial_id = (row["trial"] or "").strip()
             if not trial_id or trial_id in seen:
                 raise ValueError(f"{path}:{reader.line_num}: missing or duplicate trial.")
             seen.add(trial_id)
@@ -35,21 +37,25 @@ def summarize(values):
     return median(values), sorted(values)[math.ceil(0.95 * len(values)) - 1]
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plasma", type=Path, required=True)
     parser.add_argument("--windows-default", type=Path, required=True)
     parser.add_argument("--windows-fast", type=Path, required=True)
     parser.add_argument("--refresh-hz", type=float, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not math.isfinite(args.refresh_hz) or args.refresh_hz <= 0:
         parser.error("--refresh-hz must be a positive screen refresh rate.")
     tolerance = 1000 / args.refresh_hz
     try:
+        paths = (args.plasma, args.windows_default, args.windows_fast)
+        for index, path in enumerate(paths):
+            if any(path.samefile(other) for other in paths[:index]):
+                parser.error("Supply three separate recordings for the three configurations.")
         plasma = read_trials(args.plasma)
         regular = read_trials(args.windows_default)
         fast = read_trials(args.windows_fast)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, csv.Error) as error:
         parser.error(str(error))
 
     passed = True

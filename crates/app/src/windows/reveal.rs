@@ -527,6 +527,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fullscreen_guard_checks_only_the_target_monitor_and_excludes_the_tray() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        // SAFETY: STATIC is built in. This thread creates and destroys the
+        // hidden popup, with no owner, menu, callback data or activation.
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                800,
+                600,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!window.is_null());
+        // Feed the real HWND and synthetic monitor rectangles to the same
+        // guard as Alt+Tab and fast reveal. Never send a request to Explorer.
+        let bounds = window_rect(window).unwrap();
+        let adjacent = Rect {
+            left: bounds.right,
+            right: bounds.right + 800,
+            ..bounds
+        };
+        let partial = Rect {
+            bottom: bounds.bottom + 1,
+            ..bounds
+        };
+        let full = fullscreen_window(window, bounds, null_mut());
+        let other = fullscreen_window(window, adjacent, null_mut());
+        let short = fullscreen_window(window, partial, null_mut());
+        let tray = fullscreen_window(window, bounds, window);
+        // SAFETY: This is the hidden window created above on this thread.
+        assert_ne!(unsafe { DestroyWindow(window) }, 0);
+        assert!(full);
+        assert!(!other && !short && !tray);
+    }
+
+    #[test]
     fn desktop_reveal_requires_the_verified_revision() {
         for (build, revision, supported) in [
             (26300, 9974, true),

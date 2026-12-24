@@ -1,6 +1,8 @@
 """Test the TB-13 measurement guardrails without touching Explorer."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -58,7 +60,8 @@ class MeasurementTests(unittest.TestCase):
     def test_latency_requires_thirty_distinct_paired_samples(self):
         header = "trial,first_frame_ms,interactive_ms\n"
         rows = "".join(f"{i},{i},{i+10}\n" for i in range(1, 30))
-        for extra in ("", "1,30,40", "30,40,30", "30,nan,40"):
+        for extra in ("", "1,30,40", " 1 ,30,40", " ,30,40", "30,40,30",
+                      "30,nan,40", "30,30,40,unexpected", "30,30"):
             self.path.write_text(header + rows + extra, encoding="utf-8")
             with self.assertRaises(ValueError):
                 compare.read_trials(self.path)
@@ -66,6 +69,29 @@ class MeasurementTests(unittest.TestCase):
         first, ready = compare.read_trials(self.path)
         self.assertEqual(compare.summarize(first)[1], 29)
         self.assertEqual(compare.summarize(ready)[1], 39)
+
+    def test_latency_rejects_reused_input_and_requires_both_p95_metrics(self):
+        def recording(name, first, ready):
+            path = self.path.with_name(name)
+            rows = [f"{i},{first},{ready}\n" for i in range(1, 30)]
+            # A single outlier must not turn p95 into the maximum.
+            rows.append("30,800,900\n")
+            path.write_text("trial,first_frame_ms,interactive_ms\n" + "".join(rows),
+                            encoding="utf-8")
+            return str(path)
+
+        kde = recording("plasma.csv", 10, 40)
+        default = recording("default.csv", 60, 90)
+        args = ["--refresh-hz", "100", "--plasma", kde, "--windows-default", default,
+                "--windows-fast"]
+        for reused in (kde, default):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                compare.main([*args, reused])
+            self.assertEqual(error.exception.code, 2)
+        for first, ready, expected in [(20, 50, 0), (20.01, 50, 1), (20, 50.01, 1)]:
+            with self.subTest(first=first, ready=ready), redirect_stdout(io.StringIO()):
+                fast = recording("fast.csv", first, ready)
+                self.assertEqual(compare.main([*args, fast]), expected)
 
     def test_resource_summary_uses_cpu_deltas_per_run_and_all_memory_samples(self):
         header = ",".join(resources.FIELDS) + "\n"

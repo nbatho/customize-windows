@@ -64,7 +64,7 @@ python tools/measure-taskbar-reveal.py --prototype $prototype --build 26300.9974
 
 Quay hoặc đo thao tác chuột thật theo TB-13. Dùng cùng màn hình, chuột, tần số làm tươi và phần cứng cho KDE Plasma, Windows mặc định và bản thử. Ghi riêng phiên bản, build, KB và cấu hình mỗi phép đo. Bắt đầu ở cùng cạnh kích hoạt và dùng một nút thử để xác định khi nào taskbar nhận được cú bấm.
 
-Mỗi tập dữ liệu cần ít nhất 30 lượt, một dòng cho mỗi lượt. Dùng đầu đề CSV `trial,first_frame_ms,interactive_ms`. Ghi riêng các lần taskbar không hiện hoặc không nhận cú bấm để đánh giá lỗi chức năng. Dùng dữ liệu hình học để chẩn đoán. Công cụ so sánh nhận dữ liệu đo khung hình và thao tác thật.
+Mỗi tập dữ liệu cần ít nhất 30 lượt, một dòng cho mỗi lượt. Dùng đầu đề CSV `trial,first_frame_ms,interactive_ms` và ba tệp riêng cho Plasma, Windows mặc định và Hiện nhanh. Công cụ từ chối cột thừa, mã lượt trống hoặc trùng sau khi bỏ khoảng trắng hai đầu và đường dẫn trỏ tới cùng một tệp. Ghi riêng các lần taskbar không hiện hoặc không nhận cú bấm để đánh giá lỗi chức năng. Dùng dữ liệu hình học để chẩn đoán. Công cụ so sánh nhận dữ liệu đo khung hình và thao tác thật.
 
 ```powershell
 python tools/compare-taskbar-latency.py --plasma target/lab/plasma.csv --windows-default target/lab/26h2-native.csv --windows-fast target/lab/26h2-fast.csv --refresh-hz 60
