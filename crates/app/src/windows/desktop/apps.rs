@@ -74,9 +74,43 @@ enum Completed {
 
 enum Event {
     Ready(PathBuf),
-    Starting(usize),
+    Starting {
+        index: usize,
+        position: usize,
+        total: usize,
+    },
     Finished(usize, Result<Completed, String>),
     Error(String),
+}
+
+fn run_batch(
+    work: Vec<(usize, String)>,
+    stopping: &AtomicBool,
+    tx: &mpsc::Sender<Event>,
+    wake: impl Fn(),
+    mut process: impl FnMut(&str) -> io::Result<Completed>,
+) {
+    let total = work.len();
+    for (offset, (index, id)) in work.into_iter().enumerate() {
+        if stopping.load(Ordering::Relaxed) {
+            break;
+        }
+        // The list index identifies the result row. Progress is relative
+        // to the selected batch, which can be a retry or a single install.
+        let start = Event::Starting {
+            index,
+            position: offset + 1,
+            total,
+        };
+        if tx.send(start).is_err() {
+            break;
+        }
+        wake();
+        let result = process(&id).map_err(|e| e.to_string());
+        if tx.send(Event::Finished(index, result)).is_err() {
+            break;
+        }
+    }
 }
 
 impl Panel {
@@ -608,23 +642,16 @@ impl Panel {
                     if !installing {
                         let _ = tx.send(Event::Ready(root.clone()));
                     }
-                    for (index, id) in work {
-                        if stopping.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let _ = tx.send(Event::Starting(index));
-                        wake();
-                        let result = if installing {
-                            app_install::install(&root, &id).map(|outcome| match outcome {
+                    run_batch(work, &stopping, &tx, wake, |id| {
+                        if installing {
+                            app_install::install(&root, id).map(|outcome| match outcome {
                                 app_install::Outcome::Installed => Completed::Installed,
                                 app_install::Outcome::AlreadyInstalled => Completed::Existing,
                             })
                         } else {
-                            app_downloads::download(&root, &id).map(|()| Completed::Downloaded)
+                            app_downloads::download(&root, id).map(|()| Completed::Downloaded)
                         }
-                        .map_err(|e| e.to_string());
-                        let _ = tx.send(Event::Finished(index, result));
-                    }
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Error(e.to_string()));
@@ -648,14 +675,16 @@ impl Panel {
         loop {
             match job.updates.try_recv() {
                 Ok(Event::Ready(root)) => self.folder = Some(root),
-                Ok(Event::Starting(i)) => {
-                    self.results[i] = None;
+                Ok(Event::Starting {
+                    index,
+                    position,
+                    total,
+                }) => {
+                    self.results[index] = None;
                     self.message = format!(
-                        "Đang {} {} ({}/{})",
+                        "Đang {} {} ({position}/{total})",
                         if self.installing { "cài" } else { "tải" },
-                        self.list.ids()[i],
-                        i + 1,
-                        self.results.len()
+                        self.list.ids()[index]
                     );
                 }
                 Ok(Event::Finished(i, result)) => self.results[i] = Some(result),
@@ -976,15 +1005,24 @@ mod tests {
             updates,
             stop: stop.clone(),
         });
-        tx.send(Event::Starting(0)).unwrap();
-        tx.send(Event::Finished(0, Err("offline".into()))).unwrap();
-        tx.send(Event::Starting(1)).unwrap();
-        panel.update();
-        assert!(panel.busy());
-        panel.stop();
-        assert!(stop.load(Ordering::Relaxed));
-        tx.send(Event::Finished(1, Ok(Completed::Downloaded)))
-            .unwrap();
+        let mut attempted = Vec::new();
+        run_batch(
+            panel.work(DOWNLOAD),
+            &stop,
+            &tx,
+            || {},
+            |id| {
+                panel.update();
+                assert!(panel.busy());
+                attempted.push(id.to_owned());
+                if id == CATALOG[0].id {
+                    return Err(io::Error::other("offline"));
+                }
+                panel.stop();
+                Ok(Completed::Downloaded)
+            },
+        );
+        assert_eq!(attempted, [CATALOG[0].id, CATALOG[1].id]);
         drop(tx);
         panel.update();
         assert!(!panel.busy());
@@ -996,6 +1034,71 @@ mod tests {
         assert_eq!(panel.page, 0);
         assert_eq!(panel.status(0), ("Đã tải", false));
         assert!(panel.work(RETRY).is_empty());
+    }
+
+    #[test]
+    fn mixed_download_retries_only_the_failed_id_with_batch_relative_progress() {
+        let mut panel = Panel::default();
+        let mut list = AppList::default();
+        for id in ["7zip.7zip", "Example.Unknown", "Git.Git"] {
+            list.add(id).unwrap();
+        }
+        panel.set_list(list);
+        for action in [DOWNLOAD, RETRY] {
+            let (tx, updates) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            panel.job = Some(Job {
+                updates,
+                stop: stop.clone(),
+            });
+            let mut attempted = Vec::new();
+            run_batch(
+                panel.work(action),
+                &stop,
+                &tx,
+                || {},
+                |id| {
+                    panel.update();
+                    attempted.push(id.to_string());
+                    if action == RETRY {
+                        assert_eq!(panel.message, "Đang tải Example.Unknown (1/1)");
+                    } else if id == "Example.Unknown" {
+                        return Err(io::Error::other("offline"));
+                    }
+                    Ok(Completed::Downloaded)
+                },
+            );
+            drop(tx);
+            panel.update();
+            assert!(!panel.busy());
+            if action == DOWNLOAD {
+                assert_eq!(attempted, panel.list.ids());
+                assert_eq!(panel.status(1), ("offline", true));
+            } else {
+                assert_eq!(attempted, ["Example.Unknown"]);
+                assert_eq!(panel.status(1), ("Đã tải", false));
+                assert!(panel.work(RETRY).is_empty());
+            }
+            assert_eq!(panel.status(0), ("Đã tải", false));
+            assert_eq!(panel.status(2), ("Đã tải", false));
+        }
+    }
+
+    #[test]
+    fn cancelled_or_disconnected_batch_never_starts_a_package() {
+        for cancelled in [false, true] {
+            let (tx, updates) = mpsc::channel();
+            if !cancelled {
+                drop(updates);
+            }
+            run_batch(
+                vec![(0, "7zip.7zip".into())],
+                &AtomicBool::new(cancelled),
+                &tx,
+                || panic!("unexpected progress notification"),
+                |_| panic!("unexpected package operation"),
+            );
+        }
     }
 
     #[test]
