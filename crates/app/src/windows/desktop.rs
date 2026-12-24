@@ -3551,6 +3551,7 @@ unsafe extern "system" fn window_proc(
                 desktop.taskbar_background.stop();
                 desktop.stop_reveal_behaviors();
                 desktop.advanced.stop();
+                desktop.window_manager.detach();
                 desktop.tray_icon(window, false);
                 // SAFETY: Release the owned background brush for EDIT controls before exit.
                 unsafe {
@@ -3808,6 +3809,14 @@ pub(super) fn run() -> io::Result<()> {
     if existed {
         return reveal_instance();
     }
+    let result = run_window();
+    // Drop any remaining state (including on failed creation) on the UI
+    // thread before its thread-local dependencies and instance mutex go away.
+    drop(DESKTOP.take());
+    result
+}
+
+fn run_window() -> io::Result<()> {
     // SAFETY: DPI awareness is requested before registering/creating the window;
     // shared icons, cursors and the module handle have process/system lifetimes.
     unsafe {

@@ -218,9 +218,15 @@ pub(super) fn filter(query: &str) -> Vec<usize> {
                 fold_vietnamese(entry.page_tag),
                 entry.keywords
             );
+            // Match partial words from their start. Keep punctuation inside
+            // terms such as Alt+Tab and .exe when checking the boundary.
             terms
                 .iter()
-                .all(|term| haystack.contains(term))
+                .all(|term| {
+                    haystack
+                        .match_indices(*term)
+                        .any(|(start, _)| !haystack[..start].ends_with(char::is_alphanumeric))
+                })
                 .then_some(idx)
         })
         .collect()
@@ -260,6 +266,21 @@ mod tests {
     }
 
     #[test]
+    fn taskbar_search_matches_word_prefixes_and_executable_extensions() {
+        for (query, group) in [
+            ("chỉnh độ đậm", TASKBAR_BACKGROUND_GROUP),
+            ("nen thich u", TASKBAR_BACKGROUND_GROUP),
+            ("quy tac .exe", TASKBAR_APPS_GROUP),
+            ("Biểu tượng", TASKBAR_DOCK_GROUP),
+            ("bieu tuong", TASKBAR_DOCK_GROUP),
+        ] {
+            let results = filter(query);
+            assert_eq!(results.len(), 1, "{query}");
+            assert!(ENTRIES[results[0]].action == ActionKind::NavigateTaskbarGroup(group));
+        }
+    }
+
+    #[test]
     fn retired_pages_do_not_appear_in_search() {
         for query in [
             "File Explorer",
@@ -268,7 +289,7 @@ mod tests {
             "Menu Start",
             "Hình nền",
             "Chủ đề Windows",
-            "Biểu tượng",
+            "Biểu tượng Desktop",
             "Con trỏ chuột",
             "Widget desktop",
             "Chế độ Desktop",

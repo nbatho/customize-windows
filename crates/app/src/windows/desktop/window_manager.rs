@@ -232,6 +232,12 @@ impl Panel {
         }
     }
 
+    pub(super) fn detach(&mut self) {
+        // Manager::drop needs both the live owner HWND for hotkeys and the
+        // UI thread's RUNTIME for the list of windows to unpin.
+        self.manager = None;
+    }
+
     pub(super) fn handle_hotkey(&mut self, hotkey_id: i32) -> bool {
         let Some(manager) = self.manager.as_mut() else {
             return false;

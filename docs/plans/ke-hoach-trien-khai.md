@@ -65,6 +65,10 @@ Thanh bên có hai mục **Trang chủ** và **Cài đặt**, cùng ô tìm ki�
 
 Trong **Tùy chọn bổ sung** của Thanh tác vụ, bảy nhóm luôn có nút chuyển trên cùng một hàng. Nhóm **Hiện nhanh** mở mặc định. **Tự ẩn**, **Nền Taskbar**, **Ứng dụng** và **Dock & cỡ** có lối vào trực tiếp từ tìm kiếm. Điều hướng giữ các thay đổi Taskbar đang chờ **Áp dụng**. Các điều kiện theo bản dựng và cơ chế lưu mốc tiếp tục được kiểm tra ở mô-đun tương ứng. Bố cục dùng các điều khiển Win32 hiện có, giữ một nhóm tùy chọn hiển thị tại một thời điểm và không thêm phụ thuộc, luồng hay bộ hẹn giờ. [Ca UI-06 và UI-08](kiem-thu-qa-ba.md#giao-diện-native-và-chạy-nền)
 
+**Tìm kiếm.** Ctrl+K so khớp từ đầu mỗi từ, cho phép nhập một phần và bỏ dấu tiếng Việt. “Hình nền” không khớp với “Chỉnh độ đậm nền”. “Biểu tượng” mở **Dock & cỡ** để chỉnh cỡ biểu tượng Taskbar. “Biểu tượng Desktop” không trả về trang đã gỡ. Các cụm có dấu câu như `Alt+Tab` và `.exe` vẫn tìm được.
+
+**Thoát ứng dụng.** Khi hủy cửa sổ chính, ứng dụng gỡ hook, hủy phím tắt và gỡ ghim các cửa sổ do ứng dụng quản lý trong lúc HWND và dữ liệu của luồng giao diện còn dùng được. Sau khi vòng lặp kết thúc, ứng dụng giải phóng trạng thái giao diện trước khi nhả khóa phiên. Thu về khay vẫn giữ phiên hoạt động. Kiểm tra theo UI-03 và WM-03.
+
 ## Khôi phục cài đặt Explorer cũ
 
 Trang **File Explorer & Biểu tượng Desktop** đã được gỡ khỏi thanh bên, Trang chủ và tìm kiếm **Ctrl+K**. Hồ sơ cá nhân chỉ chụp và áp dụng Taskbar cùng Quản lý cửa sổ. Các dòng explorer.* trong hồ sơ CWPR1 cũ được bỏ qua khi đọc.
