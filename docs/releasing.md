@@ -19,7 +19,7 @@ Bản đầu phát hành dưới dạng bộ cài Win32 x64 tải trực tiếp.
 
 1. Hoàn thành mọi thay đổi, tài nguyên và metadata phiên bản của các tệp thực thi. Ký Authenticode bằng chứng thư từ nhà cung cấp đáng tin cậy và đóng dấu thời gian RFC 3161 với SHA-256.
 2. Ký EXE và DLL của ứng dụng trước khi đưa vào bộ cài. Khi trình gỡ cài đặt được công cụ tạo ra, dùng cơ chế ký của công cụ để trình gỡ cài đặt phân phối cũng có chữ ký. Ký bộ cài đã hoàn thiện sau cùng.
-   Đặt `customize_taskbar_xaml.dll` đã ký cạnh `customize-windows.exe`. Kiểm tra bật, tắt và khôi phục nền Taskbar bằng chính gói đã ký trên bản dựng hỗ trợ.
+   Đặt `customize_taskbar_xaml.dll` đã ký cạnh `customize-windows.exe`. Kèm [nguồn biểu tượng](../crates/app/assets/desktop/apps/ICON-SOURCES.md) và [giấy phép Dashboard Icons](../crates/app/assets/desktop/apps/LICENSE-Dashboard-Icons.txt). Kiểm tra bật, tắt và khôi phục nền Taskbar bằng chính gói đã ký trên bản dựng hỗ trợ.
 3. Xác minh từng thành phần thuộc phạm vi phát hành, tên nhà phát hành, chuỗi tin cậy và dấu thời gian. Ghi SHA-256 của bộ cài sau khi ký. Kiểm thử chính tệp có hash này.
 4. Giữ khóa trong hệ thống ký được ủy quyền. Lưu PDB và bằng chứng xác minh cùng mã phiên bản trong kho nội bộ.
 

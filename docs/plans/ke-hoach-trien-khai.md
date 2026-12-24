@@ -1,10 +1,8 @@
 # Ứng dụng tùy biến Windows bằng Rust
 
-Xây dựng ứng dụng Windows native bằng Rust và Win32 API để người dùng phổ thông tùy biến phần personalize của Windows: hình nền tĩnh và hình nền động, biểu tượng ứng dụng và thư mục, chủ đề hệ thống và Taskbar. Người dùng có thể áp dụng hoặc khôi phục từng mục từ một giao diện đơn giản và cho ứng dụng chạy nền với mức sử dụng tài nguyên thấp.
+CustomizeWindows dùng Rust và Win32 để tùy chỉnh Taskbar và khôi phục từng mục theo tài khoản. Ưu tiên hiện tại là kiểm thử Taskbar, khôi phục, Tải ứng dụng, giao diện và tài nguyên trước khi phát hành. [Danh sách công việc](../../TODO.md) ghi các điều kiện còn thiếu.
 
-Ứng dụng tham khảo chức năng của Lively Wallpaper và Wallpaper Engine cho hình nền động, Rainmeter cho lớp nội dung trên desktop, Windhawk cho các mod phụ thuộc bản dựng, và panel của KDE Plasma, GNOME cùng Dock của macOS cho hành vi taskbar. Phần cài đặt dùng API công khai được tách khỏi phần mod phụ thuộc bản dựng, để ứng dụng vẫn dùng được khi một mod bị vô hiệu hóa.
-
-Việc cần làm để thu phạm vi về đúng phần làm đẹp và bỏ các mục chỉ mở Windows Settings nằm ở [TODO làm đẹp](./todo-lam-dep.md).
+Giữ Quản lý cửa sổ, Hồ sơ cá nhân và khả năng khôi phục mốc Explorer cũ. Dừng mở rộng ở giai đoạn 4 và 5. Các mục đã gỡ trong bảng dưới chỉ còn là tài liệu lịch sử. Tách cài đặt dùng API công khai khỏi mod phụ thuộc bản dựng để các mục còn lại vẫn dùng được khi mod bị khóa.
 
 ## Lộ trình theo mô-đun
 
@@ -85,7 +83,7 @@ Với ID trong kho, kể cả ID nhập tay hay từ mã, [WinGet show](https://
 
 Kiểm tra Windows 11, các cờ WinGet và nguồn gói trước khi chạy. Hỗ trợ chọn vị trí cho các loại có tham số mặc định trong [WinGet](https://github.com/microsoft/winget-cli/blob/master/src/AppInstallerCommonCore/Manifest/ManifestCommon.cpp) gồm Inno, Nullsoft, MSI, WiX và Burn. Nhà phát hành có thể bỏ qua lựa chọn. Tránh ghi đè đích đã tồn tại. Nếu [WinGet list](https://learn.microsoft.com/en-us/windows/package-manager/winget/list) không xác định được trạng thái trước khi cài, dừng riêng gói đó.
 
-Trước khi cài gói chưa có trên máy, ghi và đọc lại nhật ký `CWAI1` trong `%LOCALAPPDATA%\CustomizeWindows\install-history` với ID, phiên bản, đường dẫn đích và trạng thái ban đầu. Sau khi cài, kiểm tra mã thoát, WinGet list và sự xuất hiện của tệp trong thư mục mới. Giữ trạng thái chờ hoặc cần kiểm tra nếu bị gián đoạn. Không tự cài lại, xóa tệp hoặc tự gỡ ứng dụng. Người dùng có thể đối chiếu nhật ký và gỡ qua **Ứng dụng đã cài đặt** của Windows.
+Giữ khóa cài đặt từ lúc đọc trạng thái gói. Trước khi cài gói chưa có trên máy, ghi và đọc lại nhật ký `CWAI1` trong `%LOCALAPPDATA%\CustomizeWindows\install-history` với ID, phiên bản, đường dẫn đích và trạng thái ban đầu. Kiểm tra lại đích ngay trước khi chạy WinGet. Chỉ báo thành công sau khi kiểm tra mã thoát, WinGet list và tìm thấy tệp thường khác rỗng trong cây thư mục mới. Bỏ qua reparse point. Nếu không xác minh được vị trí, giữ nhật ký để kiểm tra. Không tự cài lại, xóa tệp hoặc tự gỡ ứng dụng. Người dùng có thể đối chiếu nhật ký và gỡ qua **Ứng dụng đã cài đặt** của Windows.
 
 Bật thêm binding `Win32_UI_Shell_Common` của windows-sys, giữ nguyên Cargo.lock. Không thêm crate hay bộ hẹn giờ. Khởi tạo hai ô nhập khi mở tab và ô tìm kiếm khi mở kho. Dùng chung một luồng xử lý theo lượt tải hoặc cài. Tài nguyên khi cài phụ thuộc WinGet và bộ cài bên ngoài. Đo RAM, CPU lúc chờ và lúc xử lý theo [AD-04 và AD-10](kiem-thu-qa-ba.md#tải-ứng-dụng-trên-máy-mới).
 
@@ -178,7 +176,7 @@ Chỉ bật tính năng Cargo cần dùng trong thư viện Win32 và đóng gó
 
 Đo cấu hình release chuẩn trước. So sánh với `opt-level = "s"` hoặc `"z"` và Thin LTO trên cùng mã nguồn. Chọn cấu hình theo dung lượng thực và kết quả hồi quy vì tối ưu kích thước của Cargo có thể cho tệp lớn hơn. Lưu PDB khớp bản phát hành riêng để phân tích crash. Hoàn tất các thay đổi vào tệp thực thi trước khi ký Authenticode. [Cargo release profiles](https://doc.rust-lang.org/cargo/reference/profiles.html) · [Tính năng Windows bindings](https://microsoft.github.io/windows-rs/features/) · [PDB cho release](https://learn.microsoft.com/en-us/visualstudio/debugger/how-to-set-debug-and-release-configurations)
 
-Sau khi thêm năm mục Taskbar, EXE release chuẩn là 712.704 byte. Bản thử tối ưu kích thước là 629.248 byte. Giữ cấu hình release chuẩn cho đến khi bản tối ưu được kiểm tra qua giao diện. Đã đo mốc Explorer khi ứng dụng chưa chạy cho PF-02. Các lượt RAM và CPU của ứng dụng vẫn chờ phiên Taskbar tương tác. Chưa có bộ cài đã ký để đo theo các mốc 10 MiB và 20 MiB. [Số đo và giới hạn kiểm thử](../benchmarks/2026-12-05-taskbar-resources.md)
+Ngày 24/12/2026, tổng EXE và DLL là 1.674.752 byte ở Release chuẩn và 1.447.424 byte với `opt-level=s`, Thin LTO và một codegen unit. Giữ Release chuẩn đến khi bản nhỏ hơn qua hồi quy. DLL XAML được nạp động, dùng `/NOIMPLIB` riêng cho cdylib để giữ hai hàm COM trong DLL và tránh sinh thư viện nhập thừa. Cần kiểm tra LNK4104 trên link.exe. [Đo tài nguyên và phạm vi kiểm thử](../benchmarks/2026-12-24-taskbar-resources.md)
 
 ## Các bước triển khai và nghiệm thu
 
@@ -204,6 +202,8 @@ Các ô có mũi tên xuống trên trang Taskbar mở danh sách Win32 góc vu�
 
 Ứng dụng ghi các giá trị người dùng đã chọn. Mốc trong LocalAppData được lưu trước lần ghi đầu tiên và giữ qua các lần áp dụng và mở lại. Định dạng `CWT2` phân biệt trạng thái thiếu giá trị, công tắc và DWORD, đồng thời đọc được mốc `CWT1` cũ. Khi người dùng chủ động thay một DWORD ngoài miền, mốc giữ nguyên giá trị đó để khôi phục. Khôi phục trạng thái chưa thiết lập xóa giá trị Registry ứng dụng đã tạo. Nếu đọc lại sai, bị gián đoạn hoặc gặp xung đột, ứng dụng giữ dữ liệu cần cho lần khôi phục sau.
 
+Khi khôi phục, từng mục xung đột có hộp thoại ghi giá trị Windows đang hiển thị và mốc gốc. Mặc định chọn **Không** để giữ giá trị Windows và mốc. Nếu chọn **Có**, luồng thực thi đối chiếu lại cả bản ghi và giá trị Windows trước khi ghi. Gặp thay đổi mới, dừng riêng mục đó và yêu cầu xem lại. Khi **Áp dụng**, giữ nguyên cơ chế chặn xung đột.
+
 Áp dụng và khôi phục chạy trên luồng công việc khởi tạo khi cần. Trong lúc xử lý, cửa sổ vẫn nhận thao tác điều hướng và chỉ chạy một giao dịch Taskbar tại một thời điểm. Lỗi của từng mục hiển thị trong trang tương ứng. Yêu cầu thoát được xử lý sau khi giao dịch trả kết quả.
 
 Lưu trạng thái ban đầu theo từng cài đặt trước khi sửa. Với thay đổi tồn tại sau khi thoát, ghi trạng thái khôi phục trước khi áp dụng để xử lý được trường hợp ứng dụng bị đóng giữa chừng. Nếu thao tác dừng ở giữa, hoàn tác những gì ứng dụng đã áp dụng được hoặc giữ lại thông tin để thử khôi phục. Khi phát hiện người dùng đã đổi cùng cài đặt từ Windows sau đó, báo xung đột trước khi ghi đè.
@@ -215,8 +215,10 @@ Mọi thao tác thay đổi hệ thống bị chặn lại nếu mốc khôi ph�
 Nội dung mốc theo từng loại thay đổi:
 
 - **Cài đặt Registry và AppBar.** Giá trị gốc của từng mục trong tệp mốc ở LocalAppData, gồm cả trạng thái chưa thiết lập.
-- **Hành vi chỉ nằm trong ứng dụng**, ví dụ Hiện nhanh hoặc phím tắt. Không ghi cài đặt Windows nên mốc chỉ cần ghi tùy chọn nào đang bật, để tắt lại được sau khi ứng dụng đóng bất thường.
-- **Mod can thiệp vào Explorer**, ví dụ trong suốt thật hoặc cỡ taskbar. Trước lần can thiệp đầu tiên, mốc ghi bản dựng Windows, phiên bản mod, danh sách thay đổi và đường tắt. Mod không tự nạp lại ở lần mở sau nếu mốc cho thấy lần trước chưa tắt sạch. Luôn có đường tắt không cần cửa sổ chính, và khởi động lại Explorer luôn đưa về giao diện Windows.
+- **Hiện nhanh và Alt+Tab trên giao diện desktop.** Trước khi đăng ký Raw Input hoặc WinEvent, lưu và xác minh riêng `taskbar-fast-v1.txt` và `taskbar-alt-tab-v1.txt` (CWS1). Giữ khóa từng mục đến khi dừng. Đăng ký kết thúc cùng tiến trình. Phiên mới bắt đầu với hai công tắc tắt kể cả khi còn mốc cũ.
+- **Nền và bố cục XAML.** Trước khi kết nối Explorer, lưu và xác minh `taskbar-xaml-v1.txt` (CWX1) gồm PID và thời điểm tạo Explorer, bản dựng Windows, phiên bản ứng dụng, giá trị nền và bố cục ban đầu của yêu cầu cùng cách khôi phục. Các thuộc tính gốc vẫn nằm trên luồng XAML. Không lưu tên ứng dụng. Thoát bình thường chờ kết quả, lỗi khôi phục cho phép thử lại. Nếu còn mốc chưa xác nhận trên cùng tiến trình Explorer, chặn phiên mới và hướng dẫn khởi động lại Explorer. Chỉ người dùng chủ động bật lại sau khi Explorer đổi mới tạo phiên khác.
+
+Mỗi tính năng trên giữ thêm một handle khóa trong phiên. Không thêm crate, luồng hoặc chu kỳ thăm dò. Ghi mốc khi bắt đầu phiên, không ghi theo chuyển động chuột hay từng bước kéo thanh trượt. Kiểm tra RV-05, RV-06, RV-15, RV-16, TB-20, TB-23, TA-03, PF-01 đến PF-06.
 
 **Nghiệm thu.** Thử áp dụng hai cấu hình Taskbar liên tiếp, đóng đột ngột giữa chừng, mở lại rồi khôi phục, đổi cài đặt từ Windows và gỡ cài đặt khi còn thay đổi Taskbar. Khôi phục trả đúng giá trị cũ cho các mục ứng dụng đã đổi. Khi khôi phục một mục thất bại, giao diện nêu rõ mục đó và cho phép thử lại.
 

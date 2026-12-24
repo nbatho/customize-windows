@@ -10,6 +10,57 @@ from pathlib import Path
 import statistics
 import time
 
+FIELDS = ("timestamp", "state", "pid", "run", "elapsed_seconds",
+          "private_working_set_bytes", "private_commit_bytes", "cpu_100ns")
+
+
+def summarize(path):
+    """Read the three standard five-minute runs without reopening the process."""
+    working_sets, commits, cpu_percent = [], [], []
+    identity = None
+    run = 0
+    elapsed = cpu = 0
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        rows = csv.DictReader(source)
+        if rows.fieldnames != list(FIELDS):
+            raise ValueError("Unexpected process counter columns.")
+        for row in rows:
+            if None in row or not all(row.values()):
+                raise ValueError(f"Incomplete sample on line {rows.line_num}.")
+            key = (row["state"], int(row["pid"]))
+            if identity is None:
+                identity = key
+            if key != identity or key[1] <= 0:
+                raise ValueError("Changed state or PID in a single measurement.")
+            current = int(row["run"])
+            seconds = float(row["elapsed_seconds"])
+            ticks = int(row["cpu_100ns"])
+            resident = int(row["private_working_set_bytes"])
+            commit = int(row["private_commit_bytes"])
+            if (not math.isfinite(seconds) or seconds < 0 or ticks < cpu
+                    or resident < 0 or commit < 0):
+                raise ValueError(f"Invalid process counters on line {rows.line_num}.")
+            if current != run or run == 0:
+                if current != run + 1 or (run and elapsed < 300) or seconds >= 1:
+                    raise ValueError("Missing or incomplete five-minute run.")
+                if run:
+                    cpu_percent.append((cpu - initial_cpu) * 1e-5 / (elapsed - initial_time))
+                run = current
+                initial_cpu, initial_time = ticks, seconds
+            elif seconds <= elapsed:
+                raise ValueError("Sample times must increase within each run.")
+            elapsed, cpu = seconds, ticks
+            working_sets.append(resident / 2**20)
+            commits.append(commit / 2**20)
+    if run != 3 or elapsed < 300:
+        raise ValueError("Expected three complete five-minute runs.")
+    cpu_percent.append((cpu - initial_cpu) * 1e-5 / (elapsed - initial_time))
+    return identity, len(working_sets), {
+        name: (statistics.median(values), max(values))
+        for name, values in (("working_set_mib", working_sets), ("commit_mib", commits),
+                             ("cpu_percent_one_logical_processor", cpu_percent))
+    }
+
 
 class ProcessMemoryCounters(ct.Structure):
     _fields_ = [
@@ -50,8 +101,7 @@ def sample_process(args, writer):
         raise ct.WinError(ct.get_last_error())
 
     try:
-        writer.writerow(("timestamp", "state", "pid", "run", "elapsed_seconds",
-                         "private_working_set_bytes", "private_commit_bytes", "cpu_100ns"))
+        writer.writerow(FIELDS)
         for run in range(1, args.runs + 1):
             start = time.monotonic()
             elapsed = 0
@@ -99,17 +149,28 @@ def sample_process(args, writer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pid", type=int, required=True)
-    parser.add_argument("--state", required=True, help="Label for the condition being measured")
+    parser.add_argument("--pid", type=int)
+    parser.add_argument("--state", help="Label for the condition being measured")
+    parser.add_argument("--summarize", action="store_true",
+                        help="Report median/peak for an existing CSV with three five-minute runs")
     parser.add_argument("--csv", type=Path, required=True)
     parser.add_argument("--seconds", type=float, default=300)
     parser.add_argument("--interval", type=float, default=5)
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
-    if args.pid <= 0 or args.runs <= 0 or not all(
+    if args.summarize:
+        try:
+            (state, pid), samples, metrics = summarize(args.csv)
+        except (OSError, ValueError, csv.Error) as error:
+            parser.error(str(error))
+        print(f"state={state} pid={pid} samples={samples}")
+        for name, (median, peak) in metrics.items():
+            print(f"{name} median={median:.5f} max={peak:.5f}")
+        return
+    if not args.state or not args.pid or args.pid <= 0 or args.runs <= 0 or not all(
         math.isfinite(value) and value > 0 for value in (args.seconds, args.interval)
     ):
-        parser.error("PID, duration, sample interval and run count must be finite and positive")
+        parser.error("Specify --state and positive PID, duration, sample interval and run count")
     with args.csv.open("x", buffering=1, newline="", encoding="utf-8") as output:
         sample_process(args, csv.writer(output))
 

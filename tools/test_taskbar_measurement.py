@@ -16,6 +16,7 @@ def load_tool(name):
 
 measure = load_tool("measure-taskbar-reveal")
 compare = load_tool("compare-taskbar-latency")
+resources = load_tool("measure-taskbar-resources")
 
 
 class MeasurementTests(unittest.TestCase):
@@ -65,3 +66,26 @@ class MeasurementTests(unittest.TestCase):
         first, ready = compare.read_trials(self.path)
         self.assertEqual(compare.summarize(first)[1], 29)
         self.assertEqual(compare.summarize(ready)[1], 39)
+
+    def test_resource_summary_uses_cpu_deltas_per_run_and_all_memory_samples(self):
+        header = ",".join(resources.FIELDS) + "\n"
+        runs = []
+        for run in (1, 2, 3):
+            base = run * 100_000_000
+            runs.append(f"t,tray,22,{run},0,1048576,2097152,{base}\n"
+                        f"t,tray,22,{run},300,3145728,4194304,{base + run * 3000000}\n")
+        data = header + "".join(runs)
+        self.path.write_text(data, encoding="utf-8")
+        identity, samples, metrics = resources.summarize(self.path)
+        self.assertEqual((identity, samples), (("tray", 22), 6))
+        self.assertEqual(metrics["working_set_mib"], (2, 3))
+        self.assertEqual(metrics["commit_mib"], (3, 4))
+        median, peak = metrics["cpu_percent_one_logical_processor"]
+        self.assertAlmostEqual(median, 0.2)
+        self.assertAlmostEqual(peak, 0.3)
+        for invalid in (header + "".join(runs[:2]), data.replace(",300,", ",299,", 1),
+                        data.replace("tray,22", "tray,23", 1), data.replace(",300,", ",nan,", 1),
+                        data.replace("103000000", "0"), data + "t,tray,22,3,301\n"):
+            self.path.write_text(invalid, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                resources.summarize(self.path)

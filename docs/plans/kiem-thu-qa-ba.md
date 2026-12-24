@@ -4,7 +4,7 @@
 
 Bộ kiểm thử này dùng để nghiệm thu bản build Rust và Win32 trước khi tạo bộ cài. Các kết quả đã xác nhận được ghi trong từng nhóm.
 
-Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biểu tượng shortcut và thư mục, rồi chủ đề Windows cơ bản. Chọn ca theo bảng phạm vi bên dưới và chạy trên Windows 11 26H2 x64 khi bản build ứng viên có tính năng tương ứng. Với hình nền động và hiệu ứng nền taskbar, ghi kết quả trên từng bản dựng thử nghiệm, gồm cả bản dựng chưa xác nhận. Ghi **Không áp dụng** kèm lý do cho phần chưa thuộc phạm vi bản build. [Lộ trình theo mô-đun](./ke-hoach-trien-khai.md#lộ-trình-theo-mô-đun)
+Ưu tiên Taskbar và khôi phục. Các ca hình nền, biểu tượng shortcut và thư mục, chủ đề, Start, widget, Desktop và trang File Explorer cũ chỉ giữ để tra cứu lịch sử. Ghi **Không áp dụng** cho tính năng đã gỡ. Giữ FE-01, FE-02 cho mốc cũ. Phân biệt logo trong kho ứng dụng (AD-11) với chức năng đổi biểu tượng đã gỡ. [Lộ trình theo mô-đun](./ke-hoach-trien-khai.md#lộ-trình-theo-mô-đun)
 
 ## Chọn phiên bản Windows
 
@@ -37,9 +37,8 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Hai màn hình, ít nhất hai mức DPI và các chế độ sáng, tối, tương phản cao | Chạy các ca có liên quan đến màn hình, giao diện, khả năng đọc và hành vi taskbar. |
 | Phần cứng dùng để so sánh KDE Plasma và Windows | Giữ chuột, màn hình, DPI hoặc tỷ lệ hiển thị tương đương và tần số làm tươi. Đo chế độ Hiện nhanh trên từng bản dựng công bố hỗ trợ. Có ca bản dựng chưa xác nhận để kiểm tra tự ẩn mặc định. |
 | Máy ảo có snapshot và bản build kiểm thử có thể giả lập lỗi | Thử trạng thái thiếu, lỗi quyền truy cập, tắt ứng dụng giữa chừng và lỗi áp dụng hoặc khôi phục. Quay lại snapshot giữa các kịch bản gây gián đoạn. Cách dựng máy ảo và prompt cho từng nhóm ca ghi ở [prompt kiểm thử trên máy ảo](./prompt-kiem-thu-may-ao.md). |
-| Máy có pin, GPU rời hoặc GPU tích hợp, và một phiên Remote Desktop | Chạy các ca hình nền động: quy tắc tạm dừng theo nguồn điện, phiên bị khóa, phiên từ xa và ứng dụng toàn màn hình. Ghi loại GPU, driver và dung lượng pin. |
-| Explorer thật trên bản dựng thử nghiệm hiệu ứng nền taskbar và một bản dựng chưa xác nhận | Chạy TA-01 đến TA-04 theo phạm vi từng ca. Ghi phiên bản và bản dựng Windows, KB, cấu hình màn hình, trạng thái trong suốt của Windows, cơ chế đang thử và ảnh trước/sau. |
-| Tài khoản thường không có quyền quản trị, có shortcut và thư mục mẫu | Chạy các ca biểu tượng, gồm làm mới cache, Explorer khởi động lại và đăng nhập lại. Cần ít nhất một ứng dụng MSIX mặc định của Windows có bản cập nhật chờ trong Store cho IC-10, một ứng dụng Win32 cài cho mọi người dùng cho IC-12, và một ứng dụng Win32 tự cập nhật cho IC-13. |
+| Explorer thật trên bản dựng thử nghiệm XAML và một bản dựng chưa xác nhận | Chạy TA-01 đến TA-04, TA-10 đến TA-13 và RV-15, RV-16. Ghi bản dựng, KB, DPI, trạng thái trong suốt, khả năng thao tác và ảnh trước/sau. |
+| Hai máy thử có WinGet, máy dùng để cài có snapshot và nhiều ổ | Chạy AD-01 đến AD-11. Đối chiếu CW1 giữa hai máy. Kiểm tra UAC, vị trí cài, nhật ký và gỡ đúng gói. |
 | Windows 11 26H2 x64 dành cho đo tài nguyên | Chạy cùng bản release, DPI, số cửa sổ Explorer và thư mục mẫu. Đo Explorer khi bật preset trên bản dựng đã kiểm chứng. |
 
 ## Ca kiểm thử theo yêu cầu
@@ -51,18 +50,11 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Khôi phục Explorer cũ và đọc hồ sơ cũ | FE-01, FE-02, PR-01 |
 | Kho bộ cài, danh sách ứng dụng, mã sao lưu, tải và chọn vị trí cài | AD-01 đến AD-11, UI-06, UI-08 |
 | Giao diện Explorer theo bản dựng | Không áp dụng (đã rút trang mockup File Explorer khỏi thanh bên vì WinUI trong `explorer.exe` cần inject DLL; giữ bộ ca BA-08 đến BA-09, EX-01 đến EX-16 để tham chiếu nếu sau này mở lại) |
-| Menu Start tự ghi Registry | SN-01 đến SN-04 |
 | Khôi phục và thông báo lỗi | BA-06 đến BA-07, BA-11, RV-01 đến RV-17 |
 | Giao diện native, chạy nền và khả năng tiếp cận | BA-10, BA-12, UI-01 đến UI-13 |
 | RAM, CPU khi chạy nền và dung lượng tệp | PF-01 đến PF-06 và bước đo bộ cài sau khi ký |
-| Giai đoạn 2 · Hình nền tĩnh | BA-13, WP-01 đến WP-05, WP-13 |
-| Giai đoạn 3 · Biểu tượng shortcut và thư mục | BA-15, IC-01 đến IC-03, IC-05 đến IC-13, RV-01 đến RV-02 |
-| Giai đoạn 4 · Chủ đề Windows cơ bản | BA-16, TH-01, TH-02, TH-06 đến TH-08, RV-05 |
-| Phần mở rộng biểu tượng hệ thống và chủ đề | IC-04, TH-03 đến TH-05, TH-09. Chạy ca xung đột, tương phản cao và chủ đề người dùng tương ứng với phần được phát hành. |
-| Hình nền động theo bản dựng | BA-14, WP-06 đến WP-12, WP-14, PF-07, PF-08, RV-15, RV-16 |
 | Hiệu ứng nền và bố cục Taskbar theo bản dựng | TA-01 đến TA-04, TA-10 đến TA-13, UI-08 |
 | Hành vi tự ẩn Taskbar nâng cao | TA-05 đến TA-09 |
-| Đồng hồ trên desktop | WD-01 đến WD-06 |
 | Windows mục tiêu và tài khoản người dùng | SM-01 đến SM-06, ma trận môi trường |
 | Bộ cài tải trực tiếp và Smart App Control | Kiểm tra sau khi có bộ cài đã ký |
 
@@ -103,6 +95,36 @@ BA-04 trên Windows 11 26H2 x64 **26300.10248** với bản Release và hồ sơ
 | SM-04 | Ghi bản dựng, KB và trạng thái khả dụng của các tùy chọn mục tiêu trên mỗi máy. | Có bằng chứng để làm lại phép thử. Danh sách bản dựng hỗ trợ Explorer khớp kết quả kiểm chứng. |
 | SM-05 | Thử hai tài khoản Windows có tùy chọn Taskbar khác nhau. | Mỗi tài khoản đọc và khôi phục cấu hình của chính mình. |
 | SM-06 | Thử giao diện trên một máy dùng ngôn ngữ khác máy phát triển. | Chuỗi và nút hiển thị đúng. Các phép kiểm tra dựa vào trạng thái, không nhầm vì nhãn Windows đã dịch. |
+
+### Hồi quy Taskbar và khôi phục ngày 24/12/2026
+
+Windows 11 Pro 26H2 x64 **26300.9974**, VMware, KB5137299 và KB5135565, một màn hình 96 DPI, WinGet 1.30.320. Nhánh `feat/low-risk-customizer`, nền `0d9959e` cùng các thay đổi chưa commit. Không lặp trên 25H2 vì chưa mở hỗ trợ mới. Chưa nghiệm thu phát hành.
+
+| Ca | Bằng chứng | Phần còn thiếu |
+|---|---|---|
+| SM-01, SM-04 | Rust 1.100.1, Windows SDK 10.0.26100.0, rust-lld. Từ 98 lên 107 test mặc định đạt. Ba ca WinGet chạy riêng đều đạt. Năm test công cụ đo đạt. | Chạy lại bằng MSVC link.exe để đối chiếu LNK4104. Không chạy hai ca XAML trên bản dựng này. |
+| TS-01, TS-02, TS-03, TS-04, TS-07, TS-09, TS-10 | HKCU tạm của bộ test đã đi hai chiều qua mọi lựa chọn của 18 mục Registry. Đọc CWT2, khôi phục về trạng thái thiếu giá trị và trả đúng DWORD lạ. Trên Release, chọn căn nút rồi hủy, Esc đóng danh sách gộp chính, Search và gộp phụ, lần lượt có 3, 4, 4 dòng. | Không áp dụng lên Registry Explorer của tài khoản. Chờ đối chiếu Settings và hình ảnh Taskbar, hai màn hình, phím tắt, chính sách và khởi động lại Explorer theo TS-01 đến TS-08. |
+| TA-03, TA-10 đến TA-13 | Đi qua bảy nhóm Taskbar. XAML bị khóa riêng trên 26300.9974. Nút căn và gộp vẫn dùng được. | Cần 26300.10248 và 26300.10251 cho nền, viền, bố cục, quy tắc và khôi phục thật. |
+| TA-09, một phần TA-08 | Chạy riêng `dodge_keeps_the_same_footprint_during_native_auto_hide` trên Explorer thật sau khi đo tài nguyên. Trước và sau, Release `--probe` đều nhận diện Taskbar, `auto_hide=false`. Chờ 600 ms khi bật, đọc được On và vùng Taskbar chính không đổi. Khôi phục xong, CWT2 tạm 308 byte với toàn bộ phần bản ghi bằng 0. | Không di chuyển chuột, không thử kéo cửa sổ, Snap, màn hình phụ hay tương tác với các cài đặt Windows khác. |
+| RV-01 đến RV-04, RV-07 đến RV-10 | Tiến trình con dùng khóa HKCU biệt lập thoát mã 42 ngay trước hoặc sau khi ghi Search ở lượt áp dụng thứ hai. Tiến trình cha đọc mốc dở từ đĩa, khôi phục Search và gộp nút hai lần. Hai giá trị trở về trạng thái thiếu và không còn bản ghi. Có thêm test mô phỏng thử lại từng mục lỗi. | Chờ sự cố trong giao diện thật với snapshot. |
+| RV-05, RV-11 | Hồ sơ tạm chứa mốc xung đột giả. Chọn **Không** trên hộp thoại Release giữ nguyên tệp và giá trị căn nút thật. Cắt một byte rồi kiểm tra lại mốc, nút Khôi phục bị khóa. Test xác nhận **Có** chỉ áp dụng đúng giá trị và bản ghi đã duyệt. | Chờ đổi từ Settings sau lần áp dụng thật. |
+| RV-06, RV-13, RV-15, RV-16 | Đã chặn thay tệp CWT2 bằng khóa độc quyền, kiểm tra lỗi đọc lại và sai byte, lỗi trước đăng ký, khóa trùng và mốc CWX1 với PID và thời điểm tạo mô phỏng. Dùng sự kiện Win32 riêng để kiểm tra giữ tài nguyên khi thử lại, giải phóng sau xác nhận và bỏ qua thông báo bật đến muộn. | Chờ thử lỗi trên cả ba công tắc và buộc đóng khi DLL hoạt động. |
+| AD-01 đến AD-03, AD-05 đến AD-10 | WinGet đối chiếu nguồn 60/60, tải 7-Zip vào thư mục tạm, kiểm tra điều kiện cài. Release nhận `CW1:CH,ZA,7Z:F6FAC8D0`, giữ tệp khi nhập mã bị cắt, lọc `trinh duyet mozilla` còn một dòng. Test thư mục con rỗng và tệp 0 byte giữ CWAI1 ở trạng thái cần kiểm tra. | Chưa cài hay gỡ gói. Còn UAC, hai máy, nhiều ổ, tải hỗn hợp, kiểm tra logo ở các DPI và đo khi tải. |
+| UI-01 đến UI-03, PF-01 đến PF-06 | [Bằng chứng đo trên 26300.9974](../benchmarks/2026-12-24-taskbar-resources.md). | Chưa nghiệm thu menu khay bằng tay, Narrator, tương phản cao, DPI 150%/200% hay tài nguyên khi bật XAML. |
+
+Các lệnh chạy từ gốc dự án với toolchain cục bộ. Ba test WinGet cần quyền truy cập App Installer và mạng. Không chạy tất cả ca bị bỏ qua trong một lệnh.
+
+```powershell
+cargo fmt --all -- --check
+cargo check --workspace --locked --target x86_64-pc-windows-msvc
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --target x86_64-pc-windows-msvc
+cargo test --workspace --locked --target x86_64-pc-windows-msvc real_ -- --ignored --test-threads=1
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+python -B -m unittest discover -s tools -p "test*.py"
+```
+
+Ca riêng TA-09 đã chạy bằng `cargo test --workspace --locked --target x86_64-pc-windows-msvc dodge_keeps_the_same_footprint_during_native_auto_hide -- --ignored --test-threads=1`. Chỉ trong tiến trình QA, đặt `LOCALAPPDATA` và `CUSTOMIZE_WINDOWS_TASKBAR_DODGE_QA_PROFILE` cùng trỏ tới một thư mục tạm mới. Ca này tạm đổi tự ẩn thật. Trong sáu ca chuyên biệt, bốn ca đạt, hai ca XAML chưa chạy.
 
 ### Kết quả nhánh `qa/feature-integration` ngày 08/12/2026
 
@@ -598,7 +620,7 @@ Kiểm tra hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, giữ k
 | RV-02 | Kiểm tra trường có trạng thái ban đầu chưa được thiết lập trên máy thử. | Khôi phục trả về trạng thái chưa thiết lập nếu ứng dụng đã tạo giá trị. |
 | RV-03 | Áp dụng hai lần trước khi bấm Khôi phục. | Lần áp dụng tiếp theo không ghi đè baseline ban đầu. |
 | RV-04 | Áp dụng hai bộ giá trị Taskbar liên tiếp rồi chọn Khôi phục. | Các cài đặt trở về giá trị trước lần áp dụng đầu tiên. |
-| RV-05 | Sau khi áp dụng, đổi một mục từ Settings rồi khôi phục. | Mục xung đột được nhận diện. Người dùng thấy lựa chọn trước khi mục đó bị ghi đè. |
+| RV-05 | Sau khi áp dụng, đổi một mục từ Settings rồi khôi phục. Thử Không và Có. Đổi giá trị hoặc bản ghi trong lúc hộp thoại mở. | Hiện tên, giá trị hiện tại và mốc gốc. Mặc định Không. Chỉ ghi đè khi đã xác nhận và thông tin vẫn khớp. Mục bị từ chối giữ mốc, các mục độc lập vẫn được xử lý. |
 | RV-06 | Giả lập lỗi khi ghi dữ liệu khôi phục trước khi áp dụng. | Ứng dụng báo lỗi và giữ nguyên các thiết lập chưa thể lưu mốc khôi phục. |
 | RV-07 | Buộc đóng sau khi lưu mốc và trước lần ghi cài đặt đầu tiên. | Mở lại phân biệt được thao tác chưa bắt đầu thay đổi Windows. Không đánh dấu đã áp dụng. |
 | RV-08 | Buộc đóng ngay sau lần ghi đầu tiên của một nhóm thay đổi. | Mở lại nhận biết kết quả dở dang và cho thử khôi phục bằng giá trị gốc. |
@@ -609,8 +631,8 @@ Kiểm tra hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, giữ k
 | RV-13 | Bấm Áp dụng và Khôi phục sát nhau hoặc mở lại ứng dụng lần hai. | Trình tự cập nhật nhất quán. Không có hai lần ghi cạnh tranh làm mất mốc khôi phục. |
 | RV-14 | Chạy tích hợp bộ điều hợp giả lập khi từ chối truy cập vào một mục cài đặt. | Lỗi được hiển thị gắn với đúng mục. Trạng thái các mục còn lại và dữ liệu khôi phục vẫn nhất quán. |
 | RV-15 | Chặn ghi tệp mốc rồi bấm Áp dụng lần lượt cho cài đặt Registry, hành vi trong ứng dụng và mod Explorer. | Không có thay đổi hệ thống nào được ghi cho cả ba loại. Thông báo nêu rõ chưa lưu được mốc khôi phục. |
-| RV-16 | Bật mod Explorer, buộc đóng ứng dụng, rồi mở lại. | Mốc cho biết mod đang bật. Ứng dụng không tự nạp lại mod và cho tắt sạch trước khi dùng tiếp. |
-| RV-17 | Tạo đủ mốc cho cả Taskbar, Explorer, Start, Hình nền, Chủ đề và Con trỏ rồi mở trang Khôi phục ở bộ lọc **Tất cả**, sau đó lọc riêng **Taskbar**. | Bảng không bỏ im lặng mốc nào: chiều cao dòng tự co để hiện hết, và khi vẫn không đủ chỗ thì dòng cuối nêu số mốc còn lại cùng cách lọc. Con số trên nhãn đầu trang khớp với tổng mốc có thể xem được qua bộ lọc. Thẻ ghi chú CWT2 ở cuối trang nhường chỗ cho bảng khi bảng dài. |
+| RV-16 | Bật XAML, buộc đóng ứng dụng và mở lại. Thử bật trên cùng Explorer rồi sau khi Explorer khởi động lại. So sánh với thoát bình thường và lỗi khôi phục. | CWX1 còn lại chặn kết nối lại trên cùng PID và thời điểm tạo. Không tự bật. Khi thoát bình thường, chờ xác nhận khôi phục. Nếu lỗi có thể thử lại, mở Khôi phục. Sau khi đổi Explorer, chỉ bật lại theo yêu cầu. |
+| RV-17 | Tạo đủ mốc cho Taskbar, Explorer cũ và Viền cửa sổ rồi mở Khôi phục ở bộ lọc **Tất cả**, sau đó lọc riêng **Taskbar**. | Chiều cao dòng tự co. Khi không đủ chỗ, dòng cuối nêu số mốc còn lại và cách lọc. Số trên nhãn đầu trang khớp với tổng mốc có thể xem được qua bộ lọc. Thẻ ghi chú CWT2 nhường chỗ cho bảng dài. |
 
 ## Tải ứng dụng trên máy mới
 

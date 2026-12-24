@@ -17,7 +17,7 @@
 3. Mở bộ cài đã xác minh, làm theo hướng dẫn trên màn hình rồi mở **CustomizeWindows** từ Start.
 4. Mở **Taskbar**, chọn tùy chỉnh và bấm **Áp dụng**. Dùng **Khôi phục** để trở về giá trị cũ. Mở lại ứng dụng từ biểu tượng khay nếu cửa sổ đã đóng xuống khay.
 5. Để dùng **Hiện nhanh**, vào mục **Taskbar**, bật **Tự ẩn**, mở nhóm **Hiện nhanh**, chọn **Hiện nhanh** rồi bấm **Áp dụng**. Khi Windows đã bật tự ẩn, có thể bật riêng **Hiện sau Alt+Tab**. Cả hai tính năng thử nghiệm chỉ bật được trên Windows 11 26H2 x64 26300.9974. Tắt riêng **Hiện nhanh** để trở về tốc độ tự ẩn của Windows.
-6. Mở **Taskbar → Tùy chọn bổ sung → Nền Taskbar**. Chọn mức nền và viền từ 0 đến 100%. Đặt cả hai về 0% để trong suốt. Bật **Nền thích ứng** để đặt mức nền cho desktop, cửa sổ thường và phóng to. Khi hiệu ứng đang bật, kéo thanh trượt để đổi ngay.
+6. Mở **Taskbar → Tùy chọn bổ sung → Nền Taskbar**. XAML chỉ được mở thử nghiệm trên 26300.10248 và 26300.10251. Bằng chứng hiện tại mới xác nhận nền trong suốt cơ bản. Chọn mức nền và viền từ 0 đến 100%. Đặt cả hai về 0% để trong suốt. Bật **Nền thích ứng** để đặt mức nền cho desktop, cửa sổ thường và phóng to. Khi hiệu ứng đang bật, kéo thanh trượt để đổi ngay.
 7. Trong **Ứng dụng**, dùng **Thêm tệp .exe…**, chọn mức nền và viền cho từng ứng dụng. Tệp chỉ được dùng để lấy tên. Các tiến trình cùng tên dùng chung quy tắc. Chọn tên ở ô đầu để sửa hoặc xóa quy tắc.
 8. Trong **Dock & cỡ**, chọn **Mẫu → Dock nổi**, **Gọn**, **Biểu tượng lớn** hoặc **Windows**. Có thể chỉnh riêng bo góc, hai lề, chiều cao, cỡ biểu tượng, độ rộng và khoảng cách nút. Hình nhỏ minh họa tương quan kích thước. Chiều cao thay đổi trong vùng Windows dành sẵn cho Taskbar.
 9. Chọn **Chỉ bật bố cục** để giữ nền Windows hoặc **Bật nền và bố cục** để áp dụng cả quy tắc nền. Nếu nền ở 0%, hãy tăng độ đậm để thấy góc bo. Tắt hiệu ứng trước khi sửa hình dạng và quy tắc. Để chỉ đổi nền, chọn mẫu Windows. **Tắt và khôi phục**, trang **Khôi phục** hoặc thoát hẳn trả lại mốc trước phiên. Thu về khay giữ phiên hoạt động. Cấu hình này không lưu qua lần thoát hẳn.
@@ -34,7 +34,7 @@ Trạng thái chữ ký cần là `Valid`, nhà phát hành phải khớp với 
 
 ### Khôi phục và gỡ cài đặt
 
-1. Mở ứng dụng và chạy **Khôi phục** nếu muốn lấy lại cấu hình trước khi tùy biến. Xử lý mục ứng dụng báo xung đột hoặc cần thử lại.
+1. Mở **Cài đặt → Khôi phục** để lấy lại cấu hình trước khi tùy biến. Nếu Windows đã đổi một mục, đối chiếu hai giá trị. Chọn **Không** để giữ thay đổi của Windows hoặc **Có** để trả mục đó về mốc gốc. Khi giá trị đổi trong lúc xác nhận, bấm **Kiểm tra lại mốc** rồi xem lại.
 2. Chọn **Thoát** trong menu khay.
 3. Mở **Settings > Apps > Installed apps**, chọn **CustomizeWindows** rồi chọn **Uninstall**.
 
@@ -63,6 +63,4 @@ cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
 
 Mặc định, Cargo lưu đầu ra theo target trong `target/x86_64-pc-windows-msvc/` ở thư mục gốc workspace. Kiểm chứng thao tác thay đổi Settings và Explorer trên máy thử Windows 11 x64 với snapshot trước khi thử nghiệm. [Quy ước kiểm tra và PR](../CONTRIBUTING.md) · [Bộ ca QA/BA](plans/kiem-thu-qa-ba.md)
 
-Trang **Hình nền động** cần `customize-wallpaper-renderer.exe` nằm cùng thư mục với `customize-windows.exe`. Lệnh build workspace tạo cả hai tệp ở cùng hồ sơ debug hoặc release.
-
-Hiệu ứng nền Taskbar cần `customize_taskbar_xaml.dll` nằm cạnh `customize-windows.exe`. Lệnh build workspace tạo DLL. Khi thử nhiều bản DLL trên cùng máy, chạy từng bản từ thư mục QA riêng vì Explorer có thể giữ tệp đã nạp tới khi khởi động lại.
+Hiệu ứng nền Taskbar cần `customize_taskbar_xaml.dll` nằm cạnh `customize-windows.exe` từ cùng lượt build workspace. Khi thử nhiều bản DLL trên cùng máy, chạy từng bản từ thư mục QA riêng vì Explorer có thể giữ tệp đã nạp tới khi khởi động lại. Nếu phiên trước chưa xác nhận khôi phục trên cùng tiến trình Explorer, ứng dụng chặn bật lại hiệu ứng. Lưu công việc trước khi khởi động lại Explorer. Giữ các tệp mốc để đối chiếu nếu có lỗi.

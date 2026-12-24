@@ -1,8 +1,8 @@
 # TODO
 
-Danh sách việc còn lại của CustomizeWindows, sắp theo thứ tự nên làm. Thứ tự chạy và nghiệm thu từng chức năng, từ đơn giản tới phức tạp, ở [kế hoạch chạy tuần tự](docs/plans/ke-hoach-chay-tung-chuc-nang.md). Nguồn: [kế hoạch triển khai](docs/plans/ke-hoach-trien-khai.md), [bộ ca QA/BA](docs/plans/kiem-thu-qa-ba.md) và rà soát mã nguồn ngày 11/12/2026.
+Cập nhật ngày 24/12/2026. Ưu tiên nghiệm thu Taskbar và khôi phục trước khi mở rộng tính năng. Xem [kết quả trên 26300.9974](docs/plans/kiem-thu-qa-ba.md#hồi-quy-taskbar-và-khôi-phục-ngày-24122026), [kế hoạch triển khai](docs/plans/ke-hoach-trien-khai.md) và [quy trình phát hành](docs/releasing.md).
 
-Quy ước: `[ ]` chưa làm · `[~]` làm một phần, còn điều kiện chưa đạt · mã ca QA trong ngoặc.
+`[x]` đã xác nhận trong phạm vi ghi ở dòng đó · `[~]` còn thiếu bằng chứng · `[ ]` chưa làm.
 
 ---
 
@@ -12,12 +12,12 @@ Dùng Windows 11 26H2 x64 làm mốc chính. Bỏ qua việc chạy lại trên 
 
 ## Giai đoạn 0 — Dựng lại môi trường build
 
-Đã kiểm tra trên Windows 11 26H2 x64 26300.10251 với công cụ cục bộ trong thư mục build.
+Đã kiểm tra trên Windows 11 26H2 x64 26300.10251 và 26300.9974.
 
 - [x] Dùng Rust MSVC x64, SDK và rc.exe trong target/build-tools cùng linker Visual Studio.
 - [x] Cargo check, fmt và Clippy với cảnh báo là lỗi theo CONTRIBUTING.md.
-- [x] Cargo test cho x86_64-pc-windows-msvc (77 đạt, 3 ca Explorer cần chạy riêng).
-- [~] Build Release và chạy thử hồ sơ biệt lập. Còn đối chiếu giao diện và cảnh báo LNK4104 của DLL XAML.
+- [x] Cargo test cho x86_64-pc-windows-msvc đạt 107 ca mặc định. Sáu ca chuyên biệt chạy riêng theo môi trường.
+- [~] Release chạy với hồ sơ biệt lập trên 26300.9974. Dùng `/NOIMPLIB` riêng cho DLL XAML. Rust 1.100.1 và rust-lld giữ đủ hai hàm COM, không sinh .dll.lib. Cần dựng lại bằng link.exe để kiểm tra LNK4104.
 
 ---
 
@@ -29,7 +29,7 @@ Dùng Windows 11 26H2 x64 làm mốc chính. Bỏ qua việc chạy lại trên 
 - [x] Kiểm tra nút, ô tìm kiếm, nhãn và danh sách thả xuống. Sửa chữ gợi ý khó đọc trên nền tối và vòng đời phông chữ.
 - [x] Đối chiếu Cài đặt sáng/tối với [khung Figma 165:2107](https://www.figma.com/design/f2YdZuXl84Rxt7ujsdbd93?node-id=165-2107). Giữ màu Windows và sáu trang hiện hành. Không thêm chức năng khởi động cùng Windows từ bản vẽ.
 - [x] Sửa ánh xạ thanh độ mờ từ 20% đến 100%. Hiển thị RAM riêng và CPU theo hai lần đo.
-- [ ] Kiểm tra bổ sung Narrator, tương phản cao thực tế và DPI 150%/200% trên máy tương tác.
+- [~] Đã kiểm tra 96 DPI và vòng đời cửa sổ. Còn Narrator, tương phản cao, DPI 150%/200%, logo và menu khay bằng chuột, đăng ký lại biểu tượng sau khi khởi động lại Explorer (UI-01 đến UI-09, AD-11).
 
 ---
 
@@ -40,13 +40,23 @@ Hai preset Gọn và Làm việc đã gỡ. Xem [kết quả TS-01 đến TS-10]
 - [x] Windows 11 26H2 x64 26300.10251, khóa HKCU thử riêng. Kiểm tra căn nút, gộp chính/phụ, Search, Widgets, Task View qua toàn bộ giá trị, đọc lại CWT2 và khôi phục.
 - [x] Bản Release kiểm tra tạo/hủy thay đổi và phím Esc, Space trên ba danh sách. Xác nhận Widgets bị khóa riêng khi thiếu gói.
 - [x] TS-07, TS-09 và TS-10 kiểm tra xung đột, sai lệch sau ghi và hoàn trả DWORD ngoài miền.
-- [~] Chưa nghiệm thu trọn bộ TS-01 đến TS-10 trên Explorer và Settings. Lượt này chỉ thử Registry riêng trên 26H2. Không yêu cầu chạy lặp trên 25H2 cho cùng luồng.
+- [x] Trên 26300.9974 kiểm tra đủ 18 mục Registry ở HKCU riêng, đọc lại sau từng giá trị, khôi phục và kiểm tra mốc rỗng.
+- [~] TS-01, TS-02, TS-07 cần đối chiếu cả hai chiều giữa ứng dụng, Settings và Taskbar thật, kể cả mục vốn thiếu giá trị. Giữ riêng bằng chứng cho từng ca.
+- [~] TS-03 đến TS-06, TS-08 cần hai màn hình, các mức gộp và Search, Win+S, Win+Tab, căn nút khi tự ẩn, chính sách và khởi động lại Explorer. TS-09, TS-10 đã có mô phỏng lỗi và HKCU biệt lập.
+
+### Taskbar nâng cao
+
+- [~] TA-01 đến TA-04 trên **26300.10248 và 26300.10251** mới có bằng chứng nền trong suốt cơ bản. Đo các mức nền, viền, thích ứng, khả năng đọc và bấm, RAM và CPU. Thử tắt, khôi phục, đóng đột ngột, Explorer tạo lại Taskbar. Đã kiểm tra khóa XAML riêng trên 26300.9974.
+- [x] TA-09 trên 26300.9974 xác nhận vùng Taskbar chính khi tự ẩn và khôi phục đúng trạng thái ban đầu. Đã đối chiếu mốc tạm sau khôi phục.
+- [~] TA-05 đến TA-09 còn kiểm tra phím tắt, ẩn thông minh, toàn màn hình, đóng đột ngột, kéo cửa sổ và cạnh chung.
+- [ ] TA-10 thử ưu tiên quy tắc theo tên .exe, trùng tên, xóa và chuyển về nền chung.
+- [ ] TA-11 đến TA-13 thử Dock nổi, lề, bo góc, chiều cao, cỡ biểu tượng, độ rộng và khoảng cách nút, lỗi giữa hai lần ghi, thay đổi bên ngoài và hoàn tác từng thuộc tính.
 
 ---
 
 ## Giai đoạn 3 — Hiện nhanh và Alt+Tab
 
-Đã triển khai hai công tắc trong **Taskbar → Tùy chọn bổ sung & Quy tắc tự ẩn → Hiện nhanh, Alt+Tab & nút Taskbar** và tìm kiếm Ctrl+K. Chỉ cho bật trên Windows 11 26H2 x64 **26300.9974**. Dữ liệu cũ có 10 lượt mặc định, 10 lượt Hiện nhanh và 5 lượt sau khi tắt, chỉ đo hình học.
+Hai công tắc trong **Taskbar → Hiện nhanh** và tìm kiếm Ctrl+K chỉ bật trên Windows 11 26H2 x64 **26300.9974**. Dữ liệu cũ có 10 lượt mặc định, 10 lượt Hiện nhanh và 5 lượt sau khi tắt, chỉ đo hình học. Chỉ mở thêm bản dựng khi có bằng chứng bật, tắt và khôi phục trên đúng bản đó.
 
 - [x] TB-18 kiểm tra khóa cả hai công tắc trên 26300.10251 và giữ các tùy chọn Taskbar tương thích.
 - [x] TB-20 kiểm tra 20 vòng đăng ký/gỡ Raw Input thật qua các hàm Áp dụng và dừng, cùng giải phóng khi thoát. Chưa chạy toàn bộ luồng GUI trên bản hỗ trợ.
@@ -67,18 +77,31 @@ Hai preset Gọn và Làm việc đã gỡ. Xem [kết quả TS-01 đến TS-10]
 
 ## Giai đoạn 4 và 5 — Đã dừng
 
-Không triển khai thêm File Explorer, Hồ sơ cá nhân và Quản lý cửa sổ trong hai giai đoạn này. Giữ nguyên chức năng và dữ liệu đã có, gồm đường khôi phục mốc Explorer cũ. Các ca còn lại của hai giai đoạn này không nằm trong danh sách công việc hiện tại.
+Giữ Quản lý cửa sổ, Hồ sơ cá nhân và đường khôi phục mốc Explorer cũ (FE-01, FE-02). Dừng mở rộng hai mô-đun đầu. Hình nền, biểu tượng ứng dụng và thư mục, chủ đề, Start, widget desktop, chế độ Desktop và trang File Explorer đã gỡ.
 
 ---
 
-## Giai đoạn 6 — Khôi phục và tài nguyên
+## Giai đoạn 6 — Khôi phục, Tải ứng dụng và hiệu năng
 
-- [ ] RV-06 và RV-15: ghi mốc hoặc đọc lại mốc thất bại thì không thay đổi gì, giao diện nêu lý do
-- [ ] Áp dụng hai bộ giá trị Taskbar liên tiếp, đóng đột ngột giữa chừng, mở lại rồi khôi phục
-- [ ] Đổi cài đặt từ Windows rồi áp dụng lại, kiểm tra báo xung đột trước khi ghi đè
-- [ ] Gỡ cài đặt khi preset đang bật
+- [~] RV-01 đến RV-04, RV-07 đến RV-11 đã có ca tắt tiến trình con giữa hai lần áp dụng, nạp lại mốc, khôi phục lặp và từ chối tệp hỏng. Còn chạy trọn luồng trên giao diện với snapshot.
+- [~] RV-05, TS-07 đã thử từ chối ghi đè trên giao diện và xác nhận có điều kiện trong test. Còn đổi trực tiếp từ Settings rồi xác nhận từng mục.
+- [~] RV-06, RV-15, RV-16 đã kiểm tra lỗi ghi, lỗi đọc lại, khóa và phiên XAML dở. Cần chặn tệp thật khi bật từng công tắc và thử lại trên Explorer tương thích.
+- [ ] RV-12 đến RV-14, RV-17 thử khởi động lại Explorer, tranh chấp, lỗi từng mục và bảng nhiều mốc. Gỡ ứng dụng khi còn thay đổi Taskbar trên máy thử.
 - [x] Đọc được mốc `CWT1` cũ bằng định dạng `CWT2`
-- [ ] PF-01 đến PF-06: RAM riêng ≤ 15 MiB và commit ≤ 25 MiB khi ở khay, phần tăng của `explorer.exe` ≤ 15 MiB khi bật preset, CPU nền, dung lượng bộ cài
+
+### Tải ứng dụng
+
+- [x] AD-03, AD-06 đối chiếu 60/60 nguồn WinGet và tải riêng 7-Zip. Có đủ 60 logo cho 10 nhóm.
+- [~] AD-01, AD-02, AD-05, AD-07, AD-11 đã thử nhập CW1 hợp lệ và bị cắt, lọc kho trên 96 DPI. Thử clipboard hai máy, danh sách có ID ngoài kho, sáng/tối và các DPI còn lại.
+- [ ] AD-03, AD-04 thử ngoại tuyến, tải hỗn hợp, dừng, thử lại, thoát và đo tài nguyên.
+- [~] AD-08 đến AD-10 đã kiểm tra điều kiện WinGet, xác minh thư mục đích và nhật ký CWAI1. Trên VM có snapshot, thử đổi ổ, đường dẫn tiếng Việt, từ chối UAC, ổ rời, gói đã có, gói bỏ qua vị trí, cài và gỡ thực tế.
+
+### Hiệu năng
+
+- [x] [PF-01 ở khay và PF-04](docs/benchmarks/2026-12-24-taskbar-resources.md) trên 26300.9974, ba lượt 5 phút. RAM riêng cao nhất 1,746 MiB, commit 2,383 MiB, CPU 0,00000% theo bộ đếm. Trong các mốc 15 MiB, 25 MiB và 0,5% khi Hiện nhanh và XAML tắt.
+- [~] PF-01, PF-03 đã đo ngắn khi mở và kiểm tra handle trong 20 vòng mở/thu. Còn đo đủ thời gian khi mở và lấy mẫu bộ nhớ từng vòng.
+- [ ] PF-02, PF-03, PF-05 đo trên bản hỗ trợ XAML khi tắt, bật và sau khôi phục. RAM riêng tăng thêm của Explorer ≤ 15 MiB.
+- [~] PF-06 đã so Release chuẩn và bản tối ưu kích thước. Còn kiểm tra đủ luồng, lưu PDB tương ứng và đo gói đã ký.
 
 ---
 
@@ -89,6 +112,7 @@ Không triển khai thêm File Explorer, Hồ sơ cá nhân và Quản lý cửa
 - [ ] Xác định danh tính nhà phát hành
 - [ ] Chọn nhà cung cấp chứng thư
 - [ ] Tạo bộ cài Win32 x64 tải trực tiếp
+- [ ] Kèm `ICON-SOURCES.md` và `LICENSE-Dashboard-Icons.txt` cùng EXE, DLL đúng phiên bản
 - [ ] Ký Authenticode và đóng dấu thời gian cho bộ cài, ứng dụng, DLL mod và trình gỡ cài đặt
 - [ ] Xác minh chữ ký và dấu thời gian bằng SignTool
 - [ ] Cài đặt và gỡ cài đặt qua luồng Windows trên máy sạch, ghi dung lượng
