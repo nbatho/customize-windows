@@ -1,4 +1,6 @@
 mod advanced_events;
+mod app_downloads;
+mod app_install;
 mod desktop;
 mod explorer_settings;
 mod journal;

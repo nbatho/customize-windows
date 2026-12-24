@@ -2117,6 +2117,189 @@ impl Canvas {
         }
     }
 
+    fn apps(&self, panel: &super::apps::Panel, x: i32, w: i32) {
+        use customize_windows_core::{app_catalog, app_list::LIMIT};
+        let p = self.palette;
+        self.label(
+            Rect(x, 95, w, 22),
+            if panel.browsing {
+                "Kho bộ cài   ·   Chọn nhiều ứng dụng, sau đó mở danh sách để xem lại và tải."
+            } else {
+                "Chọn từ kho bộ cài hoặc nhập ID WinGet. ID ngoài kho chưa được đối chiếu nguồn."
+            },
+            13,
+            500,
+            p.quiet,
+        );
+        self.surface_card(Rect(x, 125, w, 60));
+        self.card_rgb(
+            Rect(x + 176, 139, w - 298, 32),
+            p.high,
+            p.outline_variant,
+            6,
+        );
+        if panel.browsing {
+            self.surface_card(Rect(x, 195, w, 386));
+            self.label(
+                Rect(x + 18, 202, w - 320, 32),
+                &format!(
+                    "{} kết quả   ·   Đã chọn {}/{LIMIT}",
+                    panel.matches.len(),
+                    panel.list.ids().len()
+                ),
+                14,
+                600,
+                p.ink,
+            );
+            self.label(
+                Rect(x + w - 275, 202, 105, 32),
+                &format!(
+                    "Trang {} / {}",
+                    panel.catalog_page + 1,
+                    panel.catalog_last() + 1
+                ),
+                12,
+                500,
+                p.quiet,
+            );
+            if panel.matches.is_empty() {
+                self.label(
+                    Rect(x + 18, 310, w - 36, 32),
+                    "Không tìm thấy ứng dụng. Thử tên khác hoặc xóa bộ lọc.",
+                    14,
+                    500,
+                    p.quiet,
+                );
+            }
+            for (slot, app) in panel.catalog_rows().enumerate() {
+                let y = 239 + slot as i32 * 42;
+                self.fill_rgb(Rect(x + 16, y, w - 32, 1), p.outline_variant);
+                self.label(Rect(x + 18, y + 2, 216, 20), app.name, 13, 600, p.ink);
+                self.label(Rect(x + 18, y + 21, 216, 18), app.id, 11, 400, p.quiet);
+                self.label(Rect(x + 242, y, 112, 42), app.category, 12, 500, p.quiet);
+                self.label(Rect(x + 360, y, w - 590, 42), app.source(), 12, 500, p.ink);
+            }
+            let note = if panel.message.is_empty() {
+                "Nguồn tải có thể là máy chủ của hãng, CDN hoặc kho GitHub của dự án."
+            } else {
+                &panel.message
+            };
+            self.label(
+                Rect(x, 588, w, 30),
+                note,
+                13,
+                500,
+                if panel.failed { p.danger } else { p.primary },
+            );
+            return;
+        }
+        self.surface_card(Rect(x, 195, w, 294));
+        let count = panel.list.ids().len();
+        let title = format!("Danh sách của bạn  ·  {count}/{LIMIT}");
+        self.label(Rect(x + 18, 202, w - 330, 32), &title, 14, 600, p.ink);
+        if panel.last_page() > 0 {
+            self.label(
+                Rect(x + w - 275, 202, 104, 32),
+                &format!("Trang {} / {}", panel.page + 1, panel.last_page() + 1),
+                12,
+                500,
+                p.quiet,
+            );
+        }
+        if count == 0 {
+            self.label(
+                Rect(x + 20, 293, w - 40, 26),
+                "Chưa có ứng dụng nào",
+                16,
+                600,
+                p.ink,
+            );
+            self.label(
+                Rect(x + 20, 326, w - 40, 24),
+                "Mở “Kho bộ cài” để chọn trình duyệt, công cụ làm việc, trò chơi và các ứng dụng khác.",
+                13,
+                400,
+                p.quiet,
+            );
+            self.label(
+                Rect(x + 20, 354, w - 40, 24),
+                "Đã có mã sao lưu? Dán mã vào ô bên dưới và bấm “Nhập mã”.",
+                13,
+                400,
+                p.quiet,
+            );
+        }
+        for (i, id) in panel.visible() {
+            let y = 239 + (i % super::apps::ROWS) as i32 * 40;
+            let app = app_catalog::find(id);
+            let name = app.map_or_else(|| id.clone(), |item| format!("{}   ·   {id}", item.name));
+            self.fill_rgb(Rect(x + 16, y, w - 32, 1), p.outline_variant);
+            self.label(
+                Rect(x + 18, y, 36, 40),
+                &format!("{:02}", i + 1),
+                12,
+                500,
+                p.quiet,
+            );
+            self.label(Rect(x + 55, y + 1, w - 535, 20), &name, 13, 500, p.ink);
+            self.label(
+                Rect(x + 55, y + 20, w - 535, 18),
+                app.map_or("ID ngoài kho · Chưa đối chiếu nguồn", |a| {
+                    a.source()
+                }),
+                11,
+                400,
+                if app.is_some() { p.quiet } else { p.amber },
+            );
+            let (status, failed) = panel.status(i);
+            self.label(
+                Rect(x + w - 470, y, 198, 40),
+                status,
+                12,
+                500,
+                if failed { p.danger } else { p.green },
+            );
+        }
+        self.fill_rgb(Rect(x + 16, 439, w - 32, 1), p.outline_variant);
+        self.label(
+            Rect(x + 18, 444, w - 334, 20),
+            "Vị trí cài ứng dụng",
+            12,
+            600,
+            p.ink,
+        );
+        let path = panel.install_root.as_ref().map(|p| p.to_string_lossy());
+        self.label(
+            Rect(x + 18, 464, w - 334, 18),
+            path.as_deref()
+                .unwrap_or("Chọn thư mục trước khi cài. Mỗi ứng dụng có thư mục con riêng."),
+            12,
+            400,
+            p.quiet,
+        );
+        self.surface_card(Rect(x, 499, w, 84));
+        self.label(
+            Rect(x + 16, 505, w - 32, 24),
+            "Mã sao lưu   ·   Sao chép trên máy cũ, nhập trên máy mới để thêm vào danh sách.",
+            13,
+            600,
+            p.ink,
+        );
+        self.card_rgb(Rect(x + 14, 536, w - 302, 32), p.high, p.outline_variant, 6);
+        let note = if panel.message.is_empty() {
+            "“Tải tất cả” chỉ lưu bộ cài. Chọn “Cài…” ở từng dòng hoặc “Cài danh sách…” để cài qua WinGet."
+        } else {
+            &panel.message
+        };
+        self.label(
+            Rect(x, 588, w, 30),
+            note,
+            13,
+            500,
+            if panel.failed { p.danger } else { p.primary },
+        );
+    }
+
     fn profiles(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
         let panel = &desktop.profiles;
@@ -2744,7 +2927,7 @@ pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
 
 fn page_breadcrumb(page: Page) -> &'static str {
     match page {
-        Page::Taskbar | Page::WindowManager => "CustomizeWindows  ›  Trang chủ",
+        Page::Taskbar | Page::WindowManager | Page::Apps => "CustomizeWindows  ›  Trang chủ",
         Page::Appearance | Page::Profiles | Page::Restore => "CustomizeWindows  ›  Cài đặt",
         Page::Search => "CustomizeWindows  ›  Tìm kiếm nhanh (Ctrl+K)",
     }
@@ -2783,6 +2966,9 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
                 false,
             )
         }
+        Page::Apps => (Icon::Info, desktop.apps.download_root.as_ref().map_or_else(
+            || "Nơi tải bộ cài  ·  Downloads\\CustomizeWindows".into(),
+            |path| format!("Nơi tải bộ cài  ·  {}",path.display())),false),
         Page::Profiles => (
             Icon::Shield,
             "Lưu cục bộ tại LocalAppData\\CustomizeWindows\\profiles-v1.txt · Khóa độc quyền khi ghi".into(),
@@ -2890,7 +3076,12 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
         if f_highlight { p.primary } else { p.quiet },
     );
     canvas.label(
-        Rect(rail + 52, footer_y, pane_w - 376, FOOTER_HEIGHT),
+        Rect(
+            rail + 52,
+            footer_y,
+            pane_w - if desktop.page == Page::Apps { 484 } else { 376 },
+            FOOTER_HEIGHT,
+        ),
         &f_text,
         12,
         if f_highlight { 600 } else { 400 },
@@ -2903,6 +3094,7 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     match desktop.page {
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::WindowManager => canvas.window_manager(desktop, x, width),
+        Page::Apps => canvas.apps(&desktop.apps, x, width),
         Page::Profiles => canvas.profiles(desktop, x, width),
         Page::Restore => canvas.restore(desktop, x, width, footer_y),
         Page::Appearance => canvas.appearance(desktop, x, width, dc, &viewport),

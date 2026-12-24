@@ -1,6 +1,7 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
 mod advanced;
 mod appearance;
+mod apps;
 mod dock;
 mod dropdown;
 mod explorer;
@@ -209,6 +210,7 @@ const HOME_TABS: &[(usize, &str, Page, i32)] = &[
         Page::WindowManager,
         140,
     ),
+    (apps::NAV, "Tải ứng dụng", Page::Apps, 132),
 ];
 const SETTINGS_TAB: usize = 371;
 const SETTINGS_TABS: &[(usize, &str, Page, i32)] = &[
@@ -245,6 +247,7 @@ impl RestoreFilter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
+    Apps,
     Taskbar,
     WindowManager,
     Profiles,
@@ -256,7 +259,7 @@ pub(super) enum Page {
 impl Page {
     fn section(self) -> Self {
         match self {
-            Self::Taskbar | Self::WindowManager => Self::Taskbar,
+            Self::Taskbar | Self::WindowManager | Self::Apps => Self::Taskbar,
             Self::Appearance | Self::Profiles | Self::Restore => Self::Appearance,
             Self::Search => Self::Search,
         }
@@ -423,6 +426,7 @@ struct Desktop {
     explorer: explorer::Panel,
     window_manager: window_manager::Panel,
     profiles: profiles::Panel,
+    apps: apps::Panel,
     advanced: advanced::Advanced,
     taskbar_background: taskbar_background::Background,
     fast: FastReveal,
@@ -443,6 +447,7 @@ thread_local! {
     static EXPLORER_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static PROFILES_COMPLETION_DEFERRED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_ADVANCED: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_APPS: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_SETTINGS: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static DEFERRED_TASKBAR_CREATED: Cell<bool> = const { Cell::new(false) };
@@ -792,6 +797,18 @@ impl Desktop {
         self.sync_search_edit(window, viewport);
         self.sync_wm_exc_edit(window, viewport);
         self.sync_profile_edit(window, viewport);
+        let show = self.page == Page::Apps;
+        if show && self.search_brush.is_null() {
+            self.rebuild_search_brush();
+        }
+        let left = self.left(viewport);
+        self.apps.sync_edits(
+            window,
+            show,
+            left,
+            viewport.width - left - 28,
+            viewport.scale,
+        );
     }
 
     fn sync_profile_edit(&mut self, window: HWND, viewport: &Viewport) {
@@ -1942,6 +1959,7 @@ impl Desktop {
                     true,
                 );
             }
+            Page::Apps => self.apps.buttons(left, width, btn_y, &mut add),
             Page::Profiles => {
                 let panel = &self.profiles;
                 let ready = !self.busy();
@@ -2373,6 +2391,9 @@ impl Desktop {
     fn navigate(&mut self, window: HWND, page: Page) {
         let previous = self.page;
         self.page = page;
+        if page == Page::Apps {
+            self.apps.reload();
+        }
         if matches!(page, Page::Taskbar | Page::Restore | Page::Search) {
             self.taskbar.refresh();
             if !self.taskbar.busy() {
@@ -2546,6 +2567,7 @@ impl Desktop {
                 }
             }
             RESTORE if self.page == Page::Taskbar => self.navigate(window, Page::Restore),
+            id if self.page == Page::Apps && apps::handles(id) => self.app_command(window, id),
             id if self.page == Page::Profiles && profiles::handles_command(id) => match id {
                 profiles::SAVE_NEW => self.submit_profile_save_new(window),
                 profiles::UPDATE if !self.busy() => {
@@ -3003,8 +3025,9 @@ unsafe extern "system" fn window_proc(
             };
             slot.as_mut().is_some_and(|desktop| {
                 desktop.advanced.stop();
+                desktop.apps.stop();
                 desktop.reconcile_advanced(window);
-                if desktop.busy() {
+                if desktop.busy() || desktop.apps.busy() {
                     desktop.exit_after_operation = true;
                     true
                 } else {
@@ -3036,6 +3059,10 @@ unsafe extern "system" fn window_proc(
             }
             if msg == EXPLORER_FINISHED {
                 EXPLORER_COMPLETION_DEFERRED.set(true);
+                return Some(0);
+            }
+            if msg == apps::UPDATE {
+                DEFERRED_APPS.set(true);
                 return Some(0);
             }
             if msg == PROFILES_FINISHED {
@@ -3071,7 +3098,8 @@ unsafe extern "system" fn window_proc(
             WM_CTLCOLOREDIT
                 if lparam as HWND == desktop.search_edit
                     || lparam as HWND == desktop.wm_exc_edit
-                    || lparam as HWND == desktop.profile_edit =>
+                    || lparam as HWND == desktop.profile_edit
+                    || desktop.apps.edits.contains(&(lparam as HWND)) =>
             {
                 let hdc = wparam as HDC;
                 let pal = Palette::for_mode(desktop.dark);
@@ -3256,6 +3284,17 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
+            apps::UPDATE => {
+                desktop.apps.update();
+                if desktop.page == Page::Apps {
+                    desktop.layout(window);
+                }
+                if desktop.exit_after_operation && !desktop.busy() {
+                    // SAFETY: Defer destruction until the GUI state borrow ends.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
+                Some(0)
+            }
             PROFILES_FINISHED => {
                 if let Some((applied_session, clear_input)) = desktop.profiles.finish() {
                     if clear_input && !desktop.profile_edit.is_null() {
@@ -3301,6 +3340,7 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_ENDSESSION if wparam != 0 => {
+                desktop.apps.stop();
                 desktop.stop_reveal_behaviors();
                 desktop.taskbar_background.stop();
                 desktop.advanced.stop();
@@ -3499,6 +3539,16 @@ unsafe extern "system" fn window_proc(
                 Some(1)
             }
             WM_COMMAND
+                if desktop.page == Page::Apps
+                    && desktop.apps.browsing
+                    && (wparam & 0xffff) == apps::FILTER_EDIT
+                    && (wparam >> 16) == EN_CHANGE as usize =>
+            {
+                desktop.apps.read_filter();
+                desktop.layout(window);
+                Some(0)
+            }
+            WM_COMMAND
                 if (wparam & 0xffff) == SEARCH_EDIT_ID && (wparam >> 16) == EN_CHANGE as usize =>
             {
                 desktop.read_search_edit();
@@ -3537,7 +3587,7 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray && desktop.close_to_tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.busy() || desktop.advanced.watching() {
+                } else if desktop.busy() || desktop.apps.busy() || desktop.advanced.watching() {
                     desktop.exit_after_operation = true;
                     // SAFETY: Request normal shutdown and recovery outside the state borrow.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
@@ -3600,6 +3650,9 @@ unsafe extern "system" fn window_proc(
         unsafe {
             if DEFERRED_ADVANCED.replace(false) {
                 PostMessageW(window, ADVANCED_RECHECK, 0, 0);
+            }
+            if DEFERRED_APPS.replace(false) {
+                PostMessageW(window, apps::UPDATE, 0, 0);
             }
             if DEFERRED_SETTINGS.replace(false) {
                 PostMessageW(window, SETTINGS_FINISHED, 0, 0);
@@ -3675,6 +3728,9 @@ fn handle_global_shortcut(window: HWND, message: &MSG) -> bool {
         let Some(desktop) = slot.as_mut() else {
             return false;
         };
+        if desktop.app_input(window, message, ctrl, vk) {
+            return true;
+        }
         if vk == VK_RETURN {
             if desktop.page == Page::WindowManager && message.hwnd == desktop.wm_exc_edit {
                 desktop.submit_wm_exception_edit(window);
@@ -3867,6 +3923,7 @@ fn run_window() -> io::Result<()> {
                 explorer: explorer::Panel::new(build),
                 window_manager: window_manager::Panel::new(build),
                 profiles: profiles::Panel::new(),
+                apps: apps::Panel::default(),
                 advanced: advanced::Advanced::new(build),
                 taskbar_background: taskbar_background::Background::new(build),
                 fast: FastReveal::new(build),

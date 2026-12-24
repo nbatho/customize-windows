@@ -61,13 +61,31 @@ Tự căn giữa chỉ xét lần hiện đầu tiên của cửa sổ được 
 
 ## Điều hướng Trang chủ và Cài đặt
 
-Thanh bên có hai mục **Trang chủ** và **Cài đặt**, cùng ô tìm kiếm **Ctrl+K**. Trang chủ mở thẳng tab **Thanh tác vụ** và có tab **Quản lý cửa sổ**. Cài đặt có ba tab **Ứng dụng**, **Hồ sơ cá nhân** và **Khôi phục**. Huy hiệu trên Cài đặt báo số mốc khôi phục. Tùy chọn **Khôi phục Taskbar** mở thẳng tab Khôi phục.
+Thanh bên có hai mục **Trang chủ** và **Cài đặt**, cùng ô tìm kiếm **Ctrl+K**. Trang chủ mở thẳng tab **Thanh tác vụ** và có thêm **Quản lý cửa sổ** cùng **Tải ứng dụng**. Cài đặt có ba tab **Ứng dụng**, **Hồ sơ cá nhân** và **Khôi phục**. Huy hiệu trên Cài đặt báo số mốc khôi phục. Tùy chọn **Khôi phục Taskbar** mở thẳng tab Khôi phục.
 
 Trong **Tùy chọn bổ sung** của Thanh tác vụ, bảy nhóm luôn có nút chuyển trên cùng một hàng. Nhóm **Hiện nhanh** mở mặc định. **Tự ẩn**, **Nền Taskbar**, **Ứng dụng** và **Dock & cỡ** có lối vào trực tiếp từ tìm kiếm. Điều hướng giữ các thay đổi Taskbar đang chờ **Áp dụng**. Các điều kiện theo bản dựng và cơ chế lưu mốc tiếp tục được kiểm tra ở mô-đun tương ứng. Bố cục dùng các điều khiển Win32 hiện có, giữ một nhóm tùy chọn hiển thị tại một thời điểm và không thêm phụ thuộc, luồng hay bộ hẹn giờ. [Ca UI-06 và UI-08](kiem-thu-qa-ba.md#giao-diện-native-và-chạy-nền)
 
 **Tìm kiếm.** Ctrl+K so khớp từ đầu mỗi từ, cho phép nhập một phần và bỏ dấu tiếng Việt. “Hình nền” không khớp với “Chỉnh độ đậm nền”. “Biểu tượng” mở **Dock & cỡ** để chỉnh cỡ biểu tượng Taskbar. “Biểu tượng Desktop” không trả về trang đã gỡ. Các cụm có dấu câu như `Alt+Tab` và `.exe` vẫn tìm được.
 
 **Thoát ứng dụng.** Khi hủy cửa sổ chính, ứng dụng gỡ hook, hủy phím tắt và gỡ ghim các cửa sổ do ứng dụng quản lý trong lúc HWND và dữ liệu của luồng giao diện còn dùng được. Sau khi vòng lặp kết thúc, ứng dụng giải phóng trạng thái giao diện trước khi nhả khóa phiên. Thu về khay vẫn giữ phiên hoạt động. Kiểm tra theo UI-03 và WM-03.
+
+## Tải ứng dụng trên máy mới
+
+**Trang chủ → Tải ứng dụng → Kho bộ cài** cho chọn nhiều ứng dụng từ 60 mục thuộc 10 nhóm. Lọc ngoại tuyến theo nhóm, tên, ID, trang hãng và nguồn bộ cài. Nút **Trang hãng** mở liên kết HTTPS cố định. Tham khảo cách tổ chức [danh mục WinUtil](https://github.com/ChrisTitusTech/winutil/blob/main/config/applications.json). Danh mục tích hợp được duy trì tại `crates/core/src/app_catalog.rs`.
+
+Lưu tối đa 50 mục trong `%LOCALAPPDATA%\CustomizeWindows\apps-v1.txt`, có khóa, so sánh bản đang lưu và đọc lại sau khi ghi. Mã `CW1` giữ 18 tên viết tắt cũ, dùng ID đầy đủ cho mục mới và tổng kiểm tra để phát hiện sai sót khi chép. Mã có thể đọc được, không xác thực người gửi. Nhập mã hợp lệ sẽ giữ danh sách cũ và bổ sung mục mới. Mã không chứa URL, tệp, phiên bản, tài khoản hoặc cài đặt ứng dụng.
+
+**Tải tất cả** kiểm tra Windows 11 và khả năng dùng [WinGet download](https://learn.microsoft.com/en-us/windows/package-manager/winget/download). Tải lần lượt theo ID chính xác từ nguồn `winget`, không tự chấp thuận điều khoản hoặc chạy bộ cài. Mỗi lượt dùng thư mục mới trong Downloads của tài khoản, kiểm tra mã thoát và tệp tải về. Có thể dừng sau gói hiện tại và thử lại các gói lỗi trong phiên. Không thay đổi Registry hoặc mốc khôi phục. Người dùng có thể xóa các bộ cài đã tải.
+
+Với ID trong kho, kể cả ID nhập tay hay từ mã, [WinGet show](https://learn.microsoft.com/en-us/windows/package-manager/winget/show) dùng `--output-locale en-US`. Yêu cầu một phiên bản, URL HTTPS trùng tiền tố theo sản phẩm và trường SHA-256 hợp lệ. Kiểm tra cả chủ sở hữu và tên dự án với GitHub Releases. Thiếu dữ liệu hoặc nguồn lệch thì dừng riêng gói đó. Khi tải, chỉ định phiên bản vừa đối chiếu, bỏ qua phụ thuộc và giữ kiểm tra hàm băm của WinGet. Đối chiếu áp dụng cho URL ban đầu trong [kho cộng đồng WinGet](https://github.com/microsoft/winget-pkgs). WinGet quản lý chuyển hướng và kiểm tra tệp. ID ngoài kho có cảnh báo riêng và tiếp tục dùng luồng WinGet thông thường.
+
+**Chọn vị trí cài.** Hai hộp chọn thư mục Win32 giữ riêng vị trí cài và nơi tải trong phiên. Không đưa đường dẫn máy vào mã CW1. **Nơi tải…** đổi đích của **Tải tất cả**. **Cài…** và **Cài danh sách…** yêu cầu chọn thư mục gốc và xác nhận ID trước khi gọi [WinGet install](https://learn.microsoft.com/en-us/windows/package-manager/winget/install). Mỗi gói dùng `--location <thư mục gốc>\<ID>`, không nâng cấp ứng dụng đã cài, không tải thêm phụ thuộc và không tự chấp nhận điều khoản. Luồng cài lấy gói trực tiếp qua WinGet. Cảnh báo trước khi cài ID ngoài kho.
+
+Kiểm tra Windows 11, các cờ WinGet và nguồn gói trước khi chạy. Hỗ trợ chọn vị trí cho các loại có tham số mặc định trong [WinGet](https://github.com/microsoft/winget-cli/blob/master/src/AppInstallerCommonCore/Manifest/ManifestCommon.cpp) gồm Inno, Nullsoft, MSI, WiX và Burn. Nhà phát hành có thể bỏ qua lựa chọn. Tránh ghi đè đích đã tồn tại. Nếu [WinGet list](https://learn.microsoft.com/en-us/windows/package-manager/winget/list) không xác định được trạng thái trước khi cài, dừng riêng gói đó.
+
+Trước khi cài gói chưa có trên máy, ghi và đọc lại nhật ký `CWAI1` trong `%LOCALAPPDATA%\CustomizeWindows\install-history` với ID, phiên bản, đường dẫn đích và trạng thái ban đầu. Sau khi cài, kiểm tra mã thoát, WinGet list và sự xuất hiện của tệp trong thư mục mới. Giữ trạng thái chờ hoặc cần kiểm tra nếu bị gián đoạn. Không tự cài lại, xóa tệp hoặc tự gỡ ứng dụng. Người dùng có thể đối chiếu nhật ký và gỡ qua **Ứng dụng đã cài đặt** của Windows.
+
+Bật thêm binding `Win32_UI_Shell_Common` của windows-sys, giữ nguyên Cargo.lock. Không thêm crate hay bộ hẹn giờ. Khởi tạo hai ô nhập khi mở tab và ô tìm kiếm khi mở kho. Dùng chung một luồng xử lý theo lượt tải hoặc cài. Tài nguyên khi cài phụ thuộc WinGet và bộ cài bên ngoài. Đo RAM, CPU lúc chờ và lúc xử lý theo [AD-04 và AD-10](kiem-thu-qa-ba.md#tải-ứng-dụng-trên-máy-mới).
 
 ## Khôi phục cài đặt Explorer cũ
 

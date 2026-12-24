@@ -152,6 +152,14 @@ pub(super) const ENTRIES: &[Entry] = &[
         action: ActionKind::Navigate(Page::WindowManager),
     },
     Entry {
+        title: "Tải ứng dụng từ mã sao lưu",
+        subtitle: "Chọn ứng dụng, sao chép mã và tải các bộ cài trên máy mới.",
+        page_tag: "Trang chủ  ›  Tải ứng dụng",
+        icon: Icon::Sparkles,
+        keywords: "winget backup code list app danh sach kho bo cai nguon chinh thuc winutil vi tri cai dat thu muc noi tai install location",
+        action: ActionKind::Navigate(Page::Apps),
+    },
+    Entry {
         title: "Hồ sơ cấu hình cá nhân (Profiles)",
         subtitle: "Lưu và chuyển nhanh nhiều bộ thiết lập cục bộ an toàn qua giao dịch lưu mốc.",
         page_tag: "Cài đặt  ›  Hồ sơ cá nhân",
@@ -257,6 +265,20 @@ mod tests {
             ("Alt+Tab", ActionKind::ToggleTaskbarAltTab),
         ] {
             assert!(ENTRIES[filter(query)[0]].action == action);
+        }
+    }
+
+    #[test]
+    fn app_list_search_opens_the_download_tab() {
+        for query in [
+            "backup code",
+            "mã sao lưu",
+            "tai ung dung",
+            "winget",
+            "kho bộ cài",
+            "nguon chinh thuc",
+        ] {
+            assert!(ENTRIES[filter(query)[0]].action == ActionKind::Navigate(Page::Apps));
         }
     }
 

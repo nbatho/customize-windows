@@ -6,6 +6,22 @@ Giai đoạn 1 tập trung vào Taskbar. Các mô-đun còn lại theo [lộ tr�
 
 **Trạng thái dự án.** Bản thử desktop có **Hiện nhanh** trong trang Taskbar trên Windows 11 26H2 x64, bản dựng **26300.9974**. Bật tự ẩn, chọn Hiện nhanh rồi bấm **Áp dụng**. Trang **Cài đặt** chứa chủ đề và độ mờ cửa sổ. [Kết quả và cách chạy prototype](docs/prototype-taskbar.md)
 
+## Mang danh sách ứng dụng sang máy mới
+
+1. Trên máy cũ, mở **Trang chủ → Tải ứng dụng → Kho bộ cài**. Lọc theo nhóm, tìm theo tên hoặc nguồn tải rồi bấm **Chọn** cho từng ứng dụng. Bấm **Xem danh sách** để xem lại. Danh sách tự lưu, tối đa 50 mục.
+2. Bấm **Sao chép mã** và giữ toàn bộ mã `CW1` ở nơi bạn mở được trên máy mới. Sao chép lại sau khi sửa danh sách.
+3. Trên máy mới, mở cùng tab, dán mã và bấm **Nhập mã**. Các ứng dụng mới được thêm vào danh sách sẵn có. Kiểm tra danh sách rồi chọn tải bộ cài hoặc cài trực tiếp.
+
+**Cài trực tiếp.** Ở **Vị trí cài ứng dụng**, bấm **Chọn thư mục…**, ví dụ `D:\Apps`. Bấm **Cài…** bên cạnh một ứng dụng hoặc **Cài danh sách…**, kiểm tra đường dẫn và xác nhận. WinGet sẽ tải và cài từng gói vào thư mục con theo ID, ví dụ `D:\Apps\Git.Git`. Có thể đổi thư mục trước khi cài ứng dụng tiếp theo. Chương trình bỏ qua ứng dụng đã cài và tránh ghi đè thư mục có sẵn.
+
+Một số bộ cài không hỗ trợ [chọn vị trí qua WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) hoặc dùng vị trí mặc định. Nếu thấy **Đã cài, cần kiểm tra vị trí**, hãy kiểm tra ứng dụng trong Windows trước khi thử lại. Để gỡ ứng dụng, mở **Cài đặt Windows → Ứng dụng → Ứng dụng đã cài đặt**.
+
+**Chỉ tải bộ cài.** Bấm **Nơi tải…** để đổi thư mục mặc định `Downloads\CustomizeWindows`, sau đó chọn **Tải tất cả**. Bấm **Mở thư mục** để xem tệp hoặc **Thử lại** để tải riêng các gói lỗi. Thư mục tải và vị trí cài được chọn riêng cho phiên hiện tại. Mã sao lưu không chứa hai đường dẫn này.
+
+Kho gồm 60 ứng dụng thuộc 10 nhóm. Bấm **Trang hãng** để mở trang chính thức của từng ứng dụng. Trước khi tải, chương trình đối chiếu địa chỉ bộ cài do [WinGet show](https://learn.microsoft.com/en-us/windows/package-manager/winget/show) cung cấp với máy chủ hoặc kho GitHub đã liệt kê. Nếu nguồn thay đổi, hãy dùng **Trang hãng** để kiểm tra. Gói trong kho chỉ tải bộ cài chính, một số gói có thể cần thêm thành phần khi cài đặt.
+
+Mã chỉ chứa danh sách ứng dụng, có thể đọc được và dùng ngoại tuyến. Quá trình tải cần mạng và [WinGet có lệnh download](https://learn.microsoft.com/en-us/windows/package-manager/winget/download). Nếu thiếu lệnh hoặc WinGet chưa hỗ trợ `--output-locale`, hãy cập nhật App Installer. Với ứng dụng khác, chạy `winget search --source winget "tên ứng dụng"`, chép đúng chữ hoa, chữ thường trong cột ID rồi bấm **Thêm ID**. Các mục **ID ngoài kho** vẫn tải qua WinGet và chưa được đối chiếu nguồn. Kiểm tra danh sách sau khi nhập mã của người khác.
+
 ## Phạm vi giai đoạn 1
 
 | Hạng mục | Phạm vi |
