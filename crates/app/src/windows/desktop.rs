@@ -1,5 +1,6 @@
 //! Native desktop shell. Prototype hooks remain in the laboratory entry point.
 mod advanced;
+mod app_icons;
 mod appearance;
 mod apps;
 mod dock;

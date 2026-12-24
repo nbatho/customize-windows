@@ -49,7 +49,7 @@ Các nhóm ưu tiên sau bản đầu lần lượt là hình nền tĩnh, biể
 | Tự ẩn, hiện nhanh, Alt+Tab và hiệu ứng Windows | BA-02 đến BA-03, TB-01 đến TB-25 |
 | Năm tùy chọn Taskbar của bản đầu | BA-04 đến BA-06, TS-01 đến TS-10, RV-02, RV-05 |
 | Khôi phục Explorer cũ và đọc hồ sơ cũ | FE-01, FE-02, PR-01 |
-| Kho bộ cài, danh sách ứng dụng, mã sao lưu, tải và chọn vị trí cài | AD-01 đến AD-10, UI-06, UI-08 |
+| Kho bộ cài, danh sách ứng dụng, mã sao lưu, tải và chọn vị trí cài | AD-01 đến AD-11, UI-06, UI-08 |
 | Giao diện Explorer theo bản dựng | Không áp dụng (đã rút trang mockup File Explorer khỏi thanh bên vì WinUI trong `explorer.exe` cần inject DLL; giữ bộ ca BA-08 đến BA-09, EX-01 đến EX-16 để tham chiếu nếu sau này mở lại) |
 | Menu Start tự ghi Registry | SN-01 đến SN-04 |
 | Khôi phục và thông báo lỗi | BA-06 đến BA-07, BA-11, RV-01 đến RV-17 |
@@ -626,6 +626,9 @@ Kiểm tra hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, giữ k
 | AD-08 | Chọn nơi tải và vị trí cài khác nhau, dùng tên tiếng Việt có khoảng trắng, thử hủy chọn thư mục, hủy xác nhận, đổi trang và bấm **Cài…** ở một dòng. | Hủy không cài gì. Đúng ID của dòng, đường dẫn con riêng theo ID. **Tải tất cả** chỉ tải. Đường dẫn không nằm trong mã CW1. Khởi động lại sẽ cần chọn lại vị trí cài. |
 | AD-09 | Trên máy thử biệt lập, cài danh sách có gói mới hỗ trợ vị trí, gói đã cài, thư mục con có sẵn, ID ngoài kho và gói MSIX. Thử bộ cài bỏ qua vị trí và từ chối UAC. | Hỏi xác nhận, cảnh báo ID ngoài kho. Chỉ cài gói đủ điều kiện. Không nâng cấp, không ghi đè. Đối chiếu WinGet và tệp ở đích trước khi báo thành công. Gói lỗi không bị đưa vào **Thử lại** của lượt tải. |
 | AD-10 | Giả lập lỗi ghi nhật ký, lỗi giữa chừng, rút ổ đĩa. Dừng sau gói hiện tại, kiểm tra nhật ký, CPU, RAM và việc thoát. Gỡ gói vừa cài bằng Windows rồi kiểm tra lại. | Không cài khi chưa xác minh mốc. Giữ từng tệp CWAI1 khi lỗi, không chạy lại sau khởi động. Không còn luồng cài khi xong. Gỡ đúng gói mới, không ảnh hưởng các ứng dụng có sẵn. |
+| AD-11 | Mở kho khi ngoại tuyến, lọc, đổi trang, chọn nhiều ứng dụng và nhập lại mã có cả ID ngoài kho. Kiểm tra hai giao diện sáng và tối, DPI 100%, 150% và 200%. | Logo màu nằm bên trái đúng tên ứng dụng ở cả hai danh sách. ID ngoài kho có biểu tượng dự phòng và cảnh báo. Giữ số thứ tự, không đè tên, nguồn hay các nút. |
+
+AD-11 trên Windows 11 26H2 x64 **26300.10251** đã xác minh 60 ảnh khác nhau, đúng kích thước và kênh alpha. Kiểm tra GDI trên bộ đệm ngoài màn hình với Chrome ở hai giao diện và tỷ lệ vẽ 1×, 1,5×, 2× đạt. Còn kiểm tra thủ công khi chuyển DPI, đổi trang và nhập mã trên cửa sổ thật. Bản Release chưa ký 1.459.200 byte, tăng 251.392 byte so với bản chọn vị trí. Các lệnh fmt, Clippy, test và build Release bên dưới đạt, 98 test mặc định thành công và 6 ca chuyên biệt không chạy trong lượt này.
 
 Ngày 24/12/2026, Windows 11 26H2 x64 **26300.10251**, WinGet **1.30.320**. AD-08 đến AD-10 đã kiểm tra bằng mã và mô phỏng chọn dòng, tạo đối số, phân loại bộ cài, đích có sẵn, nhật ký và kết quả dở dang. Đã đọc `winget install --help`, loại gói Git và Discord bằng `winget show`, và mã trả về cho ID giả bằng `winget list`. Chưa kiểm tra hộp chọn thư mục bằng tay, UAC, cài và gỡ thật, nhiều ổ đĩa hoặc mức sử dụng tài nguyên. Bản Release chưa ký 1.207.808 byte, tăng 20.992 byte so với bản kho 60 mục trước khi thêm chọn vị trí.
 

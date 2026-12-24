@@ -2117,6 +2117,17 @@ impl Canvas {
         }
     }
 
+    fn app_icon(&self, id: &str, x: i32, center_y: i32) {
+        let tile = Rect(x, center_y - 15, 30, 30);
+        if let Some(image) = super::app_icons::lookup(id) {
+            // Keep dark marks legible in both themes without tinting the artwork.
+            self.card_rgb(tile, 0xfafafa, self.palette.outline_variant, 7);
+            self.bitmap(Rect(x + 3, center_y - 12, 24, 24), image, 255, None);
+        } else {
+            self.icon_badge(tile, Icon::Monitor, false, true);
+        }
+    }
+
     fn apps(&self, panel: &super::apps::Panel, x: i32, w: i32) {
         use customize_windows_core::{app_catalog, app_list::LIMIT};
         let p = self.palette;
@@ -2174,10 +2185,11 @@ impl Canvas {
             for (slot, app) in panel.catalog_rows().enumerate() {
                 let y = 239 + slot as i32 * 42;
                 self.fill_rgb(Rect(x + 16, y, w - 32, 1), p.outline_variant);
-                self.label(Rect(x + 18, y + 2, 216, 20), app.name, 13, 600, p.ink);
-                self.label(Rect(x + 18, y + 21, 216, 18), app.id, 11, 400, p.quiet);
-                self.label(Rect(x + 242, y, 112, 42), app.category, 12, 500, p.quiet);
-                self.label(Rect(x + 360, y, w - 590, 42), app.source(), 12, 500, p.ink);
+                self.app_icon(app.id, x + 18, y + 21);
+                self.label(Rect(x + 58, y + 2, 206, 20), app.name, 13, 600, p.ink);
+                self.label(Rect(x + 58, y + 21, 206, 18), app.id, 11, 400, p.quiet);
+                self.label(Rect(x + 272, y, 112, 42), app.category, 12, 500, p.quiet);
+                self.label(Rect(x + 390, y, w - 620, 42), app.source(), 12, 500, p.ink);
             }
             let note = if panel.message.is_empty() {
                 "Nguồn tải có thể là máy chủ của hãng, CDN hoặc kho GitHub của dự án."
@@ -2235,15 +2247,16 @@ impl Canvas {
             let name = app.map_or_else(|| id.clone(), |item| format!("{}   ·   {id}", item.name));
             self.fill_rgb(Rect(x + 16, y, w - 32, 1), p.outline_variant);
             self.label(
-                Rect(x + 18, y, 36, 40),
+                Rect(x + 16, y, 22, 40),
                 &format!("{:02}", i + 1),
                 12,
                 500,
                 p.quiet,
             );
-            self.label(Rect(x + 55, y + 1, w - 535, 20), &name, 13, 500, p.ink);
+            self.app_icon(id, x + 40, y + 20);
+            self.label(Rect(x + 80, y + 1, w - 560, 20), &name, 13, 500, p.ink);
             self.label(
-                Rect(x + 55, y + 20, w - 535, 18),
+                Rect(x + 80, y + 20, w - 560, 18),
                 app.map_or("ID ngoài kho · Chưa đối chiếu nguồn", |a| {
                     a.source()
                 }),
@@ -3110,6 +3123,41 @@ mod tests {
         switch_pixels, with_accent,
     };
     use crate::windows::desktop::{FOOTER_HEIGHT, HEIGHT};
+
+    #[test]
+    fn app_icons_keep_their_color_and_stay_inside_the_row() {
+        use super::{Canvas, color};
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Graphics::Gdi::*;
+
+        // SAFETY: This thread owns the offscreen DC and 32-bit bitmap. The
+        // previous bitmap is selected back before either object is released.
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let bitmap = CreateBitmap(96, 96, 1, 32, null());
+            assert!(!bitmap.is_null());
+            let old = SelectObject(dc, bitmap);
+            for dark in [false, true] {
+                for scale in [1.0, 1.5, 2.0] {
+                    let canvas = Canvas::new(dc, scale, dark);
+                    let bg = canvas.palette.container;
+                    canvas.fill_rgb(Rect(0, 0, 44, 40), bg);
+                    canvas.app_icon("Google.Chrome", 6, 20);
+                    let sample =
+                        |x, y| GetPixel(dc, (x as f64 * scale) as i32, (y as f64 * scale) as i32);
+                    let [red, _, blue, _] = sample(21, 20).to_le_bytes();
+                    assert!(blue > red);
+                    assert_eq!(sample(21, 1), color(bg));
+                    assert_eq!(sample(21, 39), color(bg));
+                    assert_eq!(sample(39, 20), color(bg));
+                }
+            }
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
 
     #[test]
     fn window_follows_the_shell_accent_ramp() {
