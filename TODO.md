@@ -16,7 +16,8 @@ Dùng Windows 11 26H2 x64 làm mốc chính. Bỏ qua việc chạy lại trên 
 
 - [x] Dùng Rust MSVC x64, SDK và rc.exe trong target/build-tools cùng linker Visual Studio.
 - [x] Cargo check, fmt và Clippy với cảnh báo là lỗi theo CONTRIBUTING.md.
-- [x] Cargo test cho x86_64-pc-windows-msvc đạt 107 ca mặc định. Sáu ca chuyên biệt chạy riêng theo môi trường.
+- [x] [Hồi quy chỉ đọc](docs/plans/kiem-thu-qa-ba.md#hồi-quy-không-ghi-cài-đặt-windows-ngày-24122026) trên 26300.9974 đạt 111 test Rust và 5 test Python. Chủ động loại 4 test ghi HKCU tạm, giữ 6 ca chuyên biệt chạy riêng.
+- [ ] Chạy đủ 115 test Rust mặc định trên máy thử cho phép ghi khóa HKCU tạm. Lượt trước khi bổ sung 8 test đạt 107/107.
 - [~] Release chạy với hồ sơ biệt lập trên 26300.9974. Dùng `/NOIMPLIB` riêng cho DLL XAML. Rust 1.100.1 và rust-lld giữ đủ hai hàm COM, không sinh .dll.lib. Cần dựng lại bằng link.exe để kiểm tra LNK4104.
 
 ---
@@ -35,7 +36,7 @@ Dùng Windows 11 26H2 x64 làm mốc chính. Bỏ qua việc chạy lại trên 
 
 ## Giai đoạn 2 — Nghiệm thu tùy chọn Taskbar
 
-Hai preset Gọn và Làm việc đã gỡ. Xem [kết quả TS-01 đến TS-10](docs/plans/kiem-thu-qa-ba.md#năm-tùy-chọn-taskbar-của-bản-đầu) cho phạm vi từng ca.
+Hai preset cũ của Taskbar cơ bản đã gỡ. Preset **Gọn** trong phần bố cục Dock vẫn còn. Xem [kết quả TS-01 đến TS-10](docs/plans/kiem-thu-qa-ba.md#năm-tùy-chọn-taskbar-của-bản-đầu) cho phạm vi từng ca.
 
 - [x] Windows 11 26H2 x64 26300.10251, khóa HKCU thử riêng. Kiểm tra căn nút, gộp chính/phụ, Search, Widgets, Task View qua toàn bộ giá trị, đọc lại CWT2 và khôi phục.
 - [x] Bản Release kiểm tra tạo/hủy thay đổi và phím Esc, Space trên ba danh sách. Xác nhận Widgets bị khóa riêng khi thiếu gói.
@@ -49,8 +50,9 @@ Hai preset Gọn và Làm việc đã gỡ. Xem [kết quả TS-01 đến TS-10]
 - [~] TA-01 đến TA-04 trên **26300.10248 và 26300.10251** mới có bằng chứng nền trong suốt cơ bản. Đo các mức nền, viền, thích ứng, khả năng đọc và bấm, RAM và CPU. Thử tắt, khôi phục, đóng đột ngột, Explorer tạo lại Taskbar. Đã kiểm tra khóa XAML riêng trên 26300.9974.
 - [x] TA-09 trên 26300.9974 xác nhận vùng Taskbar chính khi tự ẩn và khôi phục đúng trạng thái ban đầu. Đã đối chiếu mốc tạm sau khôi phục.
 - [~] TA-05 đến TA-09 còn kiểm tra phím tắt, ẩn thông minh, toàn màn hình, đóng đột ngột, kéo cửa sổ và cạnh chung.
-- [ ] TA-10 thử ưu tiên quy tắc theo tên .exe, trùng tên, xóa và chuyển về nền chung.
-- [ ] TA-11 đến TA-13 thử Dock nổi, lề, bo góc, chiều cao, cỡ biểu tượng, độ rộng và khoảng cách nút, lỗi giữa hai lần ghi, thay đổi bên ngoài và hoàn tác từng thuộc tính.
+- [~] TA-10 đã kiểm tra hai quy tắc .exe, chọn trùng tên khác hoa thường ASCII, xóa và trở về nền chung hoặc thích ứng. Còn chuyển tiêu điểm thật, phóng to và thu nhỏ trên bản hỗ trợ.
+- [~] TA-11, TA-12 đã kiểm tra 4 preset và 2.116.800 tổ hợp lựa chọn Dock qua mã hóa và giải mã. Còn đối chiếu nền, viền, lề, bo góc, chiều cao, biểu tượng, vùng bấm và nút ở nhiều DPI trên Explorer thật.
+- [~] TA-13 đã thử thiếu phần tử bắt buộc, cây sai và mất nút cha trong bộ test DLL. Còn lỗi giữa hai lần ghi, thay đổi bên ngoài, cây XAML tạo lại và hoàn tác từng thuộc tính.
 
 ---
 
@@ -86,7 +88,10 @@ Giữ Quản lý cửa sổ, Hồ sơ cá nhân và đường khôi phục mốc
 - [~] RV-01 đến RV-04, RV-07 đến RV-11 đã có ca tắt tiến trình con giữa hai lần áp dụng, nạp lại mốc, khôi phục lặp và từ chối tệp hỏng. Còn chạy trọn luồng trên giao diện với snapshot.
 - [~] RV-05, TS-07 đã thử từ chối ghi đè trên giao diện và xác nhận có điều kiện trong test. Còn đổi trực tiếp từ Settings rồi xác nhận từng mục.
 - [~] RV-06, RV-15, RV-16 đã kiểm tra lỗi ghi, lỗi đọc lại, khóa và phiên XAML dở. Cần chặn tệp thật khi bật từng công tắc và thử lại trên Explorer tương thích.
-- [ ] RV-12 đến RV-14, RV-17 thử khởi động lại Explorer, tranh chấp, lỗi từng mục và bảng nhiều mốc. Gỡ ứng dụng khi còn thay đổi Taskbar trên máy thử.
+- [~] RV-12, RV-13 đã mở Release hai lần trên desktop thử không có Taskbar, giữ nguyên cửa sổ đầu và mốc giả. Còn khởi động lại Explorer thật và thử Áp dụng, Khôi phục sát nhau.
+- [x] RV-14 giả lập từ chối ghi tại từng mục trong 19 mục Taskbar khi áp dụng và khôi phục. Đã kiểm tra tên mục lỗi, mốc chờ, các mục khác và thử lại.
+- [x] RV-17 trên 26300.9974 ở 96 DPI, Release phân trang đủ 25 mốc giả trong 3 nhóm. Lọc riêng 19 mốc Taskbar, chuyển trang và đọc lại khi số mốc giảm.
+- [ ] Gỡ ứng dụng khi còn thay đổi Taskbar trên máy thử có snapshot.
 - [x] Đọc được mốc `CWT1` cũ bằng định dạng `CWT2`
 
 ### Tải ứng dụng
@@ -99,7 +104,8 @@ Giữ Quản lý cửa sổ, Hồ sơ cá nhân và đường khôi phục mốc
 ### Hiệu năng
 
 - [x] [PF-01 ở khay và PF-04](docs/benchmarks/2026-12-24-taskbar-resources.md) trên 26300.9974, ba lượt 5 phút. RAM riêng cao nhất 1,746 MiB, commit 2,383 MiB, CPU 0,00000% theo bộ đếm. Trong các mốc 15 MiB, 25 MiB và 0,5% khi Hiện nhanh và XAML tắt.
-- [~] PF-01, PF-03 đã đo ngắn khi mở và kiểm tra handle trong 20 vòng mở/thu. Còn đo đủ thời gian khi mở và lấy mẫu bộ nhớ từng vòng.
+- [~] PF-01 đã đo ngắn khi mở. Còn đo 3 lượt 5 phút khi cửa sổ mở.
+- [x] [PF-03 khi tắt hiệu ứng](docs/benchmarks/2026-12-24-taskbar-resources.md#pf-03-sau-khi-thêm-phân-trang). Đã lấy mẫu từng vòng mở và thu về khay, 20 vòng sau làm nóng. RAM riêng tối đa 1,723 MiB, commit 2,355 MiB và 198 handle.
 - [ ] PF-02, PF-03, PF-05 đo trên bản hỗ trợ XAML khi tắt, bật và sau khôi phục. RAM riêng tăng thêm của Explorer ≤ 15 MiB.
 - [~] PF-06 đã so Release chuẩn và bản tối ưu kích thước. Còn kiểm tra đủ luồng, lưu PDB tương ứng và đo gói đã ký.
 

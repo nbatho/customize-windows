@@ -17,7 +17,18 @@ Sau khi làm nóng cửa sổ, gửi WM_CLOSE để thu về khay, mở lại qu
 
 **Kết quả ở khay.** 183 mẫu trên cùng tiến trình, 61 mẫu mỗi lượt. Trung vị và cực đại lần lượt là **1,660 và 1,746 MiB RAM riêng**, **2,230 và 2,383 MiB commit**. Cả ba lượt đều không ghi nhận tăng thời gian CPU theo bộ đếm tiến trình. Kết quả trong các mốc 15 MiB, 25 MiB và 0,5% một bộ xử lý logic khi các tính năng trên tắt. Tiến trình thoát mã 0. Không suy ra CPU bằng 0 tuyệt đối ngoài độ phân giải phép đo.
 
-Trên bản sau sửa, từ mốc làm nóng đến hết vòng 20 đều có 198 handle, 21 đối tượng GDI và 45 đối tượng USER. Bản trước sửa có 204, 21 và 45. Hai lượt mở cửa sổ ngắn chỉ dùng để đối chiếu ban đầu. Chưa đủ dữ liệu để kết luận thay đổi mã làm giảm RAM hoặc số handle. PF-03 còn thiếu bật, khôi phục XAML và lấy mẫu bộ nhớ từng vòng.
+Trên bản sau sửa, từ mốc làm nóng đến hết vòng 20 đều có 198 handle, 21 đối tượng GDI và 45 đối tượng USER. Bản trước sửa có 204, 21 và 45. Hai lượt mở cửa sổ ngắn chỉ dùng để đối chiếu ban đầu. Chưa đủ dữ liệu để kết luận thay đổi mã làm giảm RAM hoặc số handle.
+
+### PF-03 sau khi thêm phân trang
+
+Lượt bổ sung trên cùng máy 26300.9974, nền `fb7f78e`, Release chuẩn và hồ sơ trống biệt lập. Bỏ vòng làm nóng. Mỗi vòng lấy mẫu khi mở trang Taskbar và khi thu về khay, chờ 300 ms sau mỗi lần chuyển trạng thái. Kiểm tra PID và trạng thái hiển thị trước khi đọc bộ đếm. Không bật Hiện nhanh, Alt+Tab hoặc XAML.
+
+| Trạng thái | Mẫu | RAM riêng thấp nhất / trung vị / cao nhất (MiB) | Commit thấp nhất / trung vị / cao nhất (MiB) | Handle / GDI / USER |
+|---|---:|---:|---:|---:|
+| Mở | 20 | 1,688 / 1,723 / 1,723 | 2,332 / 2,355 / 2,355 | 198 / 21 / 45 |
+| Khay | 20 | 1,688 / 1,723 / 1,723 | 2,332 / 2,355 / 2,355 | 198 / 21 / 45 |
+
+Khi mở, RAM riêng và commit giữ nguyên từ vòng 6 đến vòng 20. Tiến trình thoát mã 0. SHA-256 của `pf03.csv` lưu ngoài kho là `feed577a5768d37f91f1d21b3b96ed79bd8e018c1ec145cf0ca64b7f1188a31e`. Lượt này chưa đo lại CPU hoặc PF-01 khi mở đủ 3 × 300 giây. Còn lặp PF-03 với bật và khôi phục XAML trên bản dựng tương thích.
 
 ## PF-02 và PF-05
 
@@ -34,6 +45,9 @@ Rust 1.100.1, Windows SDK 10.0.26100.0 và rust-lld, cùng Cargo.lock. Kích th�
 | Trước sửa | 1.459.712 | 195.072 | 1.654.784 | 2.064.384 | 1.232.896 |
 | Sau sửa, Release chuẩn | 1.479.680 | 195.072 | 1.674.752 | 2.064.384 | 1.232.896 |
 | Sau sửa, `opt-level=s`, Thin LTO, một codegen unit | 1.273.856 | 173.568 | 1.447.424 | 1.789.952 | 966.656 |
+| Thêm phân trang, Release chuẩn | 1.480.192 | 195.072 | 1.675.264 | 2.064.384 | 1.232.896 |
+
+So với Release chuẩn ngay trước khi thêm phân trang, EXE tăng 512 byte và DLL giữ nguyên kích thước. Không thêm phụ thuộc hay vòng lặp thăm dò.
 
 Release chuẩn tăng 19.968 byte so với trước sửa. Bản tối ưu nhỏ hơn bản chuẩn 227.328 byte (13,57%). Giữ nguyên cấu hình mặc định vì bản tối ưu chưa qua đầy đủ kiểm thử giao diện. Logo đã nhúng trong EXE. Khi đóng gói còn hai tệp thông tin nguồn và giấy phép biểu tượng. Chưa có số đo bộ cài đã ký và dung lượng sau cài.
 

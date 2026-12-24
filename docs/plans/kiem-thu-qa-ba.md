@@ -126,6 +126,32 @@ python -B -m unittest discover -s tools -p "test*.py"
 
 Ca riêng TA-09 đã chạy bằng `cargo test --workspace --locked --target x86_64-pc-windows-msvc dodge_keeps_the_same_footprint_during_native_auto_hide -- --ignored --test-threads=1`. Chỉ trong tiến trình QA, đặt `LOCALAPPDATA` và `CUSTOMIZE_WINDOWS_TASKBAR_DODGE_QA_PROFILE` cùng trỏ tới một thư mục tạm mới. Ca này tạm đổi tự ẩn thật. Trong sáu ca chuyên biệt, bốn ca đạt, hai ca XAML chưa chạy.
 
+### Hồi quy không ghi cài đặt Windows ngày 24/12/2026
+
+Windows 11 Pro 26H2 x64 **26300.9974**, 96 DPI, một màn hình, nền `fb7f78e` cùng thay đổi phân trang. Dùng Rust 1.100.1, SDK 10.0.26100.0 và rust-lld. Mỗi tiến trình QA dùng `LOCALAPPDATA` tạm. Không thay đổi tự ẩn, ghi cài đặt Windows, khởi động lại Explorer hoặc nạp DLL vào Explorer.
+
+| Ca | Bằng chứng trong lượt này | Giới hạn |
+|---|---|---|
+| SM-01, SM-04 | Định dạng, check, Clippy và Release đạt. 111 test Rust đạt, gồm 70 ứng dụng, 38 core và 3 DLL. Năm test Python đạt. | Loại 4 test ghi HKCU tạm. Không chạy 6 test chuyên biệt. |
+| TA-10 | Hai quy tắc .exe ghi đè cả nền và viền. Thử chọn lại tên khác hoa thường ASCII, xóa, tên trống, cửa sổ thường, phóng to, desktop, nền cố định và thích ứng. | Còn chuyển tiêu điểm và đọc tiến trình thật trên bản hỗ trợ XAML. |
+| TA-11, TA-12 | Kiểm tra 4 preset với và không có mức nền. Duyệt 2.116.800 tổ hợp của 7 trường Dock, kiểm tra giới hạn chiều cao, kích thước nút và giải mã. Kiểm tra cả gói sai miền. DLL tạo đúng cặp bán kính, lề, chiều cao, kích thước nút và biểu tượng. Chỉ bố cục không đặt Opacity. | Chưa đo hình học, vùng bấm, DPI hay tự ẩn khi bật bố cục. |
+| TA-13 | Với cấu hình cần đủ 5 loại đích, bỏ lần lượt từng loại khiến kiểm tra khả năng hỗ trợ thất bại. Đã thử cây thiếu nút cha, sai nhánh hoặc có chu trình. | Chưa thử lỗi ghi COM và hoàn tác thuộc tính trên Explorer thật. |
+| RV-12, RV-13 | Desktop Win32 thử biệt lập không có `Shell_TrayWnd`. Mở Release lần hai khi đang xem 25 mốc giả. Tiến trình sau thoát mã 0, cửa sổ đầu giữ nguyên PID, HWND và tệp mốc, tiếp tục chuyển trang được. | Chưa thử Explorer thật khởi động lại hoặc bấm hai lệnh ghi sát nhau. |
+| RV-14 | Giả lập `PermissionDenied` sau lưu mốc, lần lượt cho cả 19 mục ở bước ghi khi áp dụng và khôi phục. Kiểm tra đúng nhãn lỗi, 18 mục còn lại, mốc chờ, thử lại và trả đủ trạng thái gốc. | Bộ điều hợp giả lập theo yêu cầu của ca. |
+| RV-17 | Release đọc 19 mốc CWT2, 5 mốc CWE1 và 1 mốc CWB1 giả. Kiểm tra nhãn bộ lọc, trạng thái hai nút qua 3 trang tổng và 2 trang Taskbar, ẩn nút ở nhóm ngắn. Thay tệp CWT2 giả khi đang ở trang 3, đọc lại còn 7 mốc tổng. So khớp byte cả ba tệp khi thoát. Test bố cục duyệt 0–40 mốc ở ba chiều cao, mỗi mốc xuất hiện đúng một lần. | Chỉ điều hướng và đọc lại, không nhấn khôi phục. Còn kiểm tra giao diện ở DPI cao theo UI-08. |
+| PF-03, PF-06 | [20 vòng mở và thu về khay, kích thước bản dựng](../benchmarks/2026-12-24-taskbar-resources.md#pf-03-sau-khi-thêm-phân-trang). | Chưa bật XAML. |
+
+Các lệnh kiểm tra từ gốc kho với toolchain cục bộ và Cargo ngoại tuyến. Dùng bộ lọc dưới đây để bỏ bốn ca có tạo khóa Registry tạm trong phiên này.
+
+```powershell
+cargo fmt --all -- --check
+cargo check --workspace --locked --target x86_64-pc-windows-msvc
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --target x86_64-pc-windows-msvc --quiet -- --skip isolated_hkcu --skip failed_journal_replacement_preserves_existing_baseline
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+python -B -m unittest discover -s tools -p "test*.py"
+```
+
 ### Kết quả nhánh `qa/feature-integration` ngày 08/12/2026
 
 **SM-01 đạt trên máy chạy kiểm tra.** Ứng viên gồm commit nền `9296ac6` và các bản sửa định dạng Rust, lint renderer trong commit ghi kết quả này. Môi trường là Windows 11 Pro 26H2 x64, bản dựng **26300.9974**, Rust **1.100.1**. Các lệnh build và test dùng target MSVC với trình liên kết LLVM đi kèm Rust và thư viện Windows SDK 10.0.26100/MSVC đặt trong `target/qa-tools`.
@@ -632,7 +658,7 @@ Kiểm tra hồi quy trên Windows 11 26H2 x64, bản dựng 26300.9974, giữ k
 | RV-14 | Chạy tích hợp bộ điều hợp giả lập khi từ chối truy cập vào một mục cài đặt. | Lỗi được hiển thị gắn với đúng mục. Trạng thái các mục còn lại và dữ liệu khôi phục vẫn nhất quán. |
 | RV-15 | Chặn ghi tệp mốc rồi bấm Áp dụng lần lượt cho cài đặt Registry, hành vi trong ứng dụng và mod Explorer. | Không có thay đổi hệ thống nào được ghi cho cả ba loại. Thông báo nêu rõ chưa lưu được mốc khôi phục. |
 | RV-16 | Bật XAML, buộc đóng ứng dụng và mở lại. Thử bật trên cùng Explorer rồi sau khi Explorer khởi động lại. So sánh với thoát bình thường và lỗi khôi phục. | CWX1 còn lại chặn kết nối lại trên cùng PID và thời điểm tạo. Không tự bật. Khi thoát bình thường, chờ xác nhận khôi phục. Nếu lỗi có thể thử lại, mở Khôi phục. Sau khi đổi Explorer, chỉ bật lại theo yêu cầu. |
-| RV-17 | Tạo đủ mốc cho Taskbar, Explorer cũ và Viền cửa sổ rồi mở Khôi phục ở bộ lọc **Tất cả**, sau đó lọc riêng **Taskbar**. | Chiều cao dòng tự co. Khi không đủ chỗ, dòng cuối nêu số mốc còn lại và cách lọc. Số trên nhãn đầu trang khớp với tổng mốc có thể xem được qua bộ lọc. Thẻ ghi chú CWT2 nhường chỗ cho bảng dài. |
+| RV-17 | Tạo đủ mốc cho Taskbar, Explorer cũ và Viền cửa sổ. Mở **Tất cả**, đi tới trang cuối, đổi sang **Taskbar** và đi hai chiều. Thử nhóm ngắn và đọc lại khi số mốc giảm. | Dòng tự co rồi phân trang. Xem đủ mốc, đúng thứ tự và tổng số theo từng bộ lọc. Đổi nhóm về trang đầu, đọc lại không để trang trống. Nút chuyển trang khóa đúng ở hai đầu và ẩn khi đủ chỗ. Nút mở thư mục không che dòng. Thẻ CWT2 nhường chỗ cho bảng dài. |
 
 ## Tải ứng dụng trên máy mới
 
