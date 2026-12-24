@@ -291,6 +291,18 @@ impl TaskbarAppearance {
             .position(|rule| rule.executable.eq_ignore_ascii_case(executable))
     }
 
+    pub fn select_or_add_rule(&mut self, executable: &str) -> usize {
+        if let Some(index) = self.rule(executable) {
+            return index;
+        }
+        let index = self.rules.len();
+        self.rules.push(AppAppearance {
+            executable: executable.into(),
+            levels: [85, 0],
+        });
+        index
+    }
+
     pub fn resolve(&self, foreground: Backdrop, executable: &str) -> [u8; 2] {
         self.rule(executable)
             .map(|index| self.rules[index].levels)
@@ -311,6 +323,79 @@ impl TaskbarAppearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_rules_override_both_levels_and_preserve_existing_edits() {
+        let mut appearance = TaskbarAppearance {
+            fixed: 45,
+            border: 10,
+            ..Default::default()
+        };
+        assert!(!appearance.needs_watch());
+        let first = appearance.select_or_add_rule("Editor.exe");
+        assert!(appearance.needs_watch());
+        assert_eq!(appearance.rules[first].levels, [85, 0]);
+        appearance.rules[first].levels = [75, 20];
+        let second = appearance.select_or_add_rule("player.exe");
+        appearance.rules[second].levels = [0, 90];
+        assert_eq!(appearance.select_or_add_rule("EDITOR.EXE"), first);
+        assert_eq!(appearance.rules.len(), 2);
+        for adaptive in [false, true] {
+            appearance.adaptive = adaptive;
+            for (state, fill) in [
+                (Backdrop::Desktop, 0),
+                (Backdrop::Window, 35),
+                (Backdrop::Maximized, 85),
+            ] {
+                assert_eq!(appearance.resolve(state, "editor.exe"), [75, 20]);
+                assert_eq!(appearance.resolve(state, "Player.exe"), [0, 90]);
+                for missing in ["", "other-editor.exe"] {
+                    assert_eq!(
+                        appearance.resolve(state, missing),
+                        [if adaptive { fill } else { 45 }, 10]
+                    );
+                }
+            }
+        }
+        appearance.rules.remove(first);
+        assert_eq!(appearance.resolve(Backdrop::Window, "editor.exe"), [35, 10]);
+        assert_eq!(appearance.resolve(Backdrop::Window, "PLAYER.EXE"), [0, 90]);
+        appearance.rules.clear();
+        assert!(appearance.needs_watch());
+        appearance.adaptive = false;
+        assert!(!appearance.needs_watch());
+        assert_eq!(
+            appearance.resolve(Backdrop::Maximized, "player.exe"),
+            [45, 10]
+        );
+    }
+
+    #[test]
+    fn xaml_payload_rejects_partial_sentinels_and_out_of_range_fields() {
+        let layout = TaskbarLayout {
+            radius: 8,
+            ..Default::default()
+        };
+        for pair in [[0, 255], [255, 0], [101, 0], [0, 101]] {
+            assert!(TaskbarLayout::decode(layout.encode(Some(pair))).is_none());
+        }
+        for (byte, invalid) in [
+            (2, 25),
+            (3, 97),
+            (4, 11),
+            (4, 13 << 4),
+            (5, 35),
+            (5, 49),
+            (6, 15),
+            (6, 33),
+            (7, 31),
+            (7, 65),
+        ] {
+            let mut payload = layout.encode(Some([100, 0])).to_le_bytes();
+            payload[byte] = invalid;
+            assert!(TaskbarLayout::decode(u64::from_le_bytes(payload)).is_none());
+        }
+    }
 
     const SCREEN: Rect = Rect {
         left: -1920,

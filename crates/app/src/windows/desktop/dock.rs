@@ -2,7 +2,7 @@ use super::{
     Desktop, Rect, Style, Surface, TASKBAR_APPS_GROUP, TASKBAR_DOCK_GROUP, TASKBAR_GROUP_CONTENT_Y,
     dropdown, window_manager,
 };
-use customize_windows_core::taskbar::{AppAppearance, TaskbarLayout};
+use customize_windows_core::taskbar::TaskbarLayout;
 use std::borrow::Cow;
 use windows_sys::Win32::Foundation::HWND;
 
@@ -271,18 +271,7 @@ impl Desktop {
                 {
                     return;
                 }
-                if let Some(index) = rules
-                    .iter()
-                    .position(|r| r.executable.eq_ignore_ascii_case(name))
-                {
-                    bg.selected_rule = index;
-                } else {
-                    bg.selected_rule = rules.len();
-                    rules.push(AppAppearance {
-                        executable: name.into(),
-                        levels: [85, 0],
-                    });
-                }
+                bg.selected_rule = bg.appearance.select_or_add_rule(name);
             }
             PICK => {
                 if let Some(index) = choose(
@@ -324,5 +313,50 @@ pub(super) fn hint(desktop: &Desktop) -> &'static str {
         "Quy tắc theo tên .exe ưu tiên hơn nền thích ứng. Các mức khác dùng cấu hình ở Nền Taskbar."
     } else {
         "Chọn Chỉ bật bố cục để giữ nền Windows. Nếu dùng nền tùy chỉnh, tăng độ đậm để thấy góc bo."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_round_trip_with_and_without_opacity() {
+        for (name, mut layout) in PRESETS {
+            for (index, (_, choices)) in FIELDS.iter().enumerate() {
+                assert!(choices.contains(field(&mut layout, index)), "{name}");
+            }
+            for levels in [None, Some([75, 15])] {
+                let decoded = TaskbarLayout::decode(layout.encode(levels));
+                if levels.is_none() && layout == TaskbarLayout::default() {
+                    assert!(decoded.is_none());
+                } else {
+                    assert!(decoded == Some((layout, levels)), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_dropdown_combination_checks_fit_before_xaml_decode() {
+        fn check(mut layout: TaskbarLayout, index: usize) {
+            if let Some((_, choices)) = FIELDS.get(index) {
+                for &choice in *choices {
+                    *field(&mut layout, index) = choice;
+                    check(layout, index + 1);
+                }
+                return;
+            }
+            let fits = layout.height + layout.gap <= 48
+                && (layout.button == 0 || layout.icon + 4 <= layout.button);
+            let levels = Some([0, 100]);
+            let word = layout.encode(levels);
+            assert_eq!(layout.valid(), fits, "{word:016x}");
+            assert!(
+                TaskbarLayout::decode(word) == fits.then_some((layout, levels)),
+                "{word:016x}"
+            );
+        }
+        check(TaskbarLayout::default(), 0);
     }
 }

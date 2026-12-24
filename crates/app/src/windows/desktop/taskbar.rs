@@ -572,6 +572,7 @@ mod tests {
         values: Cell<[Value; SETTING_COUNT]>,
         saved: Cell<Records>,
         unavailable: Cell<Option<Setting>>,
+        deny_write: Cell<Option<Setting>>,
         ignore_write: Cell<Option<Setting>>,
         saves_left: Cell<usize>,
         writes: Cell<usize>,
@@ -583,6 +584,7 @@ mod tests {
                 values: Cell::new([Value::Missing; SETTING_COUNT]),
                 saved: Cell::new([None; SETTING_COUNT]),
                 unavailable: Cell::new(None),
+                deny_write: Cell::new(None),
                 ignore_write: Cell::new(None),
                 saves_left: Cell::new(usize::MAX),
                 writes: Cell::new(0),
@@ -620,6 +622,12 @@ mod tests {
 
         fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
             assert!(self.saved.get()[setting as usize].unwrap().pending);
+            if self.deny_write.get() == Some(setting) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Từ chối ghi",
+                ));
+            }
             self.writes.set(self.writes.get() + 1);
             if self.ignore_write.get() != Some(setting) {
                 self.set(setting, value);
@@ -755,6 +763,60 @@ mod tests {
         assert_eq!(fake.writes.get(), 1);
         assert_eq!(result.details.len(), 1);
         assert!(result.details[0].contains("Chính sách đã khóa"));
+    }
+
+    #[test]
+    fn denied_write_identifies_only_the_failed_item_and_retries_its_checkpoint() {
+        let changes = Setting::ALL.map(|setting| (setting, setting.choices()[1]));
+        for (blocked, target) in changes {
+            let fake = Fake::new();
+            fake.set(Setting::AutoHide, Value::Off);
+            let original = fake.values.get();
+            let index = blocked as usize;
+            let message = format!("{} — Từ chối ghi", label(blocked));
+            fake.deny_write.set(Some(blocked));
+            let applied = fake.run(Action::Apply, &changes);
+            assert_eq!(applied.details, [message.as_str()]);
+            for (setting, desired) in changes {
+                let i = setting as usize;
+                let record = fake.saved.get()[i].unwrap();
+                assert_eq!(record.original, original[i]);
+                assert_eq!(record.pending, setting == blocked);
+                assert_eq!(applied.clear_drafts[i], setting != blocked);
+                assert_eq!(
+                    fake.values.get()[i],
+                    if setting == blocked {
+                        original[i]
+                    } else {
+                        desired
+                    }
+                );
+            }
+            fake.deny_write.set(None);
+            assert!(
+                fake.run(Action::Apply, &[(blocked, target)])
+                    .details
+                    .is_empty()
+            );
+            assert_eq!(fake.writes.get(), SETTING_COUNT);
+
+            fake.deny_write.set(Some(blocked));
+            let restored = fake.run(Action::Restore, &[]);
+            assert_eq!(restored.details, [message.as_str()]);
+            let mut expected = original;
+            expected[index] = target;
+            assert_eq!(fake.values.get(), expected);
+            let saved = fake.saved.get();
+            assert_eq!(saved.iter().flatten().count(), 1);
+            assert!(saved[index].unwrap().pending);
+            assert_eq!(saved[index].unwrap().original, original[index]);
+
+            fake.deny_write.set(None);
+            assert!(fake.run(Action::Restore, &[]).details.is_empty());
+            assert_eq!(fake.values.get(), original);
+            assert_eq!(fake.saved.get(), [None; SETTING_COUNT]);
+            assert_eq!(fake.writes.get(), SETTING_COUNT * 2);
+        }
     }
 
     #[test]

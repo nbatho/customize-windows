@@ -295,6 +295,10 @@ impl Mailboxes {
         let Some((layout, levels)) = events.snapshot() else {
             return false;
         };
+        self.supports_snapshot(layout, levels)
+    }
+
+    fn supports_snapshot(&self, layout: TaskbarLayout, levels: Option<[u8; 2]>) -> bool {
         ((levels.is_none() && layout.radius == 0) || self.fills.load(Relaxed) > 0)
             && (levels.is_none_or(|pair| pair[1] == 0) || self.strokes.load(Relaxed) > 0)
             && (!layout.frame() || self.frames.load(Relaxed) > 0)
@@ -893,4 +897,106 @@ pub unsafe extern "system" fn DllGetClassObject(
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     S_FALSE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCK: TaskbarLayout = TaskbarLayout {
+        radius: 16,
+        inset: 12,
+        gap: 4,
+        height: 40,
+        icon: 24,
+        button: 40,
+        spacing: 6,
+    };
+    const ROLES: [Role; 5] = [
+        Role::Fill,
+        Role::Stroke,
+        Role::Frame,
+        Role::Button,
+        Role::Icon,
+    ];
+
+    #[test]
+    fn layout_only_preserves_opacity_and_targets_the_expected_dimensions() {
+        for role in ROLES {
+            assert!(role.changes(TaskbarLayout::default(), None).is_empty());
+        }
+        assert!(Role::Fill.changes(DOCK, None) == [Change::RadiusX(16), Change::RadiusY(16)]);
+        assert!(Role::Stroke.changes(DOCK, None).is_empty());
+        assert!(
+            Role::Frame.changes(DOCK, None)
+                == [
+                    Change::Margin(Thickness {
+                        left: 12.0,
+                        top: 0.0,
+                        right: 12.0,
+                        bottom: 4.0
+                    }),
+                    Change::Height(40),
+                ]
+        );
+        assert!(
+            Role::Button.changes(DOCK, None)
+                == [
+                    Change::Width(40),
+                    Change::Margin(Thickness {
+                        left: 3.0,
+                        right: 3.0,
+                        ..Default::default()
+                    }),
+                ]
+        );
+        assert!(Role::Icon.changes(DOCK, None) == [Change::Width(24), Change::Height(24)]);
+        let levels = Some([75, 15]);
+        assert!(
+            Role::Fill.changes(DOCK, levels)
+                == [
+                    Change::Opacity(75),
+                    Change::RadiusX(16),
+                    Change::RadiusY(16)
+                ]
+        );
+        assert!(Role::Stroke.changes(DOCK, levels) == [Change::Opacity(15)]);
+    }
+
+    #[test]
+    fn missing_required_target_blocks_the_session_until_it_returns() {
+        let mailboxes = Mailboxes::default();
+        let levels = Some([75, 15]);
+        for role in ROLES {
+            mailboxes.count(role).store(1, Relaxed);
+        }
+        for role in ROLES {
+            mailboxes.count(role).store(0, Relaxed);
+            assert!(!mailboxes.supports_snapshot(DOCK, levels));
+            assert_eq!(
+                mailboxes.supports_snapshot(DOCK, None),
+                role == Role::Stroke
+            );
+            mailboxes.count(role).store(1, Relaxed);
+            assert!(mailboxes.supports_snapshot(DOCK, levels));
+        }
+    }
+
+    #[test]
+    fn icon_requires_a_button_and_panel_inside_the_same_frame() {
+        let mut nodes = HashMap::from([
+            (1, (0, Kind::Frame)),
+            (2, (1, Kind::Button)),
+            (3, (2, Kind::Other)),
+            (4, (3, Kind::IconPanel)),
+        ]);
+        let required = &[Kind::IconPanel, Kind::Button];
+        assert!(belongs_to_frame(&nodes, 4, required));
+        assert!(!belongs_to_frame(&nodes, 3, required));
+        assert!(!belongs_to_frame(&nodes, 4, &[Kind::Background]));
+        nodes.remove(&2);
+        assert!(!belongs_to_frame(&nodes, 4, required));
+        nodes.insert(2, (4, Kind::Button));
+        assert!(!belongs_to_frame(&nodes, 4, required));
+    }
 }
