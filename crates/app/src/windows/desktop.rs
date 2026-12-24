@@ -431,7 +431,8 @@ struct Desktop {
     advanced: advanced::Advanced,
     taskbar_background: taskbar_background::Background,
     fast: FastReveal,
-    switch_event: Option<SwitchEvent>,
+    fast_marker: Option<journal::SessionMarker>,
+    switch_event: Option<(SwitchEvent, journal::SessionMarker)>,
     exit_after_operation: bool,
     tray: bool,
     minimize_attention: bool,
@@ -1131,6 +1132,8 @@ impl Desktop {
     fn stop_fast(&mut self) {
         if let Err(error) = self.fast.stop() {
             self.taskbar.details.push(format!("Hiện nhanh: {error}"));
+        } else {
+            self.fast_marker = None;
         }
     }
 
@@ -1160,7 +1163,7 @@ impl Desktop {
         } else if self.fast.supported() && !self.taskbar.busy() {
             self.taskbar.refresh();
             if self.taskbar.auto_hide() {
-                match SwitchEvent::start(window) {
+                match journal::SessionMarker::start("alt-tab", || SwitchEvent::start(window)) {
                     Ok(event) => {
                         self.switch_event = Some(event);
                         self.taskbar.feedback = "Đã bật hiện Taskbar sau Alt+Tab.".into();
@@ -1178,7 +1181,25 @@ impl Desktop {
 
     fn apply_fast(&mut self, window: HWND) {
         if self.fast.pending() {
-            match self.fast.apply(window, self.taskbar.auto_hide()) {
+            let auto_hide = self.taskbar.auto_hide();
+            let result = if self.fast.selected()
+                && auto_hide
+                && self.fast.supported()
+                && self.fast_marker.is_none()
+            {
+                journal::SessionMarker::start("fast", || self.fast.apply(window, auto_hide)).map(
+                    |(status, marker)| {
+                        self.fast_marker = Some(marker);
+                        status
+                    },
+                )
+            } else {
+                self.fast.apply(window, auto_hide)
+            };
+            if !self.fast.can_restore() {
+                self.fast_marker = None;
+            }
+            match result {
                 Ok(status) if self.taskbar.details.is_empty() => {
                     self.taskbar.feedback = status.into()
                 }
@@ -2479,10 +2500,16 @@ impl Desktop {
 
     fn start_settings(&mut self, window: HWND, action: Action) {
         let target = window as usize;
-        self.taskbar.start(action, move || {
-            // SAFETY: The owner keeps this HWND live until completion.
-            unsafe { PostMessageW(target as HWND, SETTINGS_FINISHED, 0, 0) };
-        });
+        self.taskbar.start(
+            action,
+            |question| {
+                registry_panel::confirm_warning(window, w!("Xác nhận khôi phục Taskbar"), question)
+            },
+            move || {
+                // SAFETY: The owner keeps this HWND live until completion.
+                unsafe { PostMessageW(target as HWND, SETTINGS_FINISHED, 0, 0) };
+            },
+        );
     }
 
     fn reconcile_advanced(&mut self, window: HWND) {
@@ -3028,7 +3055,8 @@ unsafe extern "system" fn window_proc(
                 desktop.advanced.stop();
                 desktop.apps.stop();
                 desktop.reconcile_advanced(window);
-                if desktop.busy() || desktop.apps.busy() {
+                desktop.taskbar_background.stop();
+                if desktop.busy() || desktop.apps.busy() || desktop.taskbar_background.active() {
                     desktop.exit_after_operation = true;
                     true
                 } else {
@@ -3078,7 +3106,10 @@ unsafe extern "system" fn window_proc(
                 }
                 return Some(0);
             }
-            if msg == REVEAL || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize) {
+            if msg == REVEAL
+                || msg == taskbar_background::UPDATE
+                || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize)
+            {
                 // SAFETY: Repost scalar parameters. A deferred button command
                 // is checked against its current child HWND before dispatch.
                 unsafe { PostMessageW(window, msg, wparam, lparam) };
@@ -3332,6 +3363,15 @@ unsafe extern "system" fn window_proc(
             }
             taskbar_background::UPDATE => {
                 desktop.taskbar_background.update(wparam);
+                if desktop.exit_after_operation && desktop.taskbar_background.needs_retry() {
+                    desktop.exit_after_operation = false;
+                    desktop.show(window);
+                    desktop.navigate(window, Page::Restore);
+                } else if desktop.exit_after_operation && !desktop.taskbar_background.active() {
+                    // SAFETY: The worker has finished. Recheck other operations
+                    // on the owning thread after releasing the desktop borrow.
+                    unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
+                }
                 if desktop.page == Page::Taskbar {
                     desktop.layout(window);
                 } else if desktop.page == Page::Restore {
@@ -3424,7 +3464,7 @@ unsafe extern "system" fn window_proc(
                 if desktop
                     .switch_event
                     .as_ref()
-                    .is_some_and(|event| event.accepts(wparam))
+                    .is_some_and(|(event, _)| event.accepts(wparam))
                 {
                     let target = lparam as HWND;
                     match reveal::after_switch(target) {
@@ -3588,7 +3628,11 @@ unsafe extern "system" fn window_proc(
                 if desktop.tray && desktop.close_to_tray {
                     desktop.hide(window);
                     Some(0)
-                } else if desktop.busy() || desktop.apps.busy() || desktop.advanced.watching() {
+                } else if desktop.busy()
+                    || desktop.apps.busy()
+                    || desktop.advanced.watching()
+                    || desktop.taskbar_background.active()
+                {
                     desktop.exit_after_operation = true;
                     // SAFETY: Request normal shutdown and recovery outside the state borrow.
                     unsafe { PostMessageW(window, EXIT_DESKTOP, 0, 0) };
@@ -3928,6 +3972,7 @@ fn run_window() -> io::Result<()> {
                 advanced: advanced::Advanced::new(build),
                 taskbar_background: taskbar_background::Background::new(build),
                 fast: FastReveal::new(build),
+                fast_marker: None,
                 switch_event: None,
                 exit_after_operation: false,
                 tray: false,

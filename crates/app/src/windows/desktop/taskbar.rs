@@ -13,6 +13,16 @@ struct Draft {
 }
 
 #[derive(Clone, Copy)]
+enum RestoreDecision {
+    Check,
+    Keep,
+    Confirmed(Record, Value),
+}
+
+type Decisions = [RestoreDecision; SETTING_COUNT];
+const CHECK_ALL: Decisions = [RestoreDecision::Check; SETTING_COUNT];
+
+#[derive(Clone, Copy)]
 pub(super) enum Action {
     Apply,
     Restore,
@@ -334,15 +344,49 @@ impl Panel {
         self.records[setting as usize].map(|record| (record, self.current[setting as usize]))
     }
 
-    pub(super) fn start(&mut self, action: Action, notify: impl FnOnce() + Send + 'static) {
+    fn restore_decisions(&self, mut confirm: impl FnMut(&str) -> bool) -> Decisions {
+        let mut decisions = CHECK_ALL;
+        for setting in Setting::ALL {
+            let Some((record, Some(current))) = self.saved(setting) else {
+                continue;
+            };
+            if current == record.original || !transaction::conflicts(record, current) {
+                continue;
+            }
+            let question = format!(
+                "{} đã đổi bên ngoài ứng dụng.\n\nHiện tại  ·  {}\nMốc gốc  ·  {}\n\nGhi đè để khôi phục mục này?",
+                label(setting),
+                value_label(setting, Some(current)),
+                value_label(setting, Some(record.original))
+            );
+            decisions[setting as usize] = if confirm(&question) {
+                RestoreDecision::Confirmed(record, current)
+            } else {
+                RestoreDecision::Keep
+            };
+        }
+        decisions
+    }
+
+    pub(super) fn start(
+        &mut self,
+        action: Action,
+        confirm: impl FnMut(&str) -> bool,
+        notify: impl FnOnce() + Send + 'static,
+    ) {
         if self.busy() {
             return;
         }
         let settings = self.settings;
         let drafts = self.drafts;
+        let decisions = if matches!(action, Action::Restore) {
+            self.restore_decisions(confirm)
+        } else {
+            CHECK_ALL
+        };
         let (sender, receiver) = mpsc::channel();
         match std::thread::Builder::new().spawn(move || {
-            let result = operate(settings, drafts, action);
+            let result = operate(settings, drafts, action, decisions);
             // Send the completed value before notifying the UI thread.
             let _ = sender.send(result);
             notify();
@@ -390,7 +434,12 @@ impl Panel {
     }
 }
 
-fn operate(settings: Settings, drafts: [Option<Draft>; SETTING_COUNT], action: Action) -> Outcome {
+fn operate(
+    settings: Settings,
+    drafts: [Option<Draft>; SETTING_COUNT],
+    action: Action,
+    decisions: Decisions,
+) -> Outcome {
     let (backend, mut records) = match LockedSettings::open(settings) {
         Ok(opened) => opened,
         Err(error) => {
@@ -421,7 +470,7 @@ fn operate(settings: Settings, drafts: [Option<Draft>; SETTING_COUNT], action: A
             details: result.err().map(error_reason).into_iter().collect(),
         };
     }
-    operate_items(&backend, &mut records, drafts, action)
+    operate_items(&backend, &mut records, drafts, action, decisions)
 }
 
 fn operate_items(
@@ -429,6 +478,7 @@ fn operate_items(
     records: &mut Records,
     drafts: [Option<Draft>; SETTING_COUNT],
     action: Action,
+    decisions: Decisions,
 ) -> Outcome {
     let mut failures = Vec::new();
     let mut clear_drafts = [false; SETTING_COUNT];
@@ -437,9 +487,13 @@ fn operate_items(
     for setting in Setting::ALL {
         let index = setting as usize;
         let result = match action {
-            Action::Restore if records[index].is_some() => {
-                transaction::restore(backend, records, setting)
-            }
+            Action::Restore if records[index].is_some() => match decisions[index] {
+                RestoreDecision::Check => transaction::restore(backend, records, setting),
+                RestoreDecision::Keep => Err(Error::Conflict),
+                RestoreDecision::Confirmed(record, current) => {
+                    transaction::restore_confirmed(backend, records, setting, record, current)
+                }
+            },
             Action::Restore => continue,
             Action::Apply => {
                 let Some(draft) = drafts[index] else {
@@ -549,7 +603,7 @@ mod tests {
                 let before = self.values.get()[index];
                 drafts[index] = Some(Draft { before, desired });
             }
-            operate_items(self, &mut records, drafts, action)
+            operate_items(self, &mut records, drafts, action, CHECK_ALL)
         }
     }
 
@@ -617,7 +671,7 @@ mod tests {
         }
         fake.set(Setting::Combine, Value::Number(2));
         let mut records = fake.saved.get();
-        let result = operate_items(&fake, &mut records, drafts, Action::Apply);
+        let result = operate_items(&fake, &mut records, drafts, Action::Apply, CHECK_ALL);
         assert_eq!(result.details.len(), 1);
         assert!(result.clear_drafts[Setting::Combine as usize]);
         assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(2));
@@ -740,6 +794,56 @@ mod tests {
         );
         assert!(fake.run(Action::Restore, &[]).details.is_empty());
         assert_eq!(fake.read(setting).unwrap(), unknown);
+    }
+
+    #[test]
+    fn restore_consent_is_bound_to_one_setting_value_and_checkpoint() {
+        let fake = Fake::new();
+        let setting = Setting::Search;
+        let index = setting as usize;
+        fake.run(
+            Action::Apply,
+            &[
+                (setting, Value::Number(1)),
+                (Setting::Combine, Value::Number(0)),
+            ],
+        );
+        fake.set(setting, Value::Number(2));
+        let mut panel = Panel::new(Settings::new(None));
+        panel.records = fake.saved.get();
+        panel.current = fake.values.get().map(Some);
+        let restore = |decisions| {
+            operate_items(
+                &fake,
+                &mut fake.saved.get(),
+                [None; SETTING_COUNT],
+                Action::Restore,
+                decisions,
+            )
+        };
+        let keep = panel.restore_decisions(|text| {
+            assert!(text.contains(label(setting)));
+            assert!(text.contains("Ô tìm kiếm"));
+            false
+        });
+        assert_eq!(restore(keep).details.len(), 1);
+        assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Missing);
+        assert_eq!(fake.read(setting).unwrap(), Value::Number(2));
+        let confirmed = panel.restore_decisions(|_| true);
+        fake.set(setting, Value::Number(3));
+        assert_eq!(restore(confirmed).details.len(), 1);
+        assert_eq!(fake.read(setting).unwrap(), Value::Number(3));
+        fake.set(setting, Value::Number(2));
+        let original = fake.saved.get();
+        let mut changed = original;
+        changed[index].as_mut().unwrap().original = Value::Number(0);
+        fake.saved.set(changed);
+        assert_eq!(restore(confirmed).details.len(), 1);
+        assert_eq!(fake.read(setting).unwrap(), Value::Number(2));
+        fake.saved.set(original);
+        assert!(restore(confirmed).details.is_empty());
+        assert_eq!(fake.read(setting).unwrap(), Value::Missing);
+        assert_eq!(fake.saved.get(), [None; SETTING_COUNT]);
     }
 
     #[test]

@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -7,6 +6,7 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::{fs, io};
 
 use super::advanced_events::{Foreground, Watch, foreground};
 use customize_windows_core::taskbar::{Backdrop, TaskbarAppearance, TaskbarLayout, WindowsBuild};
@@ -30,6 +30,8 @@ const UNAVAILABLE: usize = 4;
 const RESTORE_FAILED: usize = 5;
 const EXPLORER_EXITED: usize = 6;
 const WATCH_REJECTED: usize = 7;
+const CHECKPOINT_FAILED: usize = 8;
+const PREVIOUS_SESSION: usize = 9;
 const DLL: &str = "customize_taskbar_xaml.dll";
 
 // Each entry requires TA-01 and the restore paths in TA-03 on the exact build.
@@ -271,6 +273,14 @@ impl Background {
         matches!(self.state, State::On | State::Retry)
     }
 
+    pub(super) fn active(&self) -> bool {
+        self.events.is_some()
+    }
+
+    pub(super) fn needs_retry(&self) -> bool {
+        self.state == State::Retry
+    }
+
     pub(super) fn toggle(&mut self, window: HWND) {
         self.toggle_session(window, false);
     }
@@ -305,10 +315,8 @@ impl Background {
     fn start(&mut self, window: HWND, dll: PathBuf) -> io::Result<()> {
         let (pid, explorer) = explorer()?;
         let events = Arc::new(Events::create()?);
-        events
-            .levels
-            .word()
-            .store(self.snapshot(), Ordering::Release);
+        let snapshot = self.snapshot();
+        events.levels.word().store(snapshot, Ordering::Release);
         let worker_events = events.clone();
         let target = window as usize;
         std::thread::Builder::new()
@@ -319,7 +327,20 @@ impl Background {
                     // The message carries only a status code, with no borrowed data.
                     unsafe { PostMessageW(target as HWND, UPDATE, status, 0) };
                 };
-                run(pid, &explorer, &dll, &worker_events, notify);
+                let (path, lock) = match checkpoint(pid, &explorer, snapshot) {
+                    Ok(checkpoint) => checkpoint,
+                    Err(status) => return notify(status),
+                };
+                let mut status = run(pid, &explorer, &dll, &worker_events, notify);
+                if matches!(
+                    status,
+                    RESTORED | EXPLORER_EXITED | WATCH_REJECTED | UNAVAILABLE
+                ) && fs::remove_file(path).is_err()
+                {
+                    status = CHECKPOINT_FAILED;
+                }
+                drop(lock);
+                notify(status);
             })?;
         self.events = Some(events);
         Ok(())
@@ -342,6 +363,11 @@ impl Background {
                 "Explorer từ chối đăng ký theo dõi XAML (0x8000FFFF).",
             ),
             RESTORE_FAILED => (State::Retry, "Chưa khôi phục xong. Bấm để thử lại."),
+            CHECKPOINT_FAILED => (State::Off, "Không thể lưu, xác minh hoặc dọn mốc XAML."),
+            PREVIOUS_SESSION => (
+                State::Off,
+                "Phiên cũ chưa xác nhận khôi phục. Hãy khởi động lại Explorer.",
+            ),
             EXPLORER_EXITED => (
                 State::Off,
                 "Explorer đã tạo lại Taskbar. Có thể bật lại hiệu ứng.",
@@ -353,7 +379,10 @@ impl Background {
             self.layout_only = false;
         }
         self.state = state;
-        self.failed = matches!(status, UNAVAILABLE | WATCH_REJECTED | RESTORE_FAILED);
+        self.failed = matches!(
+            status,
+            UNAVAILABLE | WATCH_REJECTED | RESTORE_FAILED | CHECKPOINT_FAILED | PREVIOUS_SESSION
+        );
         self.note = note;
         if self.state == State::On {
             self.publish();
@@ -378,6 +407,74 @@ impl Background {
             self.update(RESTORING);
         }
     }
+}
+
+// Keep ownership until the DLL confirms restoration or its Explorer exits.
+// An interrupted worker leaves the marker on disk, including on process death.
+fn checkpoint(
+    pid: u32,
+    explorer: &OwnedHandle,
+    snapshot: u64,
+) -> Result<(PathBuf, fs::File), usize> {
+    let (dir, lock) =
+        super::journal::open_lock("taskbar-xaml.lock").map_err(|_| CHECKPOINT_FAILED)?;
+    let path = dir.join("taskbar-xaml-v1.txt");
+    let build = super::reveal::windows_build().map_err(|_| CHECKPOINT_FAILED)?;
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: The worker holds the queried process handle and all four FILETIME
+    // outputs are distinct and writable for this synchronous call.
+    if unsafe {
+        GetProcessTimes(
+            explorer.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(CHECKPOINT_FAILED);
+    }
+    let start = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    save_checkpoint(&path, pid, start, build, snapshot)?;
+    Ok((path, lock))
+}
+
+fn save_checkpoint(
+    path: &Path,
+    pid: u32,
+    start: u64,
+    build: WindowsBuild,
+    snapshot: u64,
+) -> Result<(), usize> {
+    match fs::read_to_string(path) {
+        Ok(previous) => {
+            let mut lines = previous.lines();
+            let Some("CWX1") = lines.next() else {
+                return Err(CHECKPOINT_FAILED);
+            };
+            let previous_pid = lines
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or(CHECKPOINT_FAILED)?;
+            let previous_start = lines
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(CHECKPOINT_FAILED)?;
+            if (previous_pid, previous_start) == (pid, start) {
+                return Err(PREVIOUS_SESSION);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(CHECKPOINT_FAILED),
+    }
+    let contents = format!(
+        "CWX1\n{pid}\n{start}\nbuild={}.{}\nversion={}\nlayout_and_levels={snapshot:016x}\nrecovery=restart-explorer\n",
+        build.build,
+        build.revision,
+        env!("CARGO_PKG_VERSION")
+    );
+    super::journal::write_verified(path, contents.as_bytes()).map_err(|_| CHECKPOINT_FAILED)
 }
 
 impl Drop for Background {
@@ -530,29 +627,33 @@ fn wait(handles: &[&OwnedHandle], timeout: u32) -> u32 {
     unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, timeout) }
 }
 
-fn run(pid: u32, explorer: &OwnedHandle, dll: &Path, events: &Events, notify: impl Fn(usize)) {
+fn run(
+    pid: u32,
+    explorer: &OwnedHandle,
+    dll: &Path,
+    events: &Events,
+    notify: impl Fn(usize),
+) -> usize {
+    if wait(&[&events.stop], 0) == WAIT_OBJECT_0 {
+        return RESTORED;
+    }
     if attach(pid, explorer, dll, &events.session).is_err() {
         signal(&events.stop);
-        notify(UNAVAILABLE);
-        return;
+        return UNAVAILABLE;
     }
     let outcome = wait(
         &[explorer, &events.failed, &events.ready, &events.stop],
         8000,
     );
     if outcome == WAIT_OBJECT_0 {
-        notify(EXPLORER_EXITED);
-        return;
+        return EXPLORER_EXITED;
     }
     let applied = outcome == WAIT_OBJECT_0 + 2;
     let mut failed = !applied && outcome != WAIT_OBJECT_0 + 3;
     if applied {
         notify(APPLIED);
         match wait(&[explorer, &events.failed, &events.stop], INFINITE) {
-            WAIT_OBJECT_0 => {
-                notify(EXPLORER_EXITED);
-                return;
-            }
+            WAIT_OBJECT_0 => return EXPLORER_EXITED,
             outcome => failed = outcome != WAIT_OBJECT_0 + 2,
         }
     }
@@ -564,24 +665,17 @@ fn run(pid: u32, explorer: &OwnedHandle, dll: &Path, events: &Events, notify: im
             &[explorer, &events.restored, &events.restore_failed],
             timeout,
         ) {
-            WAIT_OBJECT_0 => {
-                notify(EXPLORER_EXITED);
-                return;
-            }
+            WAIT_OBJECT_0 => return EXPLORER_EXITED,
             outcome if outcome == WAIT_OBJECT_0 + 1 => {
-                notify(if !failed {
+                return if !failed {
                     RESTORED
                 } else if wait(&[&events.watch_rejected], 0) == WAIT_OBJECT_0 {
                     WATCH_REJECTED
                 } else {
                     UNAVAILABLE
-                });
-                return;
+                };
             }
-            WAIT_FAILED => {
-                notify(RESTORE_FAILED);
-                return;
-            }
+            WAIT_FAILED => return PREVIOUS_SESSION,
             _ => {
                 notify(RESTORE_FAILED);
                 timeout = INFINITE;
@@ -672,6 +766,64 @@ mod live_qa {
     use std::process::{Command, Stdio};
 
     const DEATH_FIXTURE: &str = "CUSTOMIZE_WINDOWS_TASKBAR_QA_DEATH_FIXTURE";
+
+    #[test]
+    fn retry_keeps_xaml_events_until_restoration_is_confirmed() -> io::Result<()> {
+        // Exercise the controller using private Win32 events, without attaching
+        // to Explorer. The worker would normally send these status messages.
+        let events = Arc::new(Events::create()?);
+        let mut background = Background::new(None);
+        background.events = Some(events.clone());
+        background.state = State::Applying;
+        background.update(APPLIED);
+        background.restore();
+        assert_eq!(wait(&[&events.stop], 0), WAIT_OBJECT_0);
+        assert!(background.active());
+        assert!(!background.can_restore());
+        background.update(RESTORE_FAILED);
+        assert!(background.needs_retry() && background.can_restore());
+        background.restore();
+        assert_eq!(wait(&[&events.retry], 0), WAIT_OBJECT_0);
+        assert!(background.active());
+        background.update(RESTORED);
+        assert!(!background.active());
+        assert!(!background.failed);
+        background.update(APPLIED);
+        assert!(!background.on());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_xaml_checkpoint_leaves_controller_off() -> io::Result<()> {
+        for status in [PREVIOUS_SESSION, CHECKPOINT_FAILED] {
+            let mut background = Background::new(None);
+            background.state = State::Applying;
+            background.events = Some(Arc::new(Events::create()?));
+            background.layout_only = true;
+            background.update(status);
+            assert!(background.failed);
+            assert!(!background.active() && !background.layout_only);
+            assert!(!background.on() && !background.can_restore());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_xaml_session_blocks_reattach_until_explorer_changes() {
+        let path = std::env::temp_dir().join(format!("cw-xaml-{}.txt", std::process::id()));
+        let build = VERIFIED[0];
+        let save = |start| save_checkpoint(&path, 42, start, build, 0);
+        save(100).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        assert!(before.contains("build=26300.10248"));
+        assert_eq!(save(100), Err(PREVIOUS_SESSION));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        save(200).unwrap();
+        fs::write(&path, b"CWX1\n42\n").unwrap();
+        assert_eq!(save(300), Err(CHECKPOINT_FAILED));
+        assert_eq!(fs::read(&path).unwrap(), b"CWX1\n42\n");
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     #[ignore = "requires interactive Explorer and an explicit laboratory build"]

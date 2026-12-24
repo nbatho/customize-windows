@@ -199,6 +199,20 @@ pub fn restore(
     setting_tx::restore(&Adapter(backend), records, setting, None).map_err(Error::from)
 }
 
+/// Consent applies only to the exact checkpoint and Windows value shown.
+pub fn restore_confirmed(
+    backend: &impl Transaction,
+    records: &mut Records,
+    setting: Setting,
+    record: Record,
+    current: Value,
+) -> Result<(), Error> {
+    if records[setting as usize] != Some(record) {
+        return Err(Error::Conflict);
+    }
+    setting_tx::restore(&Adapter(backend), records, setting, Some(current)).map_err(Error::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

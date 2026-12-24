@@ -452,7 +452,7 @@ impl Transaction for LockedSettings {
 
     fn save(&self, records: &Records) -> io::Result<()> {
         let bytes = encode_records(records);
-        super::journal::write_verified(&self.path, &bytes)
+        super::journal::write_verified(&self.path, &bytes).map_err(super::journal::checkpoint_error)
     }
 }
 
@@ -474,6 +474,7 @@ impl Transaction for TemporaryAutoHide<'_> {
 
     fn save(&self, records: &Records) -> io::Result<()> {
         super::journal::write_verified(&self.path, &encode_records(records))
+            .map_err(super::journal::checkpoint_error)
     }
 }
 
@@ -486,6 +487,7 @@ mod tests {
     struct TestRegistry {
         key: Vec<u16>,
         journal: PathBuf,
+        exit_after_write: Option<bool>,
     }
 
     impl TestRegistry {
@@ -527,6 +529,7 @@ mod tests {
             Ok(Self {
                 key,
                 journal: std::env::temp_dir().join(format!("{id}.bin")),
+                exit_after_write: None,
             })
         }
     }
@@ -562,7 +565,14 @@ mod tests {
                     .unwrap()
                     .pending
             );
-            write_setting_dword(setting, self.key.as_ptr(), name, value)
+            if self.exit_after_write == Some(false) {
+                std::process::exit(42);
+            }
+            write_setting_dword(setting, self.key.as_ptr(), name, value)?;
+            if self.exit_after_write == Some(true) {
+                std::process::exit(42);
+            }
+            Ok(())
         }
 
         fn save(&self, records: &Records) -> io::Result<()> {
@@ -574,14 +584,10 @@ mod tests {
     fn taskbar_dwords_round_trip_on_isolated_hkcu_after_journal_reload() -> io::Result<()> {
         let backend = TestRegistry::new()?;
         let mut records = read_records(&backend.journal)?;
-        for setting in [
-            Setting::Alignment,
-            Setting::Combine,
-            Setting::CombineSecondary,
-            Setting::Search,
-            Setting::Widgets,
-            Setting::TaskView,
-        ] {
+        for setting in Setting::ALL
+            .into_iter()
+            .filter(|s| registry_location(*s).is_some())
+        {
             assert_eq!(backend.read(setting)?, Value::Missing);
             for &desired in setting
                 .choices()
@@ -605,6 +611,102 @@ mod tests {
             }
         }
         assert_eq!(read_records(&backend.journal)?, [None; SETTING_COUNT]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_journal_replacement_preserves_existing_baseline() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let backend = TestRegistry::new()?;
+        let mut records = read_records(&backend.journal)?;
+        let setting = Setting::Search;
+        let set = |records: &mut Records, value| {
+            transaction::apply(&backend, records, setting, backend.read(setting)?, value)
+        };
+        set(&mut records, Value::Number(1)).unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&backend.journal)?;
+        assert!(matches!(
+            set(&mut records, Value::Number(3)),
+            Err(Error::Io(_))
+        ));
+        drop(locked);
+        assert_eq!(backend.read(setting)?, Value::Number(1));
+        assert_eq!(records, read_records(&backend.journal)?);
+        transaction::restore(&backend, &mut records, setting).unwrap();
+        assert_eq!(backend.read(setting)?, Value::Missing);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_second_apply_recovers_from_disk_on_isolated_hkcu() -> io::Result<()> {
+        // Re-enter only this test in a child. The parent owns cleanup, even
+        // when the child exits without running destructors at a write boundary.
+        const CHILD: &str = "CW_TEST_TASKBAR_INTERRUPTION";
+        const SETTING: Setting = Setting::Search;
+        if let Ok(id) = std::env::var(CHILD) {
+            assert!(
+                id.starts_with("cw-test-")
+                    && id[8..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            );
+            let backend = std::mem::ManuallyDrop::new(TestRegistry {
+                key: format!("Software\\{id}")
+                    .encode_utf16()
+                    .chain([0])
+                    .collect(),
+                journal: std::env::temp_dir().join(format!("{id}.bin")),
+                exit_after_write: Some(std::env::var_os("CW_TEST_AFTER_WRITE").is_some()),
+            });
+            let mut records = read_records(&backend.journal)?;
+            assert_eq!(backend.read(SETTING)?, Value::Number(1));
+            assert_eq!(records[SETTING as usize].unwrap().original, Value::Missing);
+            transaction::apply(
+                &*backend,
+                &mut records,
+                SETTING,
+                Value::Number(1),
+                Value::Number(3),
+            )
+            .unwrap();
+            panic!("child did not reach the write boundary");
+        }
+        for after in [false, true] {
+            let backend = TestRegistry::new()?;
+            let mut records = read_records(&backend.journal)?;
+            for setting in [Setting::Combine, SETTING] {
+                transaction::apply(
+                    &backend,
+                    &mut records,
+                    setting,
+                    Value::Missing,
+                    Value::Number(1),
+                )
+                .unwrap();
+            }
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, backend.journal.file_stem().unwrap())
+                .env_remove("CW_TEST_AFTER_WRITE");
+            if after {
+                child.env("CW_TEST_AFTER_WRITE", "1");
+            }
+            assert_eq!(child.output()?.status.code(), Some(42));
+            let mut reloaded = read_records(&backend.journal)?;
+            assert!(reloaded[SETTING as usize].unwrap().pending);
+            assert_eq!(
+                backend.read(SETTING)?,
+                Value::Number(if after { 3 } else { 1 })
+            );
+            for setting in [SETTING, Setting::Combine] {
+                transaction::restore(&backend, &mut reloaded, setting).unwrap();
+                transaction::restore(&backend, &mut reloaded, setting).unwrap();
+                assert_eq!(backend.read(setting)?, Value::Missing);
+            }
+            assert_eq!(read_records(&backend.journal)?, [None; SETTING_COUNT]);
+        }
         Ok(())
     }
 
