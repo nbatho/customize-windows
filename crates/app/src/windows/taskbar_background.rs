@@ -440,6 +440,32 @@ fn checkpoint(
     Ok((path, lock))
 }
 
+fn checkpoint_owner(contents: &str) -> Option<(u32, u64)> {
+    // A truncated creation time may still parse as a different, valid
+    // number. Verify the rest of CWX1 before allowing a new attachment.
+    let mut lines = contents.lines();
+    if lines.next()? != "CWX1" {
+        return None;
+    }
+    let pid = lines.next()?.parse::<u32>().ok()?;
+    let start = lines.next()?.parse::<u64>().ok()?;
+    WindowsBuild::parse(lines.next()?.strip_prefix("build=")?)?;
+    let version = lines.next()?.strip_prefix("version=")?;
+    let layout = lines.next()?.strip_prefix("layout_and_levels=")?;
+    if pid == 0
+        || start == 0
+        || version.trim().is_empty()
+        || layout.len() != 16
+        || !layout.bytes().all(|b| b.is_ascii_hexdigit())
+        || lines.next()? != "recovery=restart-explorer"
+        || lines.next().is_some()
+    {
+        return None;
+    }
+    TaskbarLayout::decode(u64::from_str_radix(layout, 16).ok()?)?;
+    Some((pid, start))
+}
+
 fn save_checkpoint(
     path: &Path,
     pid: u32,
@@ -449,19 +475,7 @@ fn save_checkpoint(
 ) -> Result<(), usize> {
     match fs::read_to_string(path) {
         Ok(previous) => {
-            let mut lines = previous.lines();
-            let Some("CWX1") = lines.next() else {
-                return Err(CHECKPOINT_FAILED);
-            };
-            let previous_pid = lines
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .ok_or(CHECKPOINT_FAILED)?;
-            let previous_start = lines
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-                .ok_or(CHECKPOINT_FAILED)?;
-            if (previous_pid, previous_start) == (pid, start) {
+            if checkpoint_owner(&previous).ok_or(CHECKPOINT_FAILED)? == (pid, start) {
                 return Err(PREVIOUS_SESSION);
             }
         }
@@ -806,6 +820,44 @@ mod live_qa {
             assert!(!background.on() && !background.can_restore());
         }
         Ok(())
+    }
+
+    #[test]
+    fn incomplete_or_damaged_xaml_marker_never_authorizes_replacement() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("cw-xaml-guard-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("checkpoint.txt");
+        let save = |start| save_checkpoint(&path, 42, start, VERIFIED[0], 0);
+        save(123456).unwrap();
+        let valid = fs::read_to_string(&path)?;
+        assert_eq!(checkpoint_owner(&valid), Some((42, 123456)));
+        for end in 0..valid.trim_end().len() {
+            assert!(checkpoint_owner(&valid[..end]).is_none(), "cut at {end}");
+        }
+        for damaged in [
+            "CWX1\n42\n123".to_string(),
+            valid.replace("build=26300.10248", "build=26300."),
+            valid.replace("0000000000000000", "00000000000000ff"),
+            valid.replace("recovery=restart-explorer", "recovery=unknown"),
+            format!("{valid}extra\n"),
+        ] {
+            fs::write(&path, &damaged)?;
+            assert_eq!(save(654321), Err(CHECKPOINT_FAILED));
+            assert_eq!(fs::read_to_string(&path)?, damaged);
+        }
+        fs::write(&path, &valid)?;
+        let blocked = path.with_extension("tmp");
+        fs::create_dir(&blocked)?;
+        assert_eq!(save(654321), Err(CHECKPOINT_FAILED));
+        assert_eq!(fs::read_to_string(&path)?, valid);
+        fs::remove_dir(blocked)?;
+        save(654321).unwrap();
+        assert_eq!(
+            checkpoint_owner(&fs::read_to_string(&path)?),
+            Some((42, 654321))
+        );
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)
     }
 
     #[test]

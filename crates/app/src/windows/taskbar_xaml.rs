@@ -251,15 +251,11 @@ struct Layer {
 impl Layer {
     fn apply(&mut self, levels: Option<[u8; 2]>) -> bool {
         let opacity = levels.map(|pair| pair[usize::from(self.role == Role::Stroke)]);
-        self.properties
-            .iter_mut()
-            .all(|property| property.apply(opacity))
+        Property::apply_all(&mut self.properties, opacity)
     }
 
     fn restore(&mut self) -> bool {
-        // Roll back every successful property even if another one needs retry.
-        self.properties.retain_mut(|property| !property.restore());
-        self.properties.is_empty()
+        Property::restore_all(&mut self.properties)
     }
 }
 

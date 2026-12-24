@@ -277,9 +277,124 @@ impl Change {
     }
 }
 
-pub struct Property {
+// Keep the decision to write or roll back independent of COM. The handle
+// and its captured local box stay on the owning XAML apartment.
+pub(super) trait LocalProperty {
+    type Value;
+
+    fn local(&self) -> Option<Self::Value>;
+    fn is_original(&self, local: &Self::Value, target: Change) -> bool;
+    fn owns_local(&self, local: &Self::Value, target: Change) -> Option<bool>;
+    fn effective_matches(&self, target: Change) -> Option<bool>;
+    fn put(&self, next: Change) -> bool;
+    fn reset(&self) -> bool;
+}
+
+pub(super) struct Property<A = Xaml> {
+    access: A,
     target: Change,
-    written: bool,
+    attempted: bool,
+    prior_opacity: Option<u8>,
+}
+
+impl<A: LocalProperty> Property<A> {
+    fn new(access: A, target: Change) -> Self {
+        Self {
+            access,
+            target,
+            attempted: false,
+            prior_opacity: None,
+        }
+    }
+
+    pub(super) fn apply_all(properties: &mut [Self], opacity: Option<u8>) -> bool {
+        properties
+            .iter_mut()
+            .all(|property| property.apply(opacity))
+    }
+
+    pub(super) fn restore_all(properties: &mut Vec<Self>) -> bool {
+        // A failed reset must not block rollback of any other property.
+        properties.retain_mut(|property| !property.restore());
+        properties.is_empty()
+    }
+
+    fn matches(&self) -> bool {
+        self.access
+            .local()
+            .and_then(|local| self.access.owns_local(&local, self.target))
+            == Some(true)
+            && self.access.effective_matches(self.target) == Some(true)
+    }
+
+    fn apply(&mut self, opacity: Option<u8>) -> bool {
+        let next = match self.target {
+            Change::Opacity(_) => match opacity {
+                Some(percent) => Change::Opacity(percent),
+                None => return false,
+            },
+            other => other,
+        };
+        if self.attempted {
+            if !self.matches() {
+                return false;
+            }
+            if self.target == next {
+                return true;
+            }
+        } else if !self
+            .access
+            .local()
+            .is_some_and(|local| self.access.is_original(&local, self.target))
+        {
+            // A preceding setter (e.g. Width) may have changed this local
+            // value (Height) since capture. Do not overwrite the new value.
+            return false;
+        }
+
+        // Even a failing setter may have changed the local value. Only
+        // opacity can change again during a session. Keep both candidates
+        // on failure until rollback can read which one is actually present.
+        let success = self.access.put(next);
+        self.prior_opacity = match self.target {
+            Change::Opacity(old) if self.attempted && !success => Some(old),
+            _ => None,
+        };
+        self.target = next;
+        self.attempted = true;
+        success && self.matches()
+    }
+
+    fn restore(&self) -> bool {
+        if !self.attempted {
+            return true;
+        }
+        let Some(current) = self.access.local() else {
+            return false;
+        };
+        // A style or animation can mask the effective value. Only the
+        // local override determines whether this session still owns it.
+        let mut owned = self.access.owns_local(&current, self.target);
+        if owned == Some(false)
+            && let Some(old) = self.prior_opacity
+        {
+            owned = self.access.owns_local(&current, Change::Opacity(old));
+        }
+        match owned {
+            Some(false) => true,
+            None => false,
+            Some(true) => {
+                self.access.reset()
+                    && self
+                        .access
+                        .local()
+                        .is_some_and(|value| self.access.is_original(&value, self.target))
+            }
+        }
+    }
+}
+
+pub(super) struct Xaml {
     element: Ptr,
     object: Ptr,
     property: Ptr,
@@ -319,9 +434,7 @@ impl Property {
                 com_out(|out| missing(dependency.raw(), out))?,
             )
         };
-        let mut entry = Self {
-            target,
-            written: false,
+        let mut entry = Xaml {
             element,
             object,
             property,
@@ -338,8 +451,12 @@ impl Property {
             }
             entry.original = Some(local);
         }
-        Some(entry)
+        Some(Self::new(entry, target))
     }
+}
+
+impl LocalProperty for Xaml {
+    type Value = Ptr;
 
     fn local(&self) -> Option<Ptr> {
         // SAFETY: IDependencyObject.ReadLocalValue writes a boxed local value
@@ -354,31 +471,40 @@ impl Property {
         }
     }
 
-    fn owns_local(&self, local: &Ptr) -> Option<bool> {
+    fn is_original(&self, local: &Ptr, target: Change) -> bool {
+        match &self.original {
+            None => local.same_object(&self.unset),
+            Some(original) if target.scalar().is_some() => property_double(local)
+                .zip(property_double(original))
+                .is_some_and(|(a, b)| a == b || (a.is_nan() && b.is_nan())),
+            Some(original) => property_thickness(local)
+                .zip(property_thickness(original))
+                .is_some_and(|(a, b)| a == b),
+        }
+    }
+
+    fn owns_local(&self, local: &Ptr, target: Change) -> Option<bool> {
         if local.same_object(&self.unset) {
             return Some(false);
         }
-        if let Change::Margin(expected) = self.target {
+        if let Change::Margin(expected) = target {
             return Some(property_thickness(local)? == expected);
         }
-        Some((property_double(local)? - self.target.scalar()?).abs() < 1e-6)
+        Some((property_double(local)? - target.scalar()?).abs() < 1e-6)
     }
 
-    fn matches(&self, local: &Ptr) -> Option<bool> {
-        if !self.owns_local(local)? {
-            return Some(false);
-        }
+    fn effective_matches(&self, target: Change) -> Option<bool> {
         // SAFETY: IFrameworkElement.Margin uses a four-double Thickness.
         // All other selected getters receive a pointer to one double.
         unsafe {
-            let slot = self.target.slots().1;
-            if let Change::Margin(expected) = self.target {
+            let slot = target.slots().1;
+            if let Change::Margin(expected) = target {
                 let mut value = Thickness::default();
                 let get: unsafe extern "system" fn(*mut c_void, *mut Thickness) -> HRESULT =
                     self.element.slot(slot);
                 return succeeded(get(self.element.raw(), &mut value)).then_some(value == expected);
             }
-            let expected = self.target.scalar()?;
+            let expected = target.scalar()?;
             let mut value = 0.0;
             let get: unsafe extern "system" fn(*mut c_void, *mut f64) -> HRESULT =
                 self.element.slot(slot);
@@ -390,22 +516,7 @@ impl Property {
         }
     }
 
-    pub fn apply(&mut self, opacity: Option<u8>) -> bool {
-        let next = match self.target {
-            Change::Opacity(_) => match opacity {
-                Some(percent) => Change::Opacity(percent),
-                None => return false,
-            },
-            other => other,
-        };
-        if self.written {
-            if self.local().and_then(|v| self.matches(&v)) != Some(true) {
-                return false;
-            }
-            if self.target == next {
-                return true;
-            }
-        }
+    fn put(&self, next: Change) -> bool {
         // SAFETY: Each interface was queried at capture and its property type
         // stays fixed. Setters take Thickness by value or one double on x64.
         let hr = unsafe {
@@ -420,31 +531,10 @@ impl Property {
                 put(self.element.raw(), next.scalar().unwrap_or_default())
             }
         };
-        if !succeeded(hr) {
-            return false;
-        }
-        self.target = next;
-        self.written = true;
-        self.local().and_then(|v| self.matches(&v)) == Some(true)
+        succeeded(hr)
     }
 
-    pub fn restore(&mut self) -> bool {
-        if !self.written {
-            return true;
-        }
-        let Some(current) = self.local() else {
-            return false;
-        };
-        // A style or animation may mask a successful local write. In that
-        // case rollback still owns the override even if effective readback failed.
-        match self.owns_local(&current) {
-            Some(false) => {
-                self.written = false;
-                return true;
-            }
-            None => return false,
-            Some(true) => {}
-        }
+    fn reset(&self) -> bool {
         // SAFETY: On the owning apartment, restore the exact local box or
         // clear the local override. References remain alive through the call.
         let hr = unsafe {
@@ -461,18 +551,7 @@ impl Property {
                 clear(self.object.raw(), self.property.raw())
             }
         };
-        let restored = succeeded(hr)
-            && self.local().is_some_and(|value| match &self.original {
-                None => value.same_object(&self.unset),
-                Some(original) if self.target.scalar().is_some() => property_double(&value)
-                    .zip(property_double(original))
-                    .is_some_and(|(a, b)| a == b || (a.is_nan() && b.is_nan())),
-                Some(original) => property_thickness(&value)
-                    .zip(property_thickness(original))
-                    .is_some_and(|(a, b)| a == b),
-            });
-        self.written = !restored;
-        restored
+        succeeded(hr)
     }
 }
 
@@ -504,4 +583,188 @@ pub fn guid_eq(left: &GUID, right: &GUID) -> bool {
         && left.data2 == right.data2
         && left.data3 == right.data3
         && left.data4 == right.data4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Default, PartialEq)]
+    enum Fault {
+        #[default]
+        None,
+        Unreadable,
+        BeforeWrite,
+        AfterWrite,
+        Masked,
+        Reset,
+        IgnoreReset,
+    }
+
+    #[derive(Default)]
+    struct Slot {
+        value: Cell<Option<Change>>,
+        fault: Cell<Fault>,
+        writes: Cell<usize>,
+        resets: Cell<usize>,
+    }
+
+    impl Slot {
+        fn capture(&self, target: Change) -> Property<Fake<'_>> {
+            Property::new(
+                Fake {
+                    slot: self,
+                    original: self.value.get(),
+                },
+                target,
+            )
+        }
+    }
+
+    struct Fake<'a> {
+        slot: &'a Slot,
+        original: Option<Change>,
+    }
+
+    impl LocalProperty for Fake<'_> {
+        type Value = Option<Change>;
+
+        fn local(&self) -> Option<Self::Value> {
+            (self.slot.fault.get() != Fault::Unreadable).then(|| self.slot.value.get())
+        }
+
+        fn is_original(&self, local: &Self::Value, _: Change) -> bool {
+            *local == self.original
+        }
+
+        fn owns_local(&self, local: &Self::Value, target: Change) -> Option<bool> {
+            Some(*local == Some(target))
+        }
+
+        fn effective_matches(&self, target: Change) -> Option<bool> {
+            Some(self.slot.fault.get() != Fault::Masked && self.slot.value.get() == Some(target))
+        }
+
+        fn put(&self, next: Change) -> bool {
+            self.slot.writes.set(self.slot.writes.get() + 1);
+            if self.slot.fault.get() == Fault::BeforeWrite {
+                return false;
+            }
+            self.slot.value.set(Some(next));
+            self.slot.fault.get() != Fault::AfterWrite
+        }
+
+        fn reset(&self) -> bool {
+            self.slot.resets.set(self.slot.resets.get() + 1);
+            match self.slot.fault.get() {
+                Fault::Reset => false,
+                Fault::IgnoreReset => true,
+                _ => {
+                    self.slot.value.set(self.original);
+                    true
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn icon_failure_restores_written_dimensions_and_preserves_unset_values() {
+        for fault in [Fault::BeforeWrite, Fault::AfterWrite, Fault::Masked] {
+            let width = Slot::default();
+            let height = Slot::default();
+            width.value.set(Some(Change::Width(16)));
+            let mut icon = vec![
+                width.capture(Change::Width(24)),
+                height.capture(Change::Height(24)),
+            ];
+            height.fault.set(fault);
+            assert!(!Property::apply_all(&mut icon, None));
+            assert!(width.value.get() == Some(Change::Width(24)));
+            assert!(Property::restore_all(&mut icon));
+            assert!(icon.is_empty());
+            assert!(width.value.get() == Some(Change::Width(16)));
+            assert!(height.value.get().is_none());
+            assert_eq!(
+                height.resets.get(),
+                usize::from(fault != Fault::BeforeWrite)
+            );
+        }
+    }
+
+    #[test]
+    fn initial_write_rechecks_local_value_and_keeps_external_margin() {
+        let height = Slot::default();
+        let margin = Slot::default();
+        let external = Change::Margin(Thickness {
+            bottom: 7.0,
+            ..Default::default()
+        });
+        let mut frame = vec![
+            margin.capture(Change::Margin(Thickness::default())),
+            height.capture(Change::Height(40)),
+        ];
+        assert!(frame[0].apply(None));
+        height.value.set(Some(Change::Height(42)));
+        assert!(!frame[1].apply(None));
+        assert_eq!(height.writes.get(), 0);
+        margin.value.set(Some(external));
+        assert!(Property::restore_all(&mut frame));
+        assert!(margin.value.get() == Some(external));
+        assert!(height.value.get() == Some(Change::Height(42)));
+        assert_eq!(margin.resets.get() + height.resets.get(), 0);
+    }
+
+    #[test]
+    fn rollback_retries_only_unverified_properties() {
+        for fault in [Fault::Unreadable, Fault::Reset, Fault::IgnoreReset] {
+            let x = Slot::default();
+            let y = Slot::default();
+            let mut radius = vec![
+                x.capture(Change::RadiusX(12)),
+                y.capture(Change::RadiusY(12)),
+            ];
+            assert!(Property::apply_all(&mut radius, None));
+            x.fault.set(fault);
+            assert!(!Property::restore_all(&mut radius));
+            assert_eq!(radius.len(), 1);
+            assert!(y.value.get().is_none());
+            x.fault.set(Fault::None);
+            assert!(Property::restore_all(&mut radius));
+            assert!(x.value.get().is_none());
+            assert_eq!(y.resets.get(), 1);
+        }
+    }
+
+    #[test]
+    fn failed_opacity_update_keeps_both_possible_overrides_until_readable() {
+        for fault in [Fault::BeforeWrite, Fault::AfterWrite] {
+            let slot = Slot::default();
+            slot.value.set(Some(Change::Opacity(100)));
+            let mut fill = vec![slot.capture(Change::Opacity(35))];
+            assert!(Property::apply_all(&mut fill, Some(35)));
+            assert!(Property::apply_all(&mut fill, Some(35)));
+            assert_eq!(slot.writes.get(), 1);
+            slot.fault.set(fault);
+            assert!(!Property::apply_all(&mut fill, Some(85)));
+            slot.fault.set(Fault::Unreadable);
+            assert!(!Property::restore_all(&mut fill));
+            slot.fault.set(Fault::None);
+            assert!(Property::restore_all(&mut fill));
+            assert!(slot.value.get() == Some(Change::Opacity(100)));
+        }
+    }
+
+    #[test]
+    fn external_opacity_stops_refresh_and_is_not_reset() {
+        let slot = Slot::default();
+        let mut fill = vec![slot.capture(Change::Opacity(0))];
+        assert!(Property::apply_all(&mut fill, Some(35)));
+        slot.value.set(Some(Change::Opacity(65)));
+        assert!(!Property::apply_all(&mut fill, Some(85)));
+        assert!(Property::restore_all(&mut fill));
+        assert!(slot.value.get() == Some(Change::Opacity(65)));
+        assert_eq!(slot.writes.get(), 1);
+        assert_eq!(slot.resets.get(), 0);
+    }
 }
