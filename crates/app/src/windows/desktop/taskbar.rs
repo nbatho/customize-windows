@@ -14,13 +14,13 @@ struct Draft {
 
 #[derive(Clone, Copy)]
 enum RestoreDecision {
-    Check,
+    Check(Option<Record>),
     Keep,
     Confirmed(Record, Value),
 }
 
 type Decisions = [RestoreDecision; SETTING_COUNT];
-const CHECK_ALL: Decisions = [RestoreDecision::Check; SETTING_COUNT];
+const NO_RESTORE: Decisions = [RestoreDecision::Keep; SETTING_COUNT];
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -163,7 +163,11 @@ impl Panel {
                 }
             }
         }
-        match saved_records() {
+        self.update_records(saved_records());
+    }
+
+    fn update_records(&mut self, result: std::io::Result<Records>) {
+        match result {
             Ok(records) => {
                 self.records = records;
                 if !self.journal_readable && self.feedback == "Không đọc được mốc khôi phục."
@@ -175,10 +179,15 @@ impl Panel {
             }
             Err(error) => {
                 self.journal_readable = false;
+                self.records = [None; SETTING_COUNT];
                 self.feedback = "Không đọc được mốc khôi phục.".into();
                 self.details = vec![error.to_string()];
             }
         }
+    }
+
+    pub(super) fn journal_readable(&self) -> bool {
+        self.journal_readable
     }
 
     pub(super) fn available(&self, setting: Setting) -> bool {
@@ -283,6 +292,10 @@ impl Panel {
         self.current[Setting::AutoHide as usize].is_some()
     }
 
+    pub(super) fn auto_hide_pending(&self) -> bool {
+        self.records[Setting::AutoHide as usize].is_some_and(|record| record.pending)
+    }
+
     pub(super) fn dropdown_values(&self, setting: Setting) -> impl Iterator<Item = Value> {
         let choices = setting.choices();
         let original = self.current[setting as usize].filter(|value| !choices.contains(value));
@@ -345,7 +358,9 @@ impl Panel {
     }
 
     fn restore_decisions(&self, mut confirm: impl FnMut(&str) -> bool) -> Decisions {
-        let mut decisions = CHECK_ALL;
+        // A prompt for one item may remain open while another item's
+        // checkpoint changes. Bind every decision to the displayed list.
+        let mut decisions = self.records.map(RestoreDecision::Check);
         for setting in Setting::ALL {
             let Some((record, Some(current))) = self.saved(setting) else {
                 continue;
@@ -382,7 +397,7 @@ impl Panel {
         let decisions = if matches!(action, Action::Restore) {
             self.restore_decisions(confirm)
         } else {
-            CHECK_ALL
+            NO_RESTORE
         };
         let (sender, receiver) = mpsc::channel();
         match std::thread::Builder::new().spawn(move || {
@@ -440,25 +455,10 @@ fn operate(
     action: Action,
     decisions: Decisions,
 ) -> Outcome {
-    let (backend, mut records) = match LockedSettings::open(settings) {
-        Ok(opened) => opened,
-        Err(error) => {
-            return Outcome {
-                clear_drafts: [false; SETTING_COUNT],
-                feedback: "Không thể mở mốc khôi phục.".into(),
-                details: vec![error.to_string()],
-            };
-        }
-    };
     if let Action::AdaptiveAutoHide(hidden) = action {
-        let result =
-            if hidden && records[Setting::AutoHide as usize].is_some_and(|record| record.pending) {
-                Err(Error::Io(std::io::Error::other(
-                    "Cần hoàn tất hoặc khôi phục lượt tự ẩn trước đó.",
-                )))
-            } else {
-                backend.adaptive_auto_hide(hidden)
-            };
+        let result = LockedSettings::lock(settings)
+            .map_err(Error::from)
+            .and_then(|backend| backend.adaptive_auto_hide(hidden));
         return Outcome {
             clear_drafts: [false; SETTING_COUNT],
             feedback: match &result {
@@ -470,7 +470,16 @@ fn operate(
             details: result.err().map(error_reason).into_iter().collect(),
         };
     }
-    operate_items(&backend, &mut records, drafts, action, decisions)
+    match LockedSettings::open(settings) {
+        Ok((backend, mut records)) => {
+            operate_items(&backend, &mut records, drafts, action, decisions)
+        }
+        Err(error) => Outcome {
+            clear_drafts: [false; SETTING_COUNT],
+            feedback: "Không thể mở mốc khôi phục.".into(),
+            details: vec![error.to_string()],
+        },
+    }
 }
 
 fn operate_items(
@@ -488,7 +497,14 @@ fn operate_items(
         let index = setting as usize;
         let result = match action {
             Action::Restore if records[index].is_some() => match decisions[index] {
-                RestoreDecision::Check => transaction::restore(backend, records, setting),
+                RestoreDecision::Check(expected) if records[index] != expected => {
+                    failures.push(format!(
+                        "{} — Mốc khôi phục đã đổi. Hãy kiểm tra lại trước khi khôi phục.",
+                        label(setting)
+                    ));
+                    continue;
+                }
+                RestoreDecision::Check(_) => transaction::restore(backend, records, setting),
                 RestoreDecision::Keep => Err(Error::Conflict),
                 RestoreDecision::Confirmed(record, current) => {
                     transaction::restore_confirmed(backend, records, setting, record, current)
@@ -605,7 +621,8 @@ mod tests {
                 let before = self.values.get()[index];
                 drafts[index] = Some(Draft { before, desired });
             }
-            operate_items(self, &mut records, drafts, action, CHECK_ALL)
+            let decisions = records.map(RestoreDecision::Check);
+            operate_items(self, &mut records, drafts, action, decisions)
         }
     }
 
@@ -646,6 +663,32 @@ mod tests {
     }
 
     #[test]
+    fn damaged_journal_hides_stale_rows_until_a_successful_recheck() {
+        let mut panel = Panel::new(Settings::new(None));
+        let setting = Setting::AutoHide;
+        let index = setting as usize;
+        panel.current[index] = Some(Value::On);
+        let mut records = [None; SETTING_COUNT];
+        records[index] = Some(Record {
+            original: Value::Off,
+            previous: Value::On,
+            intended: Value::On,
+            pending: false,
+        });
+        panel.update_records(Ok(records));
+        assert!(panel.can_restore());
+        panel.update_records(Err(io::ErrorKind::InvalidData.into()));
+        assert!(!panel.journal_readable());
+        assert!(!panel.can_restore() && !panel.available(setting));
+        assert!(panel.saved(setting).is_none());
+        assert!(!panel.details.is_empty());
+        panel.update_records(Ok(records));
+        assert!(panel.journal_readable() && panel.can_restore());
+        assert!(panel.saved(setting).is_some());
+        assert!(panel.details.is_empty() && panel.feedback.is_empty());
+    }
+
+    #[test]
     fn search_describes_the_hidden_button_and_preserves_win_s() {
         let mut panel = Panel::new(Settings::new(None));
         let setting = Setting::Search;
@@ -679,7 +722,7 @@ mod tests {
         }
         fake.set(Setting::Combine, Value::Number(2));
         let mut records = fake.saved.get();
-        let result = operate_items(&fake, &mut records, drafts, Action::Apply, CHECK_ALL);
+        let result = operate_items(&fake, &mut records, drafts, Action::Apply, NO_RESTORE);
         assert_eq!(result.details.len(), 1);
         assert!(result.clear_drafts[Setting::Combine as usize]);
         assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(2));
@@ -905,6 +948,61 @@ mod tests {
         fake.saved.set(original);
         assert!(restore(confirmed).details.is_empty());
         assert_eq!(fake.read(setting).unwrap(), Value::Missing);
+        assert_eq!(fake.saved.get(), [None; SETTING_COUNT]);
+    }
+
+    #[test]
+    fn restore_skips_new_and_replaced_checkpoints_during_another_items_prompt() {
+        let fake = Fake::new();
+        fake.run(
+            Action::Apply,
+            &[
+                (Setting::Alignment, Value::Number(1)),
+                (Setting::Search, Value::Number(1)),
+                (Setting::TaskView, Value::Off),
+            ],
+        );
+        fake.set(Setting::Search, Value::Number(2));
+        let mut panel = Panel::new(Settings::new(None));
+        panel.records = fake.saved.get();
+        panel.current = fake.values.get().map(Some);
+        let decisions = panel.restore_decisions(|question| {
+            assert!(question.contains(label(Setting::Search)));
+            // The current alignment still matches the intended value, but
+            // the replacement checkpoint would restore a different original.
+            let mut replaced = fake.saved.get();
+            replaced[Setting::Alignment as usize]
+                .as_mut()
+                .unwrap()
+                .original = Value::Number(0);
+            fake.saved.set(replaced);
+            fake.run(Action::Apply, &[(Setting::Widgets, Value::On)]);
+            true
+        });
+        let before = fake.saved.get();
+        let result = operate_items(
+            &fake,
+            &mut fake.saved.get(),
+            [None; SETTING_COUNT],
+            Action::Restore,
+            decisions,
+        );
+        assert_eq!(result.details.len(), 2);
+        for setting in [Setting::Alignment, Setting::Widgets] {
+            assert!(
+                result
+                    .details
+                    .iter()
+                    .any(|line| line.starts_with(label(setting)))
+            );
+            assert_eq!(fake.saved.get()[setting as usize], before[setting as usize]);
+        }
+        assert_eq!(fake.read(Setting::Alignment).unwrap(), Value::Number(1));
+        assert_eq!(fake.read(Setting::Widgets).unwrap(), Value::On);
+        assert_eq!(fake.read(Setting::TaskView).unwrap(), Value::Missing);
+        assert_eq!(fake.read(Setting::Search).unwrap(), Value::Missing);
+        assert!(fake.run(Action::Restore, &[]).details.is_empty());
+        assert_eq!(fake.read(Setting::Alignment).unwrap(), Value::Number(0));
         assert_eq!(fake.saved.get(), [None; SETTING_COUNT]);
     }
 

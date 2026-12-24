@@ -1948,6 +1948,8 @@ impl Canvas {
                 "Không đọc được mốc tự ẩn tạm thời."
             } else if desktop.taskbar.adaptive_saved() && !desktop.advanced.watching() {
                 "Có mốc tự ẩn tạm thời. Khôi phục trước khi bật quy tắc mới."
+            } else if desktop.taskbar.auto_hide_pending() {
+                "Cần hoàn tất hoặc khôi phục lượt tự ẩn trước đó."
             } else {
                 "Các quy tắc dùng cài đặt tự ẩn chung của Windows, có thể ảnh hưởng các màn hình khác."
             };
@@ -2561,7 +2563,13 @@ impl Canvas {
             self.fill_rgb(Rect(x, TABLE_TOP, width, 12), p.container);
             self.label(
                 Rect(x + c1, TABLE_TOP, width - 32, 54),
-                "Chưa có mốc khôi phục nào trong nhóm này. Mốc sẽ tự động được tạo trước lần ghi đầu tiên.",
+                if !desktop.taskbar.journal_readable()
+                    && matches!(desktop.restore_filter, RestoreFilter::All | RestoreFilter::Taskbar)
+                {
+                    "Không đọc được mốc Taskbar. Chọn “Chi tiết” để xem lỗi hoặc “Kiểm tra lại mốc” để đọc lại."
+                } else {
+                    "Chưa có mốc khôi phục nào trong nhóm này. Mốc sẽ tự động được tạo trước lần ghi đầu tiên."
+                },
                 12,
                 400,
                 p.quiet,
@@ -3000,6 +3008,11 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
             Icon::Shield,
             "Lưu cục bộ tại LocalAppData\\CustomizeWindows\\profiles-v1.txt · Khóa độc quyền khi ghi".into(),
             false,
+        ),
+        Page::Restore if !desktop.taskbar.journal_readable() => (
+            Icon::Info,
+            "Không đọc được mốc Taskbar.".into(),
+            true,
         ),
         Page::Restore => (
             Icon::Shield,

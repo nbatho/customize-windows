@@ -90,10 +90,8 @@ impl Advanced {
         self.supported
             && (self.watching()
                 || (!self.release
-                    && !panel.busy()
-                    && panel.adaptive_readable()
-                    && !panel.adaptive_saved()
-                    && panel.auto_hide_available()))
+                    && panel.available(Setting::AutoHide)
+                    && !panel.auto_hide_pending()))
     }
 
     pub(super) fn toggle_hotkey(&mut self, window: HWND) {
@@ -291,6 +289,37 @@ impl Advanced {
 mod tests {
     use super::Recheck::{FullscreenEntry, FullscreenFallback, Settled};
     use super::{Advanced, Foreground};
+
+    #[test]
+    fn combined_rules_hide_if_any_condition_matches_and_only_accelerate_fullscreen() {
+        let mut advanced = Advanced::new(None);
+        for rules in 0..8 {
+            advanced.intelligent = rules & 1 != 0;
+            advanced.fullscreen = rules & 2 != 0;
+            advanced.dodge = rules & 4 != 0;
+            for state in 0..8 {
+                let maximized = state & 1 != 0;
+                let fullscreen = state & 2 != 0;
+                let overlaps_taskbar = state & 4 != 0;
+                let window = Foreground::Window {
+                    hwnd: std::ptr::null_mut(),
+                    maximized,
+                    fullscreen,
+                    overlaps_taskbar,
+                };
+                let matched = (maximized && rules & 1 != 0)
+                    || (fullscreen && rules & 3 != 0)
+                    || (overlaps_taskbar && rules & 4 != 0);
+                assert_eq!(advanced.preferred(window, Settled), Some(matched));
+                for check in [FullscreenEntry, FullscreenFallback] {
+                    assert_eq!(
+                        advanced.preferred(window, check),
+                        (matched && fullscreen).then_some(true)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn intelligent_and_dodge_rules_use_distinct_conditions() {

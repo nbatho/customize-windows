@@ -388,7 +388,19 @@ fn temporary_path() -> io::Result<PathBuf> {
 
 fn temporary_records(path: &Path) -> io::Result<Records> {
     let records = read_records(path)?;
-    if records.iter().skip(1).any(Option::is_some) {
+    // Rules only request On. If Windows was already On, no checkpoint
+    // was necessary. Reject any other transition, including a normal
+    // Taskbar journal accidentally copied over the temporary one.
+    let invalid_transition = records[Setting::AutoHide as usize].is_some_and(|record| {
+        record.original != Value::Off
+            || !matches!(
+                (record.pending, record.previous, record.intended),
+                (true, Value::Off, Value::On)
+                    | (false, Value::On, Value::On)
+                    | (true, Value::On, Value::Off)
+            )
+    });
+    if invalid_transition || records.iter().skip(1).any(Option::is_some) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Mốc tự ẩn tạm thời không hợp lệ.",
@@ -408,32 +420,46 @@ pub(super) struct LockedSettings {
 }
 
 impl LockedSettings {
-    pub(super) fn open(settings: Settings) -> io::Result<(Self, Records)> {
+    pub(super) fn lock(settings: Settings) -> io::Result<Self> {
         // An exclusive share mode serializes the full read/write/verify operation.
         // Windows releases the lock if the app is interrupted.
         let (folder, lock) = open_lock("taskbar.lock")?;
         let path = folder.join(FILE);
-        let records = read_records(&path)?;
-        Ok((
-            Self {
-                settings,
-                path,
-                _lock: lock,
-            },
-            records,
-        ))
+        Ok(Self {
+            settings,
+            path,
+            _lock: lock,
+        })
+    }
+
+    pub(super) fn open(settings: Settings) -> io::Result<(Self, Records)> {
+        let locked = Self::lock(settings)?;
+        let records = read_records(&locked.path)?;
+        Ok((locked, records))
     }
 
     pub(super) fn adaptive_auto_hide(&self, hidden: bool) -> Result<(), Error> {
-        let path = temporary_path()?;
-        let mut records = temporary_records(&path)?;
+        let path = self.path.with_file_name(TEMPORARY_FILE);
         let scope = TemporaryAutoHide { locked: self, path };
-        if !hidden {
-            return transaction::restore(&scope, &mut records, Setting::AutoHide);
-        }
-        let current = scope.read(Setting::AutoHide)?;
-        transaction::apply(&scope, &mut records, Setting::AutoHide, current, Value::On)
+        update_temporary(&scope, &scope.path, hidden)
     }
+}
+
+fn update_temporary(scope: &impl Transaction, path: &Path, hidden: bool) -> Result<(), Error> {
+    let mut records = temporary_records(path)?;
+    // Both operations hold taskbar.lock. Restoring an independent verified
+    // marker must still work if the regular settings journal is unreadable.
+    if !hidden {
+        return transaction::restore(scope, &mut records, Setting::AutoHide);
+    }
+    let regular = read_records(&path.with_file_name(FILE))?;
+    if regular[Setting::AutoHide as usize].is_some_and(|record| record.pending) {
+        return Err(Error::Io(io::Error::other(
+            "Cần hoàn tất hoặc khôi phục lượt tự ẩn trước đó.",
+        )));
+    }
+    let current = scope.read(Setting::AutoHide)?;
+    transaction::apply(scope, &mut records, Setting::AutoHide, current, Value::On)
 }
 
 impl Transaction for LockedSettings {
@@ -481,6 +507,194 @@ impl Transaction for TemporaryAutoHide<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Use files for both the CWT2 journal and the simulated AppBar state
+    // so abrupt process exit tests never need to change Windows.
+    struct TestAutoHide {
+        dir: PathBuf,
+        exit_after_write: Option<bool>,
+    }
+
+    impl TestAutoHide {
+        fn new() -> io::Result<Self> {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("cw-hide-{}-{nonce}", std::process::id()));
+            fs::create_dir(&dir)?;
+            fs::write(dir.join("appbar.bin"), encode_value(Value::Off))?;
+            Ok(Self {
+                dir,
+                exit_after_write: None,
+            })
+        }
+
+        fn run(&self, hidden: bool) -> Result<(), Error> {
+            update_temporary(self, &self.dir.join(TEMPORARY_FILE), hidden)
+        }
+
+        fn record(&self) -> io::Result<Option<Record>> {
+            Ok(temporary_records(&self.dir.join(TEMPORARY_FILE))?[Setting::AutoHide as usize])
+        }
+    }
+
+    impl Drop for TestAutoHide {
+        fn drop(&mut self) {
+            if self.exit_after_write.is_none() {
+                for name in ["appbar.bin", TEMPORARY_FILE, FILE] {
+                    let _ = fs::remove_file(self.dir.join(name));
+                }
+                let _ = fs::remove_dir(&self.dir);
+            }
+        }
+    }
+
+    impl Transaction for TestAutoHide {
+        fn read(&self, setting: Setting) -> io::Result<Value> {
+            assert_eq!(setting, Setting::AutoHide);
+            decode_value(&fs::read(self.dir.join("appbar.bin"))?)
+        }
+
+        fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+            assert_eq!(setting, Setting::AutoHide);
+            let record = self.record()?.unwrap();
+            assert!(record.pending);
+            assert_eq!(record.intended, value);
+            if self.exit_after_write == Some(false) {
+                std::process::exit(42);
+            }
+            fs::write(self.dir.join("appbar.bin"), encode_value(value))?;
+            if self.exit_after_write == Some(true) {
+                std::process::exit(42);
+            }
+            Ok(())
+        }
+
+        fn save(&self, records: &Records) -> io::Result<()> {
+            crate::windows::journal::write_verified(
+                &self.dir.join(TEMPORARY_FILE),
+                &encode_records(records),
+            )
+        }
+    }
+
+    #[test]
+    fn temporary_hide_recovers_after_exit_at_each_write_boundary() -> io::Result<()> {
+        const CHILD: &str = "CW_TEST_FAKE_APPBAR";
+        if let Ok(id) = std::env::var(CHILD) {
+            let suffix = id.strip_prefix("cw-hide-").unwrap();
+            assert!(suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+            let fake = TestAutoHide {
+                dir: std::env::temp_dir().join(id),
+                exit_after_write: Some(std::env::var("CW_HIDE_AFTER").unwrap() == "true"),
+            };
+            fake.run(std::env::var("CW_HIDE_APPLY").unwrap() == "true")
+                .unwrap();
+            panic!("child did not reach the simulated write");
+        }
+        for hide in [true, false] {
+            for after in [false, true] {
+                let fake = TestAutoHide::new()?;
+                if !hide {
+                    fake.run(true).unwrap();
+                }
+                let child = std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(CHILD, fake.dir.file_name().unwrap())
+                    .env("CW_HIDE_APPLY", hide.to_string())
+                    .env("CW_HIDE_AFTER", after.to_string())
+                    .output()?;
+                assert_eq!(child.status.code(), Some(42));
+                let record = fake.record()?.unwrap();
+                assert!(record.pending);
+                assert_eq!(record.original, Value::Off);
+                assert_eq!(fake.read(Setting::AutoHide)?.enabled(), hide == after);
+                fake.run(false).unwrap();
+                fake.run(false).unwrap();
+                assert_eq!(fake.read(Setting::AutoHide)?, Value::Off);
+                assert!(fake.record()?.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_regular_journal_blocks_new_rules_but_not_verified_temporary_recovery()
+    -> io::Result<()> {
+        let fake = TestAutoHide::new()?;
+        let regular = fake.dir.join(FILE);
+        fake.run(true).unwrap();
+        fs::write(&regular, b"CWT2-truncated")?;
+        fake.run(false).unwrap();
+        assert_eq!(fake.read(Setting::AutoHide)?, Value::Off);
+        assert!(fake.record()?.is_none());
+        assert!(fake.run(true).is_err());
+        assert_eq!(fs::read(&regular)?, b"CWT2-truncated");
+        assert_eq!(fake.read(Setting::AutoHide)?, Value::Off);
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_hide_rejects_unwritable_marker_pending_regular_and_external_change()
+    -> io::Result<()> {
+        let fake = TestAutoHide::new()?;
+        let blocked = fake.dir.join(TEMPORARY_FILE).with_extension("tmp");
+        fs::create_dir(&blocked)?;
+        assert!(fake.run(true).is_err());
+        fs::remove_dir(blocked)?;
+        assert_eq!(fake.read(Setting::AutoHide)?, Value::Off);
+        assert!(fake.record()?.is_none());
+
+        let mut records = [None; SETTING_COUNT];
+        records[Setting::AutoHide as usize] = Some(Record {
+            original: Value::Off,
+            previous: Value::Off,
+            intended: Value::On,
+            pending: true,
+        });
+        let regular = fake.dir.join(FILE);
+        fs::write(&regular, encode_records(&records))?;
+        assert!(fake.run(true).is_err());
+        assert_eq!(fake.read(Setting::AutoHide)?, Value::Off);
+        assert!(fake.record()?.is_none());
+        fs::remove_file(regular)?;
+
+        fake.run(true).unwrap();
+        let saved = fake.record()?;
+        fs::write(fake.dir.join("appbar.bin"), encode_value(Value::Off))?;
+        assert!(matches!(fake.run(true), Err(Error::Conflict)));
+        assert_eq!(fake.record()?, saved);
+        fake.run(false).unwrap();
+        assert_eq!(fake.read(Setting::AutoHide)?, Value::Off);
+        assert!(fake.record()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_hide_leaves_existing_auto_hide_and_rejects_impossible_transitions()
+    -> io::Result<()> {
+        let fake = TestAutoHide::new()?;
+        fs::write(fake.dir.join("appbar.bin"), encode_value(Value::On))?;
+        fake.run(true).unwrap();
+        fake.run(false).unwrap();
+        assert!(fake.record()?.is_none());
+        assert_eq!(fake.read(Setting::AutoHide)?, Value::On);
+        let mut records = [None; SETTING_COUNT];
+        for setting in [Setting::AutoHide, Setting::TaskView] {
+            records[setting as usize] = Some(Record {
+                original: Value::On,
+                previous: Value::Off,
+                intended: Value::Off,
+                pending: false,
+            });
+            fake.save(&records)?;
+            assert!(fake.run(false).is_err());
+            assert_eq!(read_records(&fake.dir.join(TEMPORARY_FILE))?, records);
+            records[setting as usize] = None;
+        }
+        Ok(())
+    }
 
     // Real Win32 DWORDs under a new volatile key. Never notify the shell
     // or use the user's Explorer paths, including on failed assertions.
