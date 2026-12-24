@@ -2568,10 +2568,12 @@ impl Canvas {
             );
             TABLE_TOP + 54
         } else {
-            let (row_h, visible_len, hidden) = restore_table_fit(filtered.len(), footer_y);
-            for (index, row) in filtered.into_iter().take(visible_len).enumerate() {
+            let table = restore_table_fit(filtered.len(), footer_y, desktop.restore_page);
+            let row_h = table.row_h;
+            let visible = &filtered[table.rows.clone()];
+            for (index, row) in visible.iter().enumerate() {
                 let y = TABLE_TOP + index as i32 * (row_h + ROW_GAP);
-                let is_last = hidden == 0 && index + 1 == visible_len;
+                let is_last = table.pager_y.is_none() && index + 1 == visible.len();
                 if is_last {
                     self.card_rgb(Rect(x, y, width, row_h), p.container, p.container, 12);
                     self.fill_rgb(Rect(x, y, width, 12), p.container);
@@ -2616,22 +2618,27 @@ impl Canvas {
                     bi,
                 );
             }
-            let mut bottom = TABLE_TOP + visible_len as i32 * (row_h + ROW_GAP);
-            if hidden > 0 {
-                // The badge above counts every record, so the remainder is named
-                // instead of dropped. The module filter narrows the list to fit.
+            if let Some(bottom) = table.pager_y {
                 self.card_rgb(Rect(x, bottom, width, row_h), p.container, p.container, 12);
                 self.fill_rgb(Rect(x, bottom, width, 12), p.container);
                 self.label(
-                    Rect(x + c1, bottom, width - 32, row_h),
-                    &format!("Còn {hidden} mốc nữa — lọc theo mô-đun ở trên để xem hết."),
+                    Rect(x + c1, bottom, width - 260, row_h),
+                    &format!(
+                        "Mốc {}–{} trong {}  ·  Trang {}/{}",
+                        table.rows.start + 1,
+                        table.rows.end,
+                        filtered.len(),
+                        table.page + 1,
+                        table.pages
+                    ),
                     12,
                     600,
                     p.primary,
                 );
-                bottom += row_h + ROW_GAP;
+                bottom + row_h + ROW_GAP
+            } else {
+                TABLE_TOP + visible.len() as i32 * (row_h + ROW_GAP)
             }
-            bottom
         };
 
         // Bottom info card: CWT2 / LocalAppData, pushed below a tall table.
@@ -2735,23 +2742,30 @@ const INFO_HEIGHT: i32 = 58;
 const ROW_H_MAX: i32 = 44;
 const ROW_H_MIN: i32 = 34;
 
-/// Fits the restore table between its header and the footer bar. Rows shrink
-/// toward `ROW_H_MIN` before any record is dropped; the remainder, if the list
-/// still does not fit, is reported so the page can name it instead of hiding it.
-/// Returns the row height, how many records to draw, and how many are left.
-fn restore_table_fit(count: usize, footer_y: i32) -> (i32, usize, usize) {
-    let span = (footer_y - 12 - TABLE_TOP).max(ROW_H_MIN + ROW_GAP);
-    let count = count.max(1) as i32;
-    let row_h = (span / count - ROW_GAP).clamp(ROW_H_MIN, ROW_H_MAX);
-    let capacity = (span / (row_h + ROW_GAP)).max(1);
-    if count <= capacity {
-        (row_h, count as usize, 0)
-    } else {
-        (
-            row_h,
-            (capacity - 1) as usize,
-            (count - capacity + 1) as usize,
-        )
+pub(super) struct RestoreTable {
+    row_h: i32,
+    rows: std::ops::Range<usize>,
+    pub(super) page: usize,
+    pub(super) pages: usize,
+    pub(super) pager_y: Option<i32>,
+}
+
+/// Keep the native navigation buttons at the same height on every page.
+pub(super) fn restore_table_fit(count: usize, footer_y: i32, requested: usize) -> RestoreTable {
+    let span = footer_y - 12 - TABLE_TOP;
+    let row_h = (span / count.max(1) as i32 - ROW_GAP).clamp(ROW_H_MIN, ROW_H_MAX);
+    let capacity = (span / (row_h + ROW_GAP)).max(2) as usize;
+    let paged = count > capacity;
+    let per_page = capacity - usize::from(paged);
+    let pages = count.div_ceil(per_page).max(1);
+    let page = requested.min(pages - 1);
+    let start = page * per_page;
+    RestoreTable {
+        row_h,
+        rows: start..(start + per_page).min(count),
+        page,
+        pages,
+        pager_y: paged.then_some(TABLE_TOP + per_page as i32 * (row_h + ROW_GAP)),
     }
 }
 
@@ -3262,17 +3276,29 @@ mod tests {
     }
 
     #[test]
-    fn restore_table_never_drops_a_record_without_naming_it() {
-        let footer_y = HEIGHT - FOOTER_HEIGHT;
-        for count in 1..40usize {
-            let (row_h, visible, hidden) = restore_table_fit(count, footer_y);
-            assert!((ROW_H_MIN..=ROW_H_MAX).contains(&row_h), "count {count}");
-            assert_eq!(visible + hidden, count, "count {count}");
-            let slots = visible as i32 + i32::from(hidden > 0);
-            assert!(
-                TABLE_TOP + slots * (row_h + ROW_GAP) <= footer_y - 12,
-                "count {count} runs past the footer"
-            );
+    fn restore_pages_cover_every_record_once_and_stay_above_the_footer() {
+        for footer_y in [HEIGHT - FOOTER_HEIGHT, 750, 1080] {
+            for count in 0..=40 {
+                let first = restore_table_fit(count, footer_y, 0);
+                let mut seen = Vec::new();
+                for page in 0..first.pages {
+                    let table = restore_table_fit(count, footer_y, page);
+                    assert_eq!(table.page, page);
+                    assert_eq!(table.pager_y, first.pager_y);
+                    assert!((ROW_H_MIN..=ROW_H_MAX).contains(&table.row_h));
+                    let step = table.row_h + ROW_GAP;
+                    let end = TABLE_TOP + table.rows.len() as i32 * step;
+                    assert!(end <= table.pager_y.unwrap_or(footer_y - 12));
+                    if let Some(y) = table.pager_y {
+                        assert!(y + step <= footer_y - 12);
+                    }
+                    seen.extend(table.rows);
+                }
+                assert_eq!(seen, (0..count).collect::<Vec<_>>());
+                let last = restore_table_fit(count, footer_y, usize::MAX);
+                assert_eq!(last.page, first.pages - 1);
+                assert_eq!(last.rows.end, count);
+            }
         }
     }
 
@@ -3306,9 +3332,14 @@ mod tests {
     }
 
     #[test]
-    fn restore_table_shows_every_taskbar_record_at_the_base_height() {
-        // Taskbar alone keeps nine settings plus Hiện nhanh and Alt+Tab.
-        let (_, visible, hidden) = restore_table_fit(11, HEIGHT - FOOTER_HEIGHT);
-        assert_eq!((visible, hidden), (11, 0));
+    fn restore_table_only_reserves_a_pager_when_needed() {
+        let footer = HEIGHT - FOOTER_HEIGHT;
+        let short = restore_table_fit(11, footer, 2);
+        assert_eq!(short.rows, 0..11);
+        assert_eq!(short.pager_y, None);
+        let count = super::Setting::ALL.len() + 3;
+        let last = restore_table_fit(count, footer, 2);
+        assert_eq!(last.rows, 20..count);
+        assert_eq!(last.pages, 3);
     }
 }

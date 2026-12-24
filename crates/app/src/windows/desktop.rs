@@ -197,6 +197,8 @@ const RESTORE_RECHECK: usize = 359;
 const RESTORE_FILTER_BASE: usize = 360;
 const RESTORE_FILTER_LAST: usize = RESTORE_FILTER_BASE + RestoreFilter::ALL.len() - 1;
 const RESTORE_WINDOW_BORDER: usize = 365;
+const RESTORE_PREV: usize = 366;
+const RESTORE_NEXT: usize = 367;
 const RESTORE_NAV: usize = 370;
 
 const NAV_ITEMS: &[(usize, &str, Page, i32)] = &[
@@ -415,6 +417,7 @@ struct Desktop {
     dragging_background: Option<usize>,
     taskbar_group: usize,
     restore_filter: RestoreFilter,
+    restore_page: usize,
     search_edit: HWND,
     wm_exc_edit: HWND,
     profile_edit: HWND,
@@ -2066,6 +2069,7 @@ impl Desktop {
             Page::Restore => {
                 // Module filter pills (y = 122, h = 26)
                 let mut fx = left;
+                let mut filtered_count = 0;
                 for (idx, filter) in RestoreFilter::ALL.into_iter().enumerate() {
                     let count = match filter {
                         RestoreFilter::All => paint::total_restore_count(self),
@@ -2073,6 +2077,9 @@ impl Desktop {
                         RestoreFilter::Explorer => self.explorer.saved_count(),
                         RestoreFilter::WindowManager => self.window_manager.border_saved_count(),
                     };
+                    if self.restore_filter == filter {
+                        filtered_count = count;
+                    }
                     if filter == RestoreFilter::Explorer && count == 0 {
                         continue;
                     }
@@ -2090,14 +2097,31 @@ impl Desktop {
                     fx += pw + 8;
                 }
 
-                // Bottom info card button: Mở thư mục mốc (y = 459)
                 add(
                     RESTORE_OPEN_FOLDER,
                     Cow::Borrowed("Mở thư mục mốc"),
-                    Rect(left + width - 140, 459, 126, 32),
+                    Rect(right_edge - 136, 120, 136, 30),
                     Style::Tonal(Surface::Footer),
                     true,
                 );
+                let table = paint::restore_table_fit(filtered_count, footer_y, self.restore_page);
+                self.restore_page = table.page;
+                if let Some(y) = table.pager_y {
+                    add(
+                        RESTORE_PREV,
+                        Cow::Borrowed("Trang trước"),
+                        Rect(right_edge - 228, y + 2, 108, 30),
+                        Style::Outlined(Surface::Footer),
+                        table.page > 0,
+                    );
+                    add(
+                        RESTORE_NEXT,
+                        Cow::Borrowed("Trang sau"),
+                        Rect(right_edge - 112, y + 2, 104, 30),
+                        Style::Outlined(Surface::Footer),
+                        table.page + 1 < table.pages,
+                    );
+                }
 
                 // Footer buttons
                 let tb_count = paint::taskbar_restore_count(self);
@@ -2412,6 +2436,9 @@ impl Desktop {
 
     fn navigate(&mut self, window: HWND, page: Page) {
         let previous = self.page;
+        if page == Page::Restore && self.page != page {
+            self.restore_page = 0;
+        }
         self.page = page;
         if page == Page::Apps {
             self.apps.reload();
@@ -2725,8 +2752,17 @@ impl Desktop {
             RESTORE_FILTER_BASE..=RESTORE_FILTER_LAST if self.page == Page::Restore => {
                 if let Some(&filter) = RestoreFilter::ALL.get(id - RESTORE_FILTER_BASE) {
                     self.restore_filter = filter;
+                    self.restore_page = 0;
                     self.layout(window);
                 }
+            }
+            RESTORE_PREV | RESTORE_NEXT if self.page == Page::Restore => {
+                self.restore_page = if id == RESTORE_PREV {
+                    self.restore_page.saturating_sub(1)
+                } else {
+                    self.restore_page.saturating_add(1)
+                };
+                self.layout(window);
             }
             RESTORE_OPEN_FOLDER if self.page == Page::Restore => {
                 if let Ok(dir) = journal::directory() {
@@ -3956,6 +3992,7 @@ fn run_window() -> io::Result<()> {
                 dragging_background: None,
                 taskbar_group: 0,
                 restore_filter: RestoreFilter::All,
+                restore_page: 0,
                 search_edit: null_mut(),
                 wm_exc_edit: null_mut(),
                 profile_edit: null_mut(),
