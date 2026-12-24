@@ -15,6 +15,10 @@ fn main() {
         return;
     }
 
+    // XAML Diagnostics resolves the two COM entry points at runtime. Keep
+    // them exported by the DLL but out of an unused import library (LNK4104).
+    println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");
+
     println!("cargo:rerun-if-env-changed=RC");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("missing OUT_DIR"));
     let version = env!("CARGO_PKG_VERSION");
