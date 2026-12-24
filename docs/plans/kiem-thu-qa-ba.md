@@ -96,6 +96,35 @@ BA-04 trên Windows 11 26H2 x64 **26300.10248** với bản Release và hồ sơ
 | SM-05 | Thử hai tài khoản Windows có tùy chọn Taskbar khác nhau. | Mỗi tài khoản đọc và khôi phục cấu hình của chính mình. |
 | SM-06 | Thử giao diện trên một máy dùng ngôn ngữ khác máy phát triển. | Chuỗi và nút hiển thị đúng. Các phép kiểm tra dựa vào trạng thái, không nhầm vì nhãn Windows đã dịch. |
 
+### Kiểm tra bảo vệ mốc Taskbar ngày 24/12/2026
+
+Windows 11 Pro 26H2 x64 **26300.9974**, VMware, một màn hình 96 DPI, nhánh `feat/low-risk-customizer`, nền `fff2945`. Dùng Rust 1.100.1, Windows SDK 10.0.26100.0 và rust-lld. Mỗi lượt QA đặt `LOCALAPPDATA` tạm trong tiến trình thử. Không ghi cài đặt Windows, di chuột, khởi động lại Explorer, nạp DLL vào Explorer hoặc chạy WinGet. Không mở thêm bản dựng hỗ trợ.
+
+| Ca | Đã xác nhận | Còn lại |
+|---|---|---|
+| SM-01, SM-04, PF-06 | Định dạng, check, Clippy, Release và 127 test Rust đạt, gồm 81 ứng dụng, 38 core và 8 DLL. Sáu test Python đạt. Tệp EXE và DLL đều là PE x64. DLL xuất đúng `DllGetClassObject` và `DllCanUnloadNow`, không sinh thư viện nhập. | Loại 4 test tạo khóa HKCU tạm. Không chạy 6 ca chuyên biệt. Cần link.exe để kiểm tra LNK4104. |
+| TA-06, TA-07, TB-24 | Duyệt 8 tổ hợp quy tắc × 8 trạng thái cửa sổ khi ổn định và ở hai bước xử lý toàn màn hình. Dùng HWND Win32 ẩn để kiểm tra vùng phủ đủ, thiếu 1 pixel, màn hình liền kề và loại trừ chính Taskbar. | Cần quan sát chuyển tiêu điểm, Snap và toàn màn hình với Taskbar thật trên hai màn hình. |
+| TA-08, RV-06 đến RV-11 | Thay AppBar bằng tệp trạng thái trong thư mục thử. Tiến trình con thoát mã 42 trước hoặc sau từng bước ghi khi bật và khi trả tự ẩn. Đọc lại CWT2 trên đĩa, khôi phục hai lần và kiểm tra mốc rỗng. Thử mốc bị chặn ghi, sai mục, chuyển trạng thái vô lý, tự ẩn vốn bật, thay đổi bên ngoài và lượt chính chưa hoàn tất. Mốc chính hỏng chặn yêu cầu bật nhưng mốc tạm hợp lệ vẫn khôi phục độc lập. | Chạy lại với AppBar thật trên máy có snapshot. |
+| TA-13 | Dùng bộ giả lập cho thuộc tính XAML. Thử Width thành công rồi Height lỗi trước hoặc sau ghi, giá trị hiển thị bị che, Height thay đổi trước ghi, Margin và Opacity đổi ngoài phiên. Khi khôi phục, thử lỗi đọc, lỗi ghi trả và báo thành công nhưng đọc lại sai. Chỉ giữ mục chưa xác minh để thử lại. | Chưa kiểm tra COM, giao diện và cây XAML được tạo lại trên 26300.10248, 26300.10251. |
+| RV-05, TS-07 | Trong lúc xác nhận Search, thay mốc căn nút và thêm mốc Widgets. Cả hai mục bị bỏ qua. Search và Task View được khôi phục. Lượt sau dùng đúng mốc vừa đọc lại. | Cần thay đổi từ Settings thật. |
+| RV-15, RV-16 | Thử cắt CWX1 ở mọi vị trí trong nội dung bắt buộc. Thời điểm tạo còn một phần chữ số, thiếu trường, sai bố cục, sai hướng dẫn khôi phục hoặc bị chặn ghi đều không cho thay tệp. Thử lại được sau khi bỏ chặn với mốc hợp lệ và tiến trình Explorer giả đã đổi. | Còn buộc đóng với DLL thật. |
+| TB-13 | Mẫu tổng hợp 100 Hz kiểm tra p95 ở ngưỡng một khung hình và vượt ngưỡng 0,01 ms riêng từng chỉ số. Từ chối tệp dùng lại, mã lượt trống hoặc lặp, cột thừa và số liệu thiếu. | Chưa có dữ liệu thực tế của ba cấu hình trên cùng phần cứng. |
+| AD-03, AD-04 | Dùng vòng xử lý gói của ứng dụng với hàm tải giả lập. Kiểm tra lỗi giữa hai gói thành công, thử lại đúng một ID, tiến độ 1/1, dừng sau gói đang tải và hủy trước gói đầu. | Cần thử WinGet, mạng, khay và UAC trên máy thử. |
+| RV-11, RV-17 | Bản Release trên desktop Win32 biệt lập đọc 19 mốc Taskbar giả, sang trang 2. Cắt 1 byte CWT2 rồi đọc lại, nhãn còn 0, nút Chi tiết hiện, phân trang ẩn và Khôi phục bị khóa. Trả tệp hợp lệ rồi đọc lại đủ 19, phân trang trở lại. Tệp mốc tự ẩn tạm thời không đổi. | Không bấm khôi phục và không sửa mốc của tài khoản. |
+| AD-01, AD-02, AD-05, AD-07 | Ba lần mở trang Tải ứng dụng của bản Release trên desktop biệt lập, dùng hai hồ sơ tạm. Thử thêm trùng ID khác hoa thường, chuyển trang, xóa, lọc tên tiếng Việt không dấu và nguồn GitHub, chọn lại và mở lại danh sách. Nhập CW1 có ID ngoài kho vào hồ sơ đã có một ID trùng. Mã bị cắt, sai phiên bản, có đối số hoặc 51 mục không đổi danh sách. Khi tệp danh sách hỏng, thêm ID không ghi đè tệp. | Hai hồ sơ cùng máy, đặt nội dung trực tiếp vào ô nhập. Còn clipboard và máy thứ hai. |
+| PF-01, PF-06 | [183 mẫu biệt lập trên bản trung gian và đối chiếu ngắn với bản cuối](../benchmarks/2026-12-24-taskbar-resources.md#pf-01-khi-mở-trên-desktop-biệt-lập). | Còn đo dài trên desktop có Explorer với đúng bản cuối. |
+
+Các lệnh kiểm tra trên toolchain cục bộ, Cargo ngoại tuyến và hồ sơ tạm riêng.
+
+```powershell
+cargo fmt --all -- --check
+cargo check --workspace --locked --target x86_64-pc-windows-msvc
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --target x86_64-pc-windows-msvc --quiet -- --skip isolated_hkcu --skip failed_journal_replacement_preserves_existing_baseline
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+python -B -m unittest discover -s tools -p "test*.py"
+```
+
 ### Hồi quy Taskbar và khôi phục ngày 24/12/2026
 
 Windows 11 Pro 26H2 x64 **26300.9974**, VMware, KB5137299 và KB5135565, một màn hình 96 DPI, WinGet 1.30.320. Nhánh `feat/low-risk-customizer`, nền `0d9959e` cùng các thay đổi chưa commit. Không lặp trên 25H2 vì chưa mở hỗ trợ mới. Chưa nghiệm thu phát hành.
@@ -595,7 +624,7 @@ Chạy trên Explorer thật và ghi bằng chứng theo từng bản dựng. K�
 | TA-10 | Thêm hai .exe, chọn trùng tên, đặt nền và viền riêng. Chuyển tiêu điểm, phóng to, thu nhỏ, xóa quy tắc và thử tiến trình không đọc được tên. | Không trùng quy tắc. Hai mức ưu tiên hơn nền thích ứng và trở về mức chung khi không còn khớp. Kiểm tra cả khi nền thích ứng tắt. |
 | TA-11 | Chọn Dock nổi rồi Chỉ bật bố cục. Thử riêng từng lề và góc bo. Tắt rồi dùng Bật nền và bố cục với nền 75%. | Đối chiếu Margin, RadiusX và RadiusY, ảnh và vùng bấm. Chế độ chỉ bố cục giữ Opacity gốc. Tắt trả cả giá trị cục bộ và trạng thái chưa thiết lập. |
 | TA-12 | Thử Gọn, Biểu tượng lớn và từng kích thước ở 100%, 150%, 200% DPI. Đổi gộp nút, mở nhiều cửa sổ, thêm và rút màn hình. | Kiểm tra cỡ thực tế, nhãn, vùng bấm, menu, khay, Snap, khoảng cách nút, vùng làm việc và trạng thái tự ẩn. Tổ hợp không vừa bị khóa trước khi áp dụng. |
-| TA-13 | Thử thiếu phần tử, lỗi giữa Width và Height, đổi Margin từ bên ngoài, thoát đột ngột, Explorer tạo lại cây và thử khôi phục lại. Đo TA-04 khi có nhiều nút. | Trả mốc cho từng thuộc tính còn thuộc phiên, giữ sửa đổi bên ngoài, không báo thành công nếu thiếu loại đích cần thiết. Chỉ phiên XAML bị dừng, Taskbar cơ bản vẫn dùng được. |
+| TA-13 | Thử thiếu phần tử, đổi Height trước khi ghi, lỗi trước và sau khi ghi Height, đổi Margin từ bên ngoài, thoát đột ngột, Explorer tạo lại cây và thử khôi phục lại. Đo TA-04 khi có nhiều nút. | Trả mốc cho từng thuộc tính còn thuộc phiên, giữ sửa đổi bên ngoài và chỉ thử lại mục chưa xác minh. Không báo thành công nếu thiếu loại đích cần thiết. Chỉ phiên XAML bị dừng, Taskbar cơ bản vẫn dùng được. |
 
 Các bước bổ sung cho nền, quy tắc và bố cục mới (TA-01 đến TA-04, TA-10 đến TA-13 và UI-08), **chưa chạy** trên Windows 11 26H2 x64 26300.10248 và 26300.10251. Dùng cùng phiên bản EXE và DLL. Thử thêm bản dựng chưa xác nhận với các điều khiển hiệu ứng bị khóa và Taskbar cơ bản còn dùng được.
 

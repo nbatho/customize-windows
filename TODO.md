@@ -16,8 +16,8 @@ Dùng Windows 11 26H2 x64 làm mốc chính. Bỏ qua việc chạy lại trên 
 
 - [x] Dùng Rust MSVC x64, SDK và rc.exe trong target/build-tools cùng linker Visual Studio.
 - [x] Cargo check, fmt và Clippy với cảnh báo là lỗi theo CONTRIBUTING.md.
-- [x] [Hồi quy chỉ đọc](docs/plans/kiem-thu-qa-ba.md#hồi-quy-không-ghi-cài-đặt-windows-ngày-24122026) trên 26300.9974 đạt 111 test Rust và 5 test Python. Chủ động loại 4 test ghi HKCU tạm, giữ 6 ca chuyên biệt chạy riêng.
-- [ ] Chạy đủ 115 test Rust mặc định trên máy thử cho phép ghi khóa HKCU tạm. Lượt trước khi bổ sung 8 test đạt 107/107.
+- [x] [Hồi quy bảo vệ mốc Taskbar](docs/plans/kiem-thu-qa-ba.md#kiểm-tra-bảo-vệ-mốc-taskbar-ngày-24122026) trên 26300.9974 đạt 127 test Rust và 6 test Python. Chủ động loại 4 test ghi HKCU tạm, giữ 6 ca chuyên biệt chạy riêng.
+- [ ] Chạy đủ 131 test Rust mặc định trên máy thử cho phép ghi khóa HKCU tạm.
 - [~] Release chạy với hồ sơ biệt lập trên 26300.9974. Dùng `/NOIMPLIB` riêng cho DLL XAML. Rust 1.100.1 và rust-lld giữ đủ hai hàm COM, không sinh .dll.lib. Cần dựng lại bằng link.exe để kiểm tra LNK4104.
 
 ---
@@ -49,10 +49,10 @@ Hai preset cũ của Taskbar cơ bản đã gỡ. Preset **Gọn** trong phần 
 
 - [~] TA-01 đến TA-04 trên **26300.10248 và 26300.10251** mới có bằng chứng nền trong suốt cơ bản. Đo các mức nền, viền, thích ứng, khả năng đọc và bấm, RAM và CPU. Thử tắt, khôi phục, đóng đột ngột, Explorer tạo lại Taskbar. Đã kiểm tra khóa XAML riêng trên 26300.9974.
 - [x] TA-09 trên 26300.9974 xác nhận vùng Taskbar chính khi tự ẩn và khôi phục đúng trạng thái ban đầu. Đã đối chiếu mốc tạm sau khôi phục.
-- [~] TA-05 đến TA-09 còn kiểm tra phím tắt, ẩn thông minh, toàn màn hình, đóng đột ngột, kéo cửa sổ và cạnh chung.
+- [~] TA-05 đến TA-09 đã kiểm tra 64 tổ hợp quy tắc và trạng thái cửa sổ. TA-08 đã thử mốc không ghi được, xung đột và thoát ở 4 thời điểm với AppBar giả. Còn phím tắt, kéo cửa sổ, toàn màn hình, cạnh chung và sự cố thật trên máy có snapshot.
 - [~] TA-10 đã kiểm tra hai quy tắc .exe, chọn trùng tên khác hoa thường ASCII, xóa và trở về nền chung hoặc thích ứng. Còn chuyển tiêu điểm thật, phóng to và thu nhỏ trên bản hỗ trợ.
 - [~] TA-11, TA-12 đã kiểm tra 4 preset và 2.116.800 tổ hợp lựa chọn Dock qua mã hóa và giải mã. Còn đối chiếu nền, viền, lề, bo góc, chiều cao, biểu tượng, vùng bấm và nút ở nhiều DPI trên Explorer thật.
-- [~] TA-13 đã thử thiếu phần tử bắt buộc, cây sai và mất nút cha trong bộ test DLL. Còn lỗi giữa hai lần ghi, thay đổi bên ngoài, cây XAML tạo lại và hoàn tác từng thuộc tính.
+- [~] TA-13 đã thử thiếu phần tử, cây sai, lỗi trước và sau ghi, thay đổi Height, Margin và Opacity bên ngoài, hoàn tác từng mục và thử lại bằng bộ giả lập. Còn kiểm tra COM thật, cây XAML tạo lại và thoát bất thường trên bản hỗ trợ.
 
 ---
 
@@ -63,7 +63,7 @@ Hai công tắc trong **Taskbar → Hiện nhanh** và tìm kiếm Ctrl+K chỉ 
 - [x] TB-18 kiểm tra khóa cả hai công tắc trên 26300.10251 và giữ các tùy chọn Taskbar tương thích.
 - [x] TB-20 kiểm tra 20 vòng đăng ký/gỡ Raw Input thật qua các hàm Áp dụng và dừng, cùng giải phóng khi thoát. Chưa chạy toàn bộ luồng GUI trên bản hỗ trợ.
 - [x] TB-23 kiểm tra bỏ qua sự kiện cũ sau tắt, bật lại và độc lập giữa đăng ký chuột với theo dõi Alt+Tab.
-- [x] Kiểm tra công cụ đo giữ mốc khi Explorer khởi động lại hoặc có xung đột. Kiểm tra tính p95 và từ chối dữ liệu thiếu mẫu.
+- [x] Kiểm tra công cụ đo giữ mốc khi Explorer khởi động lại hoặc có xung đột. Kiểm tra tính p95 và từ chối dữ liệu thiếu mẫu. Chặn dùng lại cùng tệp cho nhiều cấu hình, kiểm tra độc lập cả hai mốc ở sát ngưỡng một khung hình.
 
 - [ ] Đo lại ≥30 lượt mỗi cấu hình, lấy p95 cho cả hai mốc: phản hồi đầu tiên và sẵn sàng thao tác
 - [ ] Đo đối chứng **KDE Plasma 6** trên cùng phần cứng, màn hình và chuột; ghi phiên bản Plasma, chế độ tự ẩn, cài đặt hoạt ảnh và tần số màn hình
@@ -72,7 +72,7 @@ Hai công tắc trong **Taskbar → Hiện nhanh** và tìm kiếm Ctrl+K chỉ 
 - [~] Đã giả lập cạnh chung và hai kích thước Taskbar. Thử hai màn hình, DPI khác nhau, rê vào rồi rời cạnh nhanh, Snap và ứng dụng toàn màn hình (TB-13 đến TB-21)
 - [ ] TB-17: hồi quy RAM và CPU khi bật Hiện nhanh
 - [x] TB-04: mô phỏng bộ chuyển báo đã nhận lệnh nhưng trạng thái đọc lại giữ nguyên
-- [~] TB-22 đến TB-25: nghiệm thu công tắc thử nghiệm **Hiện Taskbar sau Alt+Tab**
+- [~] TB-22 đến TB-25 đã thử nhận diện toàn màn hình với HWND ẩn và hai vùng màn hình giả. Còn chuyển tiêu điểm và kiểm tra Taskbar đích thật khi bật **Hiện Taskbar sau Alt+Tab**.
 - [~] Xác nhận lại TB-20 qua giao diện trên bản hỗ trợ, gồm tự ẩn ban đầu tắt và bật, tắt riêng và Khôi phục.
 
 ---
@@ -86,8 +86,8 @@ Giữ Quản lý cửa sổ, Hồ sơ cá nhân và đường khôi phục mốc
 ## Giai đoạn 6 — Khôi phục, Tải ứng dụng và hiệu năng
 
 - [~] RV-01 đến RV-04, RV-07 đến RV-11 đã có ca tắt tiến trình con giữa hai lần áp dụng, nạp lại mốc, khôi phục lặp và từ chối tệp hỏng. Còn chạy trọn luồng trên giao diện với snapshot.
-- [~] RV-05, TS-07 đã thử từ chối ghi đè trên giao diện và xác nhận có điều kiện trong test. Còn đổi trực tiếp từ Settings rồi xác nhận từng mục.
-- [~] RV-06, RV-15, RV-16 đã kiểm tra lỗi ghi, lỗi đọc lại, khóa và phiên XAML dở. Cần chặn tệp thật khi bật từng công tắc và thử lại trên Explorer tương thích.
+- [~] RV-05, TS-07 đã kiểm tra từ chối ghi đè và bỏ qua mốc mới hoặc bị thay trong lúc chờ xác nhận mục khác. Còn đổi trực tiếp từ Settings rồi xác nhận từng mục.
+- [~] RV-06, RV-15, RV-16 đã chặn ghi tệp tạm, kiểm tra đọc lại, khóa và mốc CWX1 bị cắt dở. Còn kiểm tra luồng bật từng công tắc trên giao diện thật và đóng đột ngột khi có phiên XAML.
 - [~] RV-12, RV-13 đã mở Release hai lần trên desktop thử không có Taskbar, giữ nguyên cửa sổ đầu và mốc giả. Còn khởi động lại Explorer thật và thử Áp dụng, Khôi phục sát nhau.
 - [x] RV-14 giả lập từ chối ghi tại từng mục trong 19 mục Taskbar khi áp dụng và khôi phục. Đã kiểm tra tên mục lỗi, mốc chờ, các mục khác và thử lại.
 - [x] RV-17 trên 26300.9974 ở 96 DPI, Release phân trang đủ 25 mốc giả trong 3 nhóm. Lọc riêng 19 mốc Taskbar, chuyển trang và đọc lại khi số mốc giảm.
@@ -97,14 +97,14 @@ Giữ Quản lý cửa sổ, Hồ sơ cá nhân và đường khôi phục mốc
 ### Tải ứng dụng
 
 - [x] AD-03, AD-06 đối chiếu 60/60 nguồn WinGet và tải riêng 7-Zip. Có đủ 60 logo cho 10 nhóm.
-- [~] AD-01, AD-02, AD-05, AD-07, AD-11 đã thử nhập CW1 hợp lệ và bị cắt, lọc kho trên 96 DPI. Thử clipboard hai máy, danh sách có ID ngoài kho, sáng/tối và các DPI còn lại.
-- [ ] AD-03, AD-04 thử ngoại tuyến, tải hỗn hợp, dừng, thử lại, thoát và đo tài nguyên.
+- [~] AD-01, AD-02, AD-05, AD-07, AD-11 đã thử hai hồ sơ tạm trên cùng máy, ID ngoài kho, nhập CW1, lỗi dữ liệu, lọc, phân trang và mở lại ở 96 DPI. Còn clipboard hai máy, sáng/tối, logo và các DPI còn lại.
+- [~] AD-03, AD-04 đã giả lập tải hỗn hợp, lỗi ngoại tuyến, thử lại riêng gói lỗi và dừng giữa lượt. Còn thử WinGet thật với lỗi mạng, chuyển tab, thoát và đo tài nguyên khi tải.
 - [~] AD-08 đến AD-10 đã kiểm tra điều kiện WinGet, xác minh thư mục đích và nhật ký CWAI1. Trên VM có snapshot, thử đổi ổ, đường dẫn tiếng Việt, từ chối UAC, ổ rời, gói đã có, gói bỏ qua vị trí, cài và gỡ thực tế.
 
 ### Hiệu năng
 
 - [x] [PF-01 ở khay và PF-04](docs/benchmarks/2026-12-24-taskbar-resources.md) trên 26300.9974, ba lượt 5 phút. RAM riêng cao nhất 1,746 MiB, commit 2,383 MiB, CPU 0,00000% theo bộ đếm. Trong các mốc 15 MiB, 25 MiB và 0,5% khi Hiện nhanh và XAML tắt.
-- [~] PF-01 đã đo ngắn khi mở. Còn đo 3 lượt 5 phút khi cửa sổ mở.
+- [~] [PF-01 khi mở](docs/benchmarks/2026-12-24-taskbar-resources.md#pf-01-khi-mở-trên-desktop-biệt-lập) đã đo 3 lượt 5 phút trên bản trung gian ở desktop biệt lập và 15 giây trên bản cuối. Còn đo đủ thời gian trên desktop có Explorer với bản cuối.
 - [x] [PF-03 khi tắt hiệu ứng](docs/benchmarks/2026-12-24-taskbar-resources.md#pf-03-sau-khi-thêm-phân-trang). Đã lấy mẫu từng vòng mở và thu về khay, 20 vòng sau làm nóng. RAM riêng tối đa 1,723 MiB, commit 2,355 MiB và 198 handle.
 - [ ] PF-02, PF-03, PF-05 đo trên bản hỗ trợ XAML khi tắt, bật và sau khôi phục. RAM riêng tăng thêm của Explorer ≤ 15 MiB.
 - [~] PF-06 đã so Release chuẩn và bản tối ưu kích thước. Còn kiểm tra đủ luồng, lưu PDB tương ứng và đo gói đã ký.

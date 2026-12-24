@@ -30,6 +30,24 @@ Lượt bổ sung trên cùng máy 26300.9974, nền `fb7f78e`, Release chuẩn 
 
 Khi mở, RAM riêng và commit giữ nguyên từ vòng 6 đến vòng 20. Tiến trình thoát mã 0. SHA-256 của `pf03.csv` lưu ngoài kho là `feed577a5768d37f91f1d21b3b96ed79bd8e018c1ec145cf0ca64b7f1188a31e`. Lượt này chưa đo lại CPU hoặc PF-01 khi mở đủ 3 × 300 giây. Còn lặp PF-03 với bật và khôi phục XAML trên bản dựng tương thích.
 
+### PF-01 khi mở trên desktop biệt lập
+
+Chạy trên cùng máy Windows 11 Pro 26H2 x64 26300.9974, trang Taskbar mở ở 96 DPI. Lượt đầu trên desktop chính ngừng giữa chừng khi cửa sổ không còn ở trạng thái hiển thị cần đo. Loại toàn bộ mẫu của lượt đó.
+
+Chạy lại trên desktop Win32 riêng, không chuyển desktop đang dùng. Không có `Shell_TrayWnd` trong desktop thử. Dùng hồ sơ tạm trống và giữ Hiện nhanh, Alt+Tab, XAML tắt. Kiểm tra PID, cửa sổ còn mở và không thu nhỏ mỗi 5 giây. Bản đo dài là bản trung gian trên nền `fff2945`, sau sửa khôi phục thuộc tính XAML và trước các sửa đổi tự ẩn, mốc chính và tiến độ tải. Đo thêm bản cuối trong 15 giây với cùng cách mở cửa sổ.
+
+| Lượt | Mẫu | RAM riêng trung vị / cao nhất (MiB) | Commit trung vị / cao nhất (MiB) | CPU (%) |
+|---|---:|---:|---:|---:|
+| Trung gian 1, 300 giây | 61 | 1,535 / 1,621 | 2,078 / 2,230 | 0,00000 |
+| Trung gian 2, 300 giây | 61 | 0,973 / 1,602 | 2,137 / 2,168 | 0,00000 |
+| Trung gian 3, 300 giây | 61 | 0,672 / 0,988 | 2,078 / 2,164 | 0,00000 |
+| Cả 3 lượt trung gian | 183 | 0,977 / 1,621 | 2,078 / 2,230 | 0,00000 |
+| Bản cuối, 15 giây | 16 | 1,543 / 1,543 | 2,152 / 2,152 | 0,00000 |
+
+Cả hai tiến trình thoát mã 0. Bộ đếm không ghi nhận thời gian CPU tăng trong các khoảng đo. Chưa xác định nguyên nhân RAM cư trú giảm. Không dùng các số này để kết luận mức tăng RAM của Explorer. Còn đo đủ 3 × 300 giây với bản cuối trên desktop có Explorer.
+
+SHA-256 của EXE trung gian là `c52e2b5f4c4812ce9fe431ba97add301ed73f4634a3c5a64c1dd7b272c70b319`. CSV lưu tạm ngoài kho, SHA-256 của lượt 15 phút là `dc285f316e1bb280d4f15e847b5e45205defb1b31f18ef86e9995ce97f29463a` và lượt 15 giây là `7f59cf02dbd1cc17083e61c1da08d0ba96a1d6514f280b8654bd7c3d14606b7e`.
+
 ## PF-02 và PF-05
 
 Explorer giữ nguyên PID trong ba lượt đồng thời với ứng dụng ở khay. Với 183 mẫu, RAM riêng có trung vị 40,539 MiB và cực đại 54,781 MiB. Commit là 115,852 và 116,992 MiB. CPU lần lượt là 0,03125%, 0,03125% và 0,00521% của một bộ xử lý logic. RAM cư trú của cả hai tiến trình giảm ở lượt cuối. Chưa xác định được nguyên nhân trên máy ảo.
@@ -46,6 +64,9 @@ Rust 1.100.1, Windows SDK 10.0.26100.0 và rust-lld, cùng Cargo.lock. Kích th�
 | Sau sửa, Release chuẩn | 1.479.680 | 195.072 | 1.674.752 | 2.064.384 | 1.232.896 |
 | Sau sửa, `opt-level=s`, Thin LTO, một codegen unit | 1.273.856 | 173.568 | 1.447.424 | 1.789.952 | 966.656 |
 | Thêm phân trang, Release chuẩn | 1.480.192 | 195.072 | 1.675.264 | 2.064.384 | 1.232.896 |
+| Bảo vệ mốc Taskbar, Release chuẩn trên nền `fff2945` | 1.487.872 | 195.072 | 1.682.944 | 2.068.480 | 1.232.896 |
+
+Lượt bảo vệ mốc và sửa tiến độ tải tăng EXE 7.680 byte so với bản phân trang. DLL giữ nguyên dung lượng. Không thêm crate, luồng nền hoặc bộ hẹn giờ. Chi phí đọc lại thuộc tính XAML trước ghi cần đo trên Explorer tương thích theo TA-04 và PF-02. SHA-256 của bản Release thử chưa ký là `1513795cacf407a62aeb7d41f181fcd6e1d11aa922488227b0d32445944630a7` cho EXE và `11a77c04e6ace49d1047e9315a66f53249647d9a4e0aa48a1b7af34bc467c5b0` cho DLL.
 
 So với Release chuẩn ngay trước khi thêm phân trang, EXE tăng 512 byte và DLL giữ nguyên kích thước. Không thêm phụ thuộc hay vòng lặp thăm dò.
 
