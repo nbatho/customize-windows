@@ -5,9 +5,13 @@ use std::ptr::{copy_nonoverlapping, null_mut};
 use customize_windows_core::explorer_settings::Setting as ExplorerSetting;
 use customize_windows_core::setting_tx::Value as TxValue;
 use customize_windows_core::taskbar_settings::{Setting, Value, conflicts};
-use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, RECT};
+use std::time::Instant;
+use windows_sys::Win32::Foundation::{COLORREF, FILETIME, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::w;
 
@@ -15,8 +19,7 @@ use super::frame::Viewport;
 use super::search;
 use super::taskbar::{has_dropdown, label, select_label, value_label};
 use super::{
-    Button, CAPTION_HEIGHT, Desktop, FOOTER_HEIGHT, NAV_GROUPS, Page, RestoreFilter, SLIDER_WIDTH,
-    SLIDER_Y,
+    Button, CAPTION_HEIGHT, Desktop, FOOTER_HEIGHT, Page, RestoreFilter, SLIDER_WIDTH, SLIDER_Y,
 };
 
 // Windows 11 dark palette. Values are the WinUI 3 / Fluent system colours the
@@ -127,6 +130,7 @@ const RAMP_DARK1: usize = 16;
 const RAMP_DARK3: usize = 24;
 
 thread_local! {
+    static CONTRAST: Cell<Option<Palette>> = const { Cell::new(None) };
     /// Outer `None` means the ramp has not been read yet; inner `None` means
     /// Windows has no value, which leaves the built-in accent in place.
     static ACCENT_RAMP: Cell<Option<Option<[u8; 32]>>> = const { Cell::new(None) };
@@ -175,7 +179,9 @@ fn with_accent(base: Palette, dark: bool, ramp: Option<[u8; 32]>) -> Palette {
 
 impl Palette {
     pub(super) fn for_mode(dark: bool) -> Self {
-        with_accent(Self::defaults(dark), dark, accent_ramp())
+        CONTRAST
+            .get()
+            .unwrap_or_else(|| with_accent(Self::defaults(dark), dark, accent_ramp()))
     }
 
     const fn defaults(dark: bool) -> Self {
@@ -245,10 +251,8 @@ pub(super) enum Icon {
     CapMax,
     CapMin,
     ChevronDown,
-    ChevronRight,
     Clock,
     EyeOff,
-    Folder,
     Home,
     Info,
     Keyboard,
@@ -275,10 +279,8 @@ impl Icon {
             Self::CapMax => m3_icon!("cap_max"),
             Self::CapMin => m3_icon!("cap_min"),
             Self::ChevronDown => m3_icon!("chevron_down"),
-            Self::ChevronRight => m3_icon!("chevron_right"),
             Self::Clock => m3_icon!("clock"),
             Self::EyeOff => m3_icon!("eyeoff"),
-            Self::Folder => m3_icon!("folder"),
             Self::Home => m3_icon!("home"),
             Self::Info => m3_icon!("info"),
             Self::Keyboard => m3_icon!("keyboard"),
@@ -369,13 +371,6 @@ pub(super) enum Style {
     },
     FilterPill {
         active: bool,
-    },
-    ExpanderHeader {
-        expanded: bool,
-        supported: bool,
-    },
-    ListExpander {
-        expanded: bool,
     },
     SearchResult {
         entry_index: usize,
@@ -492,61 +487,58 @@ pub(super) fn taskbar_restore_count(desktop: &Desktop) -> usize {
         .filter(|&setting| desktop.taskbar.saved(setting).is_some())
         .count()
         + usize::from(desktop.fast.can_restore())
+        + usize::from(desktop.taskbar_background.can_restore())
         + usize::from(desktop.switch_event.is_some())
 }
 
-#[repr(C)]
-struct ProcessMemoryCountersEx {
-    cb: u32,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_usage: usize,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn K32GetProcessMemoryInfo(
-        process: HANDLE,
-        ppsmem_counters: *mut ProcessMemoryCountersEx,
-        cb: u32,
-    ) -> i32;
-}
-
-pub(super) fn process_memory_mib() -> f64 {
-    let mut counters = ProcessMemoryCountersEx {
-        cb: size_of::<ProcessMemoryCountersEx>() as u32,
-        page_fault_count: 0,
-        peak_working_set_size: 0,
-        working_set_size: 0,
-        quota_peak_paged_pool_usage: 0,
-        quota_paged_pool_usage: 0,
-        quota_peak_non_paged_pool_usage: 0,
-        quota_non_paged_pool_usage: 0,
-        pagefile_usage: 0,
-        peak_pagefile_usage: 0,
-        private_usage: 0,
+pub(super) fn process_memory_mib() -> Option<f64> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
     };
-    // SAFETY: GetCurrentProcess returns the pseudo-handle for this process;
-    // `counters` is stack-owned and initialized with its exact byte size.
+    // SAFETY: EX2 has the PROCESS_MEMORY_COUNTERS prefix and cb describes
+    // the complete live output buffer. The pseudo-handle is borrowed.
     let ok = unsafe {
-        K32GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            &mut counters,
-            size_of::<ProcessMemoryCountersEx>() as u32,
-        )
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), counters.cb)
     };
-    if ok != 0 {
-        let bytes = counters.private_usage.min(counters.working_set_size).max(1);
-        bytes as f64 / (1024.0 * 1024.0)
-    } else {
-        0.0
+    (ok != 0).then(|| counters.PrivateWorkingSetSize as f64 / 1048576.0)
+}
+
+#[derive(Default)]
+pub(super) struct CpuSample {
+    previous: Option<(Instant, u64)>,
+    percent: Option<f64>,
+}
+
+impl CpuSample {
+    // Measure only between visits or explicit refreshes. No background timer.
+    pub(super) fn refresh(&mut self) {
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: The borrowed process handle stays valid and all four FILETIME
+        // outputs are independent stack buffers live through the synchronous call.
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            *self = Self::default();
+            return;
+        }
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let total = ticks(kernel) + ticks(user);
+        let now = Instant::now();
+        self.percent = self
+            .previous
+            .replace((now, total))
+            .and_then(|(start, before)| {
+                let seconds = now.duration_since(start).as_secs_f64();
+                (seconds > 0.0).then(|| total.saturating_sub(before) as f64 / 100_000.0 / seconds)
+            });
     }
 }
 
@@ -569,17 +561,47 @@ impl SidebarPalette {
                 let rail = GetSysColor(COLOR_WINDOW);
                 let text = GetSysColor(COLOR_WINDOWTEXT);
                 let selected_text = GetSysColor(COLOR_HIGHLIGHTTEXT);
+                let selection = GetSysColor(COLOR_HIGHLIGHT);
+                // COLORREF and the canvas RGB representation swap red and blue.
+                let bg = color(rail);
+                let fg = color(text);
+                let highlight = color(selection);
+                let on_highlight = color(selected_text);
+                CONTRAST.set(Some(Palette {
+                    lowest: bg,
+                    surface: bg,
+                    low: bg,
+                    container: bg,
+                    high: bg,
+                    highest: bg,
+                    outline: fg,
+                    outline_variant: fg,
+                    ink: fg,
+                    quiet: fg,
+                    primary: highlight,
+                    on_primary: on_highlight,
+                    primary_container: highlight,
+                    on_primary_container: on_highlight,
+                    tonal: highlight,
+                    on_tonal: on_highlight,
+                    tertiary_container: highlight,
+                    on_tertiary_container: on_highlight,
+                    amber: fg,
+                    green: fg,
+                    danger: fg,
+                }));
                 return Self {
                     rail,
                     divider: text,
                     toggle: rail,
-                    selection: GetSysColor(COLOR_HIGHLIGHT),
+                    selection,
                     text,
                     selected_text,
                     indicator: selected_text,
                 };
             }
         }
+        CONTRAST.set(None);
         let palette = Palette::for_mode(dark);
         Self {
             rail: color(palette.low),
@@ -770,14 +792,7 @@ impl Canvas {
                 value.as_ptr(),
                 value.len() as i32,
                 &mut rect,
-                // Wrapping callers pass DT_WORDBREAK; they need the text at the
-                // top of the box and no ellipsis, which DrawTextW applies to
-                // single-line text only.
-                if alignment & DT_WORDBREAK == 0 {
-                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | alignment
-                } else {
-                    DT_TOP | DT_NOPREFIX | alignment
-                },
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | alignment,
             );
             SetTextColor(self.dc, previous_color);
             SetBkMode(self.dc, mode);
@@ -790,12 +805,6 @@ impl Canvas {
 
     fn label(&self, rect: Rect, value: &str, size: i32, weight: i32, rgb: u32) {
         self.text_rgb(rect, value, size, weight, rgb, DT_LEFT);
-    }
-
-    /// Left-aligned text that breaks onto further lines instead of being cut
-    /// with an ellipsis. For operation results, which are multi-line.
-    fn wrap_label(&self, rect: Rect, value: &str, size: i32, weight: i32, rgb: u32) {
-        self.text_rgb(rect, value, size, weight, rgb, DT_LEFT | DT_WORDBREAK);
     }
 
     fn icon(&self, rect: Rect, icon: Icon, rgb: u32) {
@@ -936,6 +945,15 @@ impl Canvas {
 
     fn segmented_track(&self, rect: Rect) {
         self.card_rgb(rect, self.palette.high, self.palette.outline_variant, 0);
+    }
+
+    fn appearance_track(&self, rect: Rect) {
+        self.card_rgb(
+            rect,
+            self.palette.high,
+            self.palette.outline_variant,
+            rect.3 / 2,
+        );
     }
 
     fn pill_badge(&self, rect: Rect, text: &str, fill: u32, ink: u32) {
@@ -1325,17 +1343,12 @@ impl Canvas {
             }
             Style::Nav(page) => {
                 let palette = desktop.sidebar_palette;
-                let active = desktop.page == page;
+                let active = desktop.page.section() == page;
                 self.fill_color(bounds, palette.rail);
-                let icon = match page {
-                    Page::Home => Icon::Home,
-                    Page::Taskbar => Icon::Taskbar,
-                    Page::WindowManager => Icon::Monitor,
-                    Page::Explorer => Icon::Folder,
-                    Page::Profiles => Icon::Sparkles,
-                    Page::Restore => Icon::Restore,
-                    Page::Appearance => Icon::Settings,
-                    Page::Search => Icon::Search,
+                let icon = if page == Page::Taskbar {
+                    Icon::Home
+                } else {
+                    Icon::Settings
                 };
                 if desktop.collapsed {
                     if active {
@@ -1352,7 +1365,7 @@ impl Canvas {
                         palette.text
                     };
                     self.icon_color(Rect((width - 17) / 2, (height - 17) / 2, 17, 17), icon, ink);
-                    if page == Page::Restore {
+                    if page == Page::Appearance {
                         let count = total_restore_count(desktop);
                         if count > 0 {
                             self.card_rgb(Rect(width - 11, 4, 7, 7), p.primary, p.primary, 4);
@@ -1382,7 +1395,7 @@ impl Canvas {
                     };
                     let icon_x = if active { 19 } else { 10 };
                     self.icon_color(Rect(icon_x, (height - 16) / 2, 16, 16), icon, ink);
-                    let badge_count = if page == Page::Restore {
+                    let badge_count = if page == Page::Appearance {
                         total_restore_count(desktop)
                     } else {
                         0
@@ -1427,17 +1440,9 @@ impl Canvas {
                     p.container
                 };
                 self.card_rgb(bounds, card_bg, p.outline_variant, 12);
-                let dynamic_sub = if desktop.taskbar.busy() {
-                    "Đang xử lý…".to_string()
-                } else if let Some(reason) = desktop.taskbar.unavailable_reason(setting) {
-                    reason.to_string()
-                } else if desktop.taskbar.changed(setting) {
-                    desktop.taskbar.status(setting)
-                } else {
-                    subtitle.to_string()
-                };
+                let dynamic_sub = desktop.taskbar.subtitle(setting, subtitle);
                 if has_dropdown(setting) {
-                    let select_w = if width >= 460 { 156 } else { 132 };
+                    let select_w = if width >= 460 { 166 } else { 148 };
                     let select = Rect(width - select_w - 14, (height - 34) / 2, select_w, 34);
                     self.draw_row_with_icon(
                         bounds,
@@ -1485,7 +1490,7 @@ impl Canvas {
                     SwitchNote::Static(text) => Some((*text).into()),
                     SwitchNote::AltTab => {
                         if !desktop.fast.supported() {
-                            Some("Bản dựng chưa hỗ trợ.".into())
+                            Some("Chỉ hỗ trợ Windows x64 26300.9974.".into())
                         } else if !desktop.taskbar.auto_hide() && desktop.switch_event.is_none() {
                             Some("Cần bật và áp dụng Tự động ẩn.".into())
                         } else {
@@ -1495,11 +1500,11 @@ impl Canvas {
                     SwitchNote::FastReveal => Some(if desktop.taskbar.busy() {
                         "Đang xử lý…".into()
                     } else if !desktop.fast.supported() {
-                        "Bản dựng chưa hỗ trợ.".into()
+                        "Chỉ hỗ trợ Windows x64 26300.9974.".into()
                     } else if !desktop.auto_hide_selected() && !desktop.fast.can_restore() {
                         "Cần bật Tự động ẩn Taskbar.".into()
                     } else {
-                        "Phản hồi tương đương KDE Plasma.".into()
+                        "Chạm mép để hiện. Xác nhận bằng Áp dụng.".into()
                     }),
                     SwitchNote::WindowBorder => Some(if desktop.window_manager.border_busy() {
                         "Đang đọc hoặc cập nhật viền cửa sổ…".into()
@@ -1552,7 +1557,12 @@ impl Canvas {
                     };
                     (f, text_rgb, 500)
                 };
-                self.fill_rgb(bounds, fill);
+                if desktop.page == Page::Appearance {
+                    self.fill_rgb(bounds, p.high);
+                    self.card_rgb(bounds, fill, fill, bounds.3 / 2);
+                } else {
+                    self.fill_rgb(bounds, fill);
+                }
                 self.text_rgb(bounds, &button.label, 12, weight, ink, DT_CENTER);
             }
             Style::IconTile {
@@ -1630,65 +1640,6 @@ impl Canvas {
                     },
                 );
                 self.text_rgb(bounds, &button.label, 11, 600, ink, DT_CENTER);
-            }
-            Style::ExpanderHeader {
-                expanded,
-                supported,
-            } => {
-                self.fill_rgb(bounds, p.low);
-                if hovered || pressed {
-                    let hover_bg = self.state_tint(p.low, p.ink, hovered, pressed);
-                    self.card_rgb(bounds, hover_bg, hover_bg, 8);
-                }
-                self.icon(Rect(4, (height - 17) / 2, 17, 17), Icon::Bolt, p.primary);
-                self.label(
-                    Rect(28, 0, width - 178, height),
-                    &button.label,
-                    13,
-                    600,
-                    p.ink,
-                );
-                let (badge_text, bfill, bink) = if supported {
-                    if super::SHOW_HIGH_RISK_FEATURES {
-                        ("26H2 · Đã hỗ trợ", p.tonal, p.on_tonal)
-                    } else {
-                        ("API công khai · HKCU", p.tonal, p.on_tonal)
-                    }
-                } else {
-                    ("Bản dựng chuẩn", p.high, p.quiet)
-                };
-                self.pill_badge(
-                    Rect(width - 156, (height - 22) / 2, 124, 22),
-                    badge_text,
-                    bfill,
-                    bink,
-                );
-                self.icon(
-                    Rect(width - 22, (height - 16) / 2, 16, 16),
-                    if expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    p.quiet,
-                );
-            }
-            Style::ListExpander { expanded } => {
-                self.fill_rgb(bounds, p.low);
-                let base = if expanded { p.high } else { p.low };
-                let fill = self.state_tint(base, p.ink, hovered, pressed);
-                self.card_rgb(bounds, fill, fill, CONTROL_RADIUS);
-                let ink = if expanded { p.primary } else { p.ink };
-                self.label(Rect(12, 0, width - 44, height), &button.label, 12, 600, ink);
-                self.icon(
-                    Rect(width - 24, (height - 16) / 2, 16, 16),
-                    if expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    ink,
-                );
             }
             Style::SearchResult {
                 entry_index,
@@ -1824,11 +1775,9 @@ impl Canvas {
             Style::Nav(_) | Style::SearchTrigger => (1, 10, desktop.sidebar_palette.indicator),
             Style::Brand => (1, 10, desktop.sidebar_palette.indicator),
             Style::Filled(_) => (2, CONTROL_RADIUS, color(self.palette.on_primary)),
-            Style::Tonal(_)
-            | Style::Outlined(_)
-            | Style::Text(_)
-            | Style::Caption(_)
-            | Style::ListExpander { .. } => (1, CONTROL_RADIUS, color(self.palette.primary)),
+            Style::Tonal(_) | Style::Outlined(_) | Style::Text(_) | Style::Caption(_) => {
+                (1, CONTROL_RADIUS, color(self.palette.primary))
+            }
             Style::Segment { .. } | Style::Tab { .. } => (1, 0, color(self.palette.primary)),
             Style::FilterPill { .. } => (1, (height - 2) / 2, color(self.palette.primary)),
             Style::Setting { setting, .. } if has_dropdown(setting) => {
@@ -1837,7 +1786,6 @@ impl Canvas {
             Style::Setting { .. }
             | Style::SwitchRow { .. }
             | Style::IconTile { .. }
-            | Style::ExpanderHeader { .. }
             | Style::SearchResult { .. } => (1, 12, color(self.palette.primary)),
         };
         let rect = Rect(
@@ -1893,109 +1841,8 @@ impl Canvas {
         }
     }
 
-    fn home(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let build_badge = desktop.build.map_or_else(
-            || "Windows 11 x64".into(),
-            |b| {
-                let ver = if b.build >= 26300 {
-                    "26H2"
-                } else if b.build >= 26200 {
-                    "25H2"
-                } else {
-                    "11"
-                };
-                format!("Windows 11 {ver} · {}.{}", b.build, b.revision)
-            },
-        );
-        self.draw_page_header(
-            x,
-            width,
-            "Tổng quan cá nhân hóa",
-            "Bật tắt nhanh các mô-đun làm đẹp Windows 11 chỉ với 1 chạm — không cần đi qua nhiều trang.",
-            Some((&build_badge, p.tonal, p.on_tonal)),
-            236,
-        );
-
-        // Hero card (y = 122, h = 166)
-        let hero = Rect(x, 122, width, 166);
-        self.card_rgb(hero, p.container, p.outline_variant, 16);
-
-        // Taskbar preview
-        let mock = Rect(x + 16, 136, 244, 138);
-        self.card_rgb(mock, p.primary_container, p.outline, 12);
-        // Bottom mini taskbar
-        self.fill_rgb(
-            Rect(mock.0 + 1, mock.1 + mock.3 - 21, mock.2 - 2, 20),
-            p.lowest,
-        );
-        let centered = desktop.taskbar.value(Setting::Alignment) != Some(Value::Number(0));
-        let start_bx = if centered { mock.0 + 88 } else { mock.0 + 10 };
-        for i in 0..5 {
-            let c = if i == 0 { 0x8fc7ff } else { p.primary };
-            self.card_rgb(
-                Rect(start_bx + i * 14, mock.1 + mock.3 - 16, 10, 10),
-                c,
-                c,
-                3,
-            );
-        }
-
-        // Right column of Hero card
-        let rx = x + 278;
-        let rw = (width - 294).max(200);
-        let active_count = usize::from(desktop.window_manager.config.auto_resize_center)
-            + usize::from(desktop.window_manager.config.always_on_top_hotkey)
-            + usize::from(desktop.fast.running());
-        self.label(
-            Rect(rx, 152, 240, 22),
-            "Không gian làm việc hiện tại",
-            16,
-            600,
-            p.ink,
-        );
-        self.pill_badge(
-            Rect(rx + 236, 152, 132, 22),
-            &format!("{active_count} mô-đun đang bật"),
-            p.primary_container,
-            p.on_primary_container,
-        );
-
-        let theme_mode = if desktop.dark { "Tối" } else { "Sáng" };
-        let tb_state = if desktop.taskbar.auto_hide() {
-            if desktop.fast.running() {
-                "Tự ẩn + Hiện nhanh"
-            } else {
-                "Tự ẩn"
-            }
-        } else {
-            "Cố định"
-        };
-        let status_line = format!("Giao diện: {theme_mode} · Taskbar: {tb_state}");
-        self.label(Rect(rx, 184, rw, 18), &status_line, 12, 400, p.quiet);
-        self.label(Rect(rx, 218, 124, 32), "Thao tác nhanh:", 12, 500, p.quiet);
-
-        // Section 1 title
-        self.label(
-            Rect(x, 302, width, 20),
-            "Bật tắt nhanh mô-đun (Áp dụng tức thì)",
-            14,
-            600,
-            p.ink,
-        );
-    }
-
     fn taskbar(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
-        self.draw_page_header(
-            x,
-            width,
-            "Taskbar",
-            "Tùy chỉnh hiển thị và hành vi thanh tác vụ.",
-            None,
-            160,
-        );
-
         let half = (width - 12) / 2;
 
         // Row 2 Left: Căn chỉnh biểu tượng card (drawn behind its 2 segmented pills)
@@ -2005,21 +1852,96 @@ impl Canvas {
             align_card,
             Icon::Taskbar,
             "Căn chỉnh biểu tượng",
-            Some("Đặt nút ứng dụng ở giữa hoặc bên trái."),
+            Some(
+                &desktop
+                    .taskbar
+                    .subtitle(Setting::Alignment, "Đặt nút ứng dụng ở giữa hoặc bên trái."),
+            ),
             126,
             (desktop.taskbar.available(Setting::Alignment), false),
         );
         self.segmented_track(Rect(x + half - 122, 204, 108, 33));
 
-        // Expandable card: Hành vi nâng cao & Tùy chọn mở rộng
-        let exp_h = super::taskbar_advanced_bottom(
-            desktop.taskbar_advanced_expanded,
+        let exp_h = super::taskbar_advanced_bottom(desktop.taskbar_group) - 262;
+        self.low_card(Rect(x, 262, width, exp_h), 8);
+        self.label(
+            Rect(x + 14, 266, width - 28, 19),
+            "Tùy chọn bổ sung",
+            13,
+            600,
+            p.ink,
+        );
+        if desktop.taskbar_group == super::TASKBAR_BACKGROUND_GROUP {
+            self.background_sliders(desktop, x, width);
+        }
+        if matches!(
             desktop.taskbar_group,
-        ) - 262;
-        self.low_card(Rect(x, 262, width, exp_h), 14);
-        if desktop.taskbar_advanced_expanded
-            && desktop.taskbar_group == Some(super::TASKBAR_RULES_GROUP)
-        {
+            super::TASKBAR_DOCK_GROUP | super::TASKBAR_APPS_GROUP
+        ) {
+            let top = super::TASKBAR_GROUP_CONTENT_Y;
+            if desktop.taskbar_group == super::TASKBAR_DOCK_GROUP {
+                let layout = desktop.taskbar_background.layout;
+                let area = (width - 44) / 3;
+                let inset = i32::from(layout.inset) / 3;
+                let height = if layout.height == 0 {
+                    48 - i32::from(layout.gap)
+                } else {
+                    i32::from(layout.height)
+                } / 2;
+                let y = top + 113 - height - i32::from(layout.gap) / 2;
+                let center = x + 14 + area / 2;
+                let icon = if layout.icon == 0 {
+                    12
+                } else {
+                    i32::from(layout.icon) / 2
+                };
+                let step = (if layout.button == 0 {
+                    44
+                } else {
+                    i32::from(layout.button)
+                } + i32::from(layout.spacing))
+                    / 2;
+                self.card_rgb(
+                    Rect(x + 14 + inset, y, area - 2 * inset, height),
+                    p.primary_container,
+                    p.outline_variant,
+                    i32::from(layout.radius) / 2,
+                );
+                for i in -2..=2 {
+                    self.card_rgb(
+                        Rect(
+                            center + step * i - icon / 2,
+                            y + (height - icon) / 2,
+                            icon,
+                            icon,
+                        ),
+                        p.primary,
+                        p.primary,
+                        3,
+                    );
+                }
+            }
+            if desktop.taskbar_group == super::TASKBAR_APPS_GROUP {
+                self.label(
+                    Rect(x + 18, top + 87, width * 2 / 3 - 36, 24),
+                    &format!(
+                        "{} quy tắc trong phiên  ·  Chọn tên ứng dụng để chuyển quy tắc.",
+                        desktop.taskbar_background.appearance.rules.len()
+                    ),
+                    12,
+                    500,
+                    p.ink,
+                );
+            }
+            self.label(
+                Rect(x + 18, top + 123, width - 36, 23),
+                super::dock::hint(desktop),
+                12,
+                400,
+                p.quiet,
+            );
+        }
+        if desktop.taskbar_group == super::TASKBAR_RULES_GROUP {
             let hint = if !desktop.advanced.supported {
                 "Cần Windows 11 25H2 hoặc 26H2 x64."
             } else if !desktop.taskbar.adaptive_readable() {
@@ -2029,24 +1951,55 @@ impl Canvas {
             } else {
                 "Các quy tắc dùng cài đặt tự ẩn chung của Windows, có thể ảnh hưởng các màn hình khác."
             };
-            let hint_y = super::taskbar_group_content_y(super::TASKBAR_RULES_GROUP)
-                + super::TASKBAR_RULES_HINT_OFFSET;
+            let hint_y = super::TASKBAR_GROUP_CONTENT_Y + super::TASKBAR_RULES_HINT_OFFSET;
             self.label(Rect(x + 16, hint_y, width - 32, 18), hint, 11, 400, p.quiet);
+        }
+    }
+
+    pub(super) fn background_sliders(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+        let background = &desktop.taskbar_background;
+        self.fill_rgb(
+            Rect(x + 14, super::TASKBAR_GROUP_CONTENT_Y + 62, width - 28, 86),
+            p.low,
+        );
+        let sliders = background.sliders();
+        let accent = if background.editable() {
+            p.primary
+        } else {
+            p.quiet
+        };
+        for (index, track) in super::background_tracks(x, width, background.appearance.adaptive) {
+            let (title, level) = sliders[index];
+            let Rect(tx, y, w, _) = track;
+            self.label(Rect(tx - 148, y - 10, 108, 24), title, 13, 500, p.ink);
+            self.card_rgb(track, p.highest, p.highest, 2);
+            let current = (w * i32::from(level) + 50) / 100;
+            if current > 0 {
+                self.card_rgb(Rect(tx, y, current.max(4), 4), accent, accent, 2);
+            }
+            self.card_rgb(
+                Rect(tx + current - 8, y - 6, 16, 16),
+                accent,
+                p.on_primary,
+                8,
+            );
+            self.pill_badge(
+                Rect(tx + w + 43, y - 10, 50, 23),
+                &format!("{level}%"),
+                p.primary_container,
+                p.on_primary_container,
+            );
+        }
+        if !background.appearance.adaptive {
+            self.label(Rect(x + 20, super::TASKBAR_GROUP_CONTENT_Y + 113, width - 40, 24),
+                    "Đặt cả hai mức về 0% để làm trong suốt. Tắt tùy chỉnh để khôi phục nền và viền của Windows.", 12, 400, p.quiet);
         }
     }
 
     fn window_manager(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
         let panel = &desktop.window_manager;
-        self.draw_page_header(
-            x,
-            width,
-            "Quản lý cửa sổ (Smart Window Manager)",
-            "Tự động căn giữa cửa sổ mới với khoảng trống thoáng đẹp, phím tắt ghim trên cùng và mở rộng có lề.",
-            Some(("Rủi ro: Thấp · Event-driven", p.primary_container, p.on_primary_container)),
-            200,
-        );
-
         // Visual Hero Card (y = 120, h = 148)
         let hero = Rect(x, 120, width, 148);
         self.card_rgb(hero, p.container, p.outline_variant, 16);
@@ -2164,49 +2117,6 @@ impl Canvas {
         }
     }
 
-    fn explorer(&self, desktop: &Desktop, x: i32, width: i32) {
-        let p = self.palette;
-        let panel = &desktop.explorer;
-        self.draw_page_header(
-            x,
-            width,
-            "File Explorer & Biểu tượng Desktop",
-            "Tùy chỉnh hiển thị tệp, chế độ thu gọn và biểu tượng Desktop bằng API/Registry công khai — không sửa DLL.",
-            Some(("Rủi ro: Rất thấp – Thấp", p.primary_container, p.on_primary_container)),
-            188,
-        );
-
-        self.info_banner(
-            Rect(x, 120, width, 38),
-            Icon::Shield,
-            "An toàn 100%: Chỉ đọc/ghi khóa HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced và gửi SHChangeNotify.",
-            false,
-        );
-
-        // Row 4: LaunchTo card (y = 374, h = 56) with segmented control on right
-        let launch_row = Rect(x, 374, width, 56);
-        self.surface_card(launch_row);
-        self.draw_row_with_icon(
-            launch_row,
-            Icon::Folder,
-            "Trang mở mặc định của File Explorer (LaunchTo)",
-            Some("Chọn mở thẳng This PC thay vì Home khi nhấn Win + E."),
-            234,
-            (panel.editable(ExplorerSetting::LaunchTo), false),
-        );
-        self.segmented_track(Rect(x + width - 222, 386, 208, 33));
-
-        if !panel.message.is_empty() {
-            self.wrap_label(
-                Rect(x, 506, width, 54),
-                &panel.message,
-                12,
-                500,
-                if panel.failed { p.amber } else { p.primary },
-            );
-        }
-    }
-
     fn profiles(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
         let panel = &desktop.profiles;
@@ -2215,14 +2125,7 @@ impl Canvas {
             .as_deref()
             .map(|name| format!("Đang dùng: {name}"))
             .unwrap_or_else(|| format!("{} hồ sơ cục bộ", panel.profiles.len()));
-        self.draw_page_header(
-            x,
-            width,
-            "Hồ sơ cấu hình cá nhân (Profiles)",
-            "Lưu nhanh bộ thiết lập cục bộ (Taskbar, Explorer, Quản lý cửa sổ) và chuyển đổi an toàn 1 chạm.",
-            Some((&badge, p.primary_container, p.on_primary_container)),
-            168,
-        );
+        self.label(Rect(x, 93, width, 20), &badge, 12, 500, p.quiet);
 
         // Top save-new card (y = 122, h = 58)
         let top_card = Rect(x, 122, width, 58);
@@ -2310,7 +2213,7 @@ impl Canvas {
         self.info_banner(
             Rect(x, 496, width, 40),
             Icon::Shield,
-            "Chuyển hồ sơ đi qua giao dịch lưu mốc của từng mô-đun (CWT2/CWE1) nên luôn hoàn tác được trong Khôi phục an toàn.",
+            "Các thay đổi Taskbar qua hồ sơ được lưu mốc CWT2 và có thể hoàn tác trong Khôi phục an toàn.",
             false,
         );
 
@@ -2327,16 +2230,6 @@ impl Canvas {
 
     fn appearance(&self, desktop: &Desktop, x: i32, width: i32, dc: HDC, viewport: &Viewport) {
         let p = self.palette;
-        let ver_badge = format!("v{} · x64 Native Rust", env!("CARGO_PKG_VERSION"));
-        self.draw_page_header(
-            x,
-            width,
-            "Cài đặt ứng dụng & Chạy nền",
-            "Tùy chỉnh giao diện Material 3 của cửa sổ, độ mờ cửa sổ, hành vi khay hệ thống và theo dõi tài nguyên.",
-            Some((&ver_badge, p.tonal, p.on_tonal)),
-            168,
-        );
-
         self.label(Rect(x, 118, width, 19), "Giao diện cửa sổ", 13, 600, p.ink);
 
         // Row 1: Chủ đề ứng dụng (y = 144, h = 60)
@@ -2345,12 +2238,12 @@ impl Canvas {
         self.draw_row_with_icon(
             row1,
             if desktop.dark { Icon::Moon } else { Icon::Sun },
-            "Chủ đề ứng dụng (Material 3)",
-            Some("Tự đổi theo hệ thống hoặc chọn cố định Sáng / Tối (tự theo màu hệ thống khi Tương phản cao)."),
+            "Chủ đề ứng dụng",
+            Some("Theo màu Windows hoặc chọn giao diện sáng hay tối."),
             262,
             (true, false),
         );
-        self.segmented_track(Rect(x + width - 250, 157, 236, 33));
+        self.appearance_track(Rect(x + width - 250, 157, 236, 33));
 
         // Row 2: Độ mờ cửa sổ (y = 214, h = 60)
         let row2 = Rect(x, 214, width, 60);
@@ -2359,7 +2252,7 @@ impl Canvas {
             row2,
             Icon::Opacity,
             "Độ mờ cửa sổ (20% – 100%)",
-            Some("Điều chỉnh độ trong suốt toàn cửa sổ qua alpha Windows, chỉ vẽ lại vùng thanh trượt."),
+            Some("Kéo thanh trượt hoặc dùng nút − và + để thay đổi độ mờ."),
             344,
             (true, false),
         );
@@ -2380,23 +2273,31 @@ impl Canvas {
             row3,
             Icon::EyeOff,
             "Khi nhấn nút đóng cửa sổ (×)",
-            Some("Thu về khay để giữ Quản lý cửa sổ & Chế độ Desktop với mức RAM tối thiểu."),
+            Some("Thu về khay để giữ các quy tắc Taskbar và Quản lý cửa sổ hoạt động."),
             224,
             (true, false),
         );
-        self.segmented_track(Rect(x + width - 210, 327, 196, 33));
+        self.appearance_track(Rect(x + width - 210, 327, 196, 33));
 
         // Resource Telemetry Card (y = 388, h = 86)
         let res = Rect(x, 388, width, 86);
         self.low_card(res, 14);
         self.label(
             Rect(x + 16, 400, width - 190, 18),
-            "Tài nguyên khi chạy nền (Chuẩn Native Win32 · GetMessageW)",
+            "Tài nguyên ứng dụng",
             13,
             600,
             p.ink,
         );
-        let ram = desktop.ram_mib;
+        let ram = desktop.ram_mib.unwrap_or_default();
+        let memory = desktop.ram_mib.map_or_else(
+            || "Chưa đo được".to_owned(),
+            |m| format!("{m:.1} MiB / 15 MiB"),
+        );
+        let cpu = desktop.cpu.percent.map_or_else(
+            || "Bấm Đo lại để xem CPU".to_owned(),
+            |pct| format!("CPU {pct:.2}% một lõi logic"),
+        );
         let tray_state = if desktop.tray {
             "Đã đăng ký (v4)"
         } else {
@@ -2406,9 +2307,8 @@ impl Canvas {
             || "Windows 11 x64".into(),
             |b| format!("Build {}.{}", b.build, b.revision),
         );
-        let metric_line = format!(
-            "RAM tiến trình: {ram:.1} MiB / Mốc 15 MiB  ·  Khay hệ thống: {tray_state}  ·  {build_info}"
-        );
+        let metric_line =
+            format!("RAM riêng {memory}  ·  {cpu}  ·  Khay {tray_state}  ·  {build_info}");
         self.label(
             Rect(x + 16, 422, width - 190, 16),
             &metric_line,
@@ -2421,10 +2321,12 @@ impl Canvas {
         let bar_w = (width - 210).clamp(160, 520);
         let bar_rect = Rect(x + 16, 448, bar_w, 8);
         self.card_rgb(bar_rect, p.highest, p.highest, 4);
-        let ratio = (ram / 15.0).clamp(0.05, 1.0);
+        let ratio = (ram / 15.0).clamp(0.0, 1.0);
         let fill_w = ((f64::from(bar_w) * ratio).round() as i32).max(12);
         let bar_color = if ram > 15.0 { p.amber } else { p.primary };
-        self.card_rgb(Rect(x + 16, 448, fill_w, 8), bar_color, bar_color, 4);
+        if ram > 0.0 {
+            self.card_rgb(Rect(x + 16, 448, fill_w, 8), bar_color, bar_color, 4);
+        }
 
         if let Some(error) = &desktop.appearance_error {
             self.label(Rect(x, 484, width, 18), error, 12, 500, p.amber);
@@ -2433,17 +2335,6 @@ impl Canvas {
 
     fn restore(&self, desktop: &Desktop, x: i32, width: i32, footer_y: i32) {
         let p = self.palette;
-        let total = total_restore_count(desktop);
-        let badge = format!("{total} mốc sẵn sàng khôi phục");
-        self.draw_page_header(
-            x,
-            width,
-            "Trung tâm Khôi phục an toàn",
-            "So sánh giá trị Trước và Hiện tại — khôi phục từng mô-đun hoặc hoàn tác toàn bộ chỉ bằng 1 chạm.",
-            Some((&badge, p.primary_container, p.on_primary_container)),
-            196,
-        );
-
         let all_rows = collect_restore_rows(desktop);
         let filtered: Vec<_> = all_rows
             .into_iter()
@@ -2573,7 +2464,7 @@ impl Canvas {
             x,
             width,
             "Tìm kiếm cài đặt tức thì (Ctrl+K)",
-            "Học từ PowerToys Run & Windows 11 Settings: Tìm theo tiếng Việt (có dấu hoặc không dấu) và gạt công tắc ngay tại chỗ.",
+            "Tìm bằng tiếng Việt có dấu hoặc không dấu. Dùng phím ↑ và ↓ để chọn kết quả.",
             Some((rail_pill, p.primary_container, p.on_primary_container)),
             148,
         );
@@ -2698,6 +2589,28 @@ fn collect_restore_rows(desktop: &Desktop) -> Vec<RestoreRow> {
             });
         }
     }
+    if desktop.taskbar_background.can_restore() {
+        let retry = !desktop.taskbar_background.editable();
+        rows.push(RestoreRow {
+            module: RestoreFilter::Taskbar,
+            name: "Taskbar · Nền và bố cục".into(),
+            current: if retry {
+                "Chưa khôi phục"
+            } else if desktop.taskbar_background.layout_only {
+                "Chỉ bố cục"
+            } else if !desktop.taskbar_background.appearance.rules.is_empty() {
+                "Theo ứng dụng"
+            } else if desktop.taskbar_background.appearance.adaptive {
+                "Thích ứng"
+            } else {
+                "Cố định"
+            }
+            .into(),
+            original: "Trước khi bật".into(),
+            status: if retry { "Thử lại" } else { "Trong phiên" },
+            warning: retry,
+        });
+    }
     if desktop.fast.can_restore() {
         rows.push(RestoreRow {
             module: RestoreFilter::Taskbar,
@@ -2724,26 +2637,35 @@ fn collect_restore_rows(desktop: &Desktop) -> Vec<RestoreRow> {
         });
     }
     for setting in ExplorerSetting::ALL {
-        if desktop.explorer.row(setting).is_some_and(|r| r.restore) {
-            let conflict = desktop.explorer.row(setting).is_some_and(|r| r.conflict);
-            rows.push(RestoreRow {
-                module: RestoreFilter::Explorer,
-                name: format!("Explorer · {}", setting.label()),
-                current: if desktop.explorer.switch_on(setting) {
-                    "Bật"
-                } else {
-                    "Tắt"
-                }
-                .into(),
-                original: "Mốc đã lưu".into(),
-                status: if conflict {
-                    "Xung đột"
-                } else {
-                    "Sẵn sàng"
-                },
-                warning: conflict,
-            });
-        }
+        let Some(row) = desktop.explorer.row(setting) else {
+            continue;
+        };
+        let format_value = |value| match value {
+            Some(TxValue::On) => "Bật".into(),
+            Some(TxValue::Off) => "Tắt".into(),
+            Some(TxValue::Missing) => "Chưa thiết lập".into(),
+            Some(TxValue::Number(1)) if setting == ExplorerSetting::LaunchTo => "This PC".into(),
+            Some(TxValue::Number(2)) if setting == ExplorerSetting::LaunchTo => "Trang chủ".into(),
+            Some(TxValue::Number(value)) => value.to_string(),
+            None => "Không đọc được".into(),
+        };
+        let (status, warning) = if row.conflict {
+            ("Xung đột", true)
+        } else if row.current.is_none() {
+            ("Không khả dụng", true)
+        } else if row.record.pending {
+            ("Chờ kiểm tra", true)
+        } else {
+            ("Sẵn sàng", false)
+        };
+        rows.push(RestoreRow {
+            module: RestoreFilter::Explorer,
+            name: format!("Explorer · {}", setting.label()),
+            current: format_value(row.current),
+            original: format_value(Some(row.record.original)),
+            status,
+            warning,
+        });
     }
     if let Some(view) = desktop.window_manager.border_view.as_ref()
         && view.restore
@@ -2799,7 +2721,7 @@ pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
         p.highest,
         2,
     );
-    let current = i32::from(desktop.opacity) * SLIDER_WIDTH / 100;
+    let current = super::appearance::slider_offset(desktop.opacity);
     canvas.card_rgb(
         Rect(slider, SLIDER_Y, current.max(4), 4),
         p.primary,
@@ -2822,27 +2744,14 @@ pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
 
 fn page_breadcrumb(page: Page) -> &'static str {
     match page {
-        Page::Home => "CustomizeWindows  ›  Trang chủ",
-        Page::Taskbar => "CustomizeWindows  ›  Taskbar",
-        Page::WindowManager => "CustomizeWindows  ›  Quản lý cửa sổ",
-        Page::Explorer => "CustomizeWindows  ›  File Explorer & Desktop",
-        Page::Profiles => "CustomizeWindows  ›  Hồ sơ cá nhân",
-        Page::Restore => "CustomizeWindows  ›  Khôi phục an toàn",
-        Page::Appearance => "CustomizeWindows  ›  Cài đặt ứng dụng",
+        Page::Taskbar | Page::WindowManager => "CustomizeWindows  ›  Trang chủ",
+        Page::Appearance | Page::Profiles | Page::Restore => "CustomizeWindows  ›  Cài đặt",
         Page::Search => "CustomizeWindows  ›  Tìm kiếm nhanh (Ctrl+K)",
     }
 }
 
 fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
     match desktop.page {
-        Page::Home => (
-            Icon::Shield,
-            format!(
-                "An toàn khôi phục: {} mốc đang lưu · Sẵn sàng hoàn tác bất kỳ lúc nào",
-                total_restore_count(desktop)
-            ),
-            false,
-        ),
         Page::Taskbar => {
             let pending = desktop.taskbar.pending_count() + usize::from(desktop.fast.pending());
             if !desktop.taskbar.feedback.is_empty() {
@@ -2874,15 +2783,6 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
                 false,
             )
         }
-        Page::Explorer => (
-            Icon::Shield,
-            if desktop.explorer.can_apply() {
-                "Có thay đổi File Explorer chờ áp dụng · Tự lưu mốc explorer-restore-v1.bin".into()
-            } else {
-                "HKCU\\Explorer\\Advanced · Tự lưu mốc explorer-restore-v1.bin trước lần ghi đầu tiên".into()
-            },
-            desktop.explorer.can_apply(),
-        ),
         Page::Profiles => (
             Icon::Shield,
             "Lưu cục bộ tại LocalAppData\\CustomizeWindows\\profiles-v1.txt · Khóa độc quyền khi ghi".into(),
@@ -2941,15 +2841,6 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             5,
         );
     } else {
-        for &(group_label, group_y) in NAV_GROUPS {
-            canvas.label(
-                Rect(22, group_y, rail - 32, 14),
-                group_label,
-                10,
-                600,
-                p.outline,
-            );
-        }
         // Tray status pill at bottom of sidebar
         let tray_chip = Rect(12, viewport.height - 40, rail - 24, 28);
         canvas.card_rgb(tray_chip, p.container, p.outline_variant, 9);
@@ -2960,11 +2851,14 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
             dot_rgb,
             4,
         );
-        let chip_text = if desktop.tray {
-            format!("Đang chạy ở khay · {:.0} MiB", desktop.ram_mib)
+        let state = if desktop.tray {
+            "Đang chạy ở khay"
         } else {
-            format!("Chế độ cửa sổ · {:.0} MiB", desktop.ram_mib)
+            "Chế độ cửa sổ"
         };
+        let chip_text = desktop
+            .ram_mib
+            .map_or_else(|| state.to_owned(), |m| format!("{state} · {m:.0} MiB"));
         canvas.label(
             Rect(tray_chip.0 + 24, tray_chip.1, tray_chip.2 - 30, tray_chip.3),
             &chip_text,
@@ -3007,10 +2901,8 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     let x = desktop.left(&viewport);
     let width = viewport.width - 28 - x;
     match desktop.page {
-        Page::Home => canvas.home(desktop, x, width),
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::WindowManager => canvas.window_manager(desktop, x, width),
-        Page::Explorer => canvas.explorer(desktop, x, width),
         Page::Profiles => canvas.profiles(desktop, x, width),
         Page::Restore => canvas.restore(desktop, x, width, footer_y),
         Page::Appearance => canvas.appearance(desktop, x, width, dc, &viewport),

@@ -481,6 +481,149 @@ impl Transaction for TemporaryAutoHide<'_> {
 mod tests {
     use super::*;
 
+    // Real Win32 DWORDs under a new volatile key. Never notify the shell
+    // or use the user's Explorer paths, including on failed assertions.
+    struct TestRegistry {
+        key: Vec<u16>,
+        journal: PathBuf,
+    }
+
+    impl TestRegistry {
+        fn new() -> io::Result<Self> {
+            use windows_sys::Win32::System::Registry::{
+                KEY_READ, KEY_WRITE, REG_CREATED_NEW_KEY, REG_OPTION_VOLATILE, RegCloseKey,
+                RegCreateKeyExW,
+            };
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let id = format!("cw-test-{}-{nonce}", std::process::id());
+            let key: Vec<_> = format!("Software\\{id}")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut handle = null_mut();
+            let mut disposition = 0;
+            // SAFETY: key is terminated, both output slots are live, and we
+            // close only the handle acquired on success. HKCU is borrowed.
+            unsafe {
+                registry_result(RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    key.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_VOLATILE,
+                    KEY_READ | KEY_WRITE,
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut disposition,
+                ))?;
+                RegCloseKey(handle);
+            }
+            if disposition != REG_CREATED_NEW_KEY {
+                return Err(io::Error::other("Test key already exists"));
+            }
+            Ok(Self {
+                key,
+                journal: std::env::temp_dir().join(format!("{id}.bin")),
+            })
+        }
+    }
+
+    impl Drop for TestRegistry {
+        fn drop(&mut self) {
+            // SAFETY: Only the new volatile leaf owned by this fixture is
+            // removed. Its terminated path outlives this synchronous call.
+            unsafe {
+                windows_sys::Win32::System::Registry::RegDeleteKeyW(
+                    HKEY_CURRENT_USER,
+                    self.key.as_ptr(),
+                )
+            };
+            let _ = fs::remove_file(&self.journal);
+            let _ = fs::remove_file(self.journal.with_extension("tmp"));
+        }
+    }
+
+    impl Transaction for TestRegistry {
+        fn read(&self, setting: Setting) -> io::Result<Value> {
+            let (_, name) = registry_location(setting).unwrap();
+            decode_setting(
+                setting,
+                read_dword(HKEY_CURRENT_USER, self.key.as_ptr(), name)?,
+            )
+        }
+
+        fn write(&self, setting: Setting, value: Value) -> io::Result<()> {
+            let (_, name) = registry_location(setting).unwrap();
+            assert!(
+                read_records(&self.journal)?[setting as usize]
+                    .unwrap()
+                    .pending
+            );
+            write_setting_dword(setting, self.key.as_ptr(), name, value)
+        }
+
+        fn save(&self, records: &Records) -> io::Result<()> {
+            crate::windows::journal::write_verified(&self.journal, &encode_records(records))
+        }
+    }
+
+    #[test]
+    fn taskbar_dwords_round_trip_on_isolated_hkcu_after_journal_reload() -> io::Result<()> {
+        let backend = TestRegistry::new()?;
+        let mut records = read_records(&backend.journal)?;
+        for setting in [
+            Setting::Alignment,
+            Setting::Combine,
+            Setting::CombineSecondary,
+            Setting::Search,
+            Setting::Widgets,
+            Setting::TaskView,
+        ] {
+            assert_eq!(backend.read(setting)?, Value::Missing);
+            for &desired in setting
+                .choices()
+                .iter()
+                .chain(setting.choices().iter().rev())
+            {
+                let current = backend.read(setting)?;
+                transaction::apply(&backend, &mut records, setting, current, desired).unwrap();
+                records = read_records(&backend.journal)?;
+                assert_eq!(records[setting as usize].unwrap().original, Value::Missing);
+                assert_eq!(backend.read(setting)?, desired);
+                if setting == Setting::Combine {
+                    assert_eq!(backend.read(Setting::CombineSecondary)?, Value::Missing);
+                }
+            }
+        }
+        for setting in Setting::ALL {
+            if records[setting as usize].is_some() {
+                transaction::restore(&backend, &mut records, setting).unwrap();
+                assert_eq!(backend.read(setting)?, Value::Missing);
+            }
+        }
+        assert_eq!(read_records(&backend.journal)?, [None; SETTING_COUNT]);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_search_dword_is_restored_exactly_on_isolated_hkcu() -> io::Result<()> {
+        let backend = TestRegistry::new()?;
+        let setting = Setting::Search;
+        let (_, name) = registry_location(setting).unwrap();
+        write_or_delete_dword(backend.key.as_ptr(), name, Some(u32::MAX))?;
+        let unknown = backend.read(setting)?;
+        assert_eq!(unknown, Value::Number(u32::MAX));
+        let mut records = read_records(&backend.journal)?;
+        transaction::apply(&backend, &mut records, setting, unknown, Value::Number(0)).unwrap();
+        records = read_records(&backend.journal)?;
+        transaction::restore(&backend, &mut records, setting).unwrap();
+        assert_eq!(backend.read(setting)?, unknown);
+        Ok(())
+    }
+
     #[test]
     fn reads_existing_cwt1_without_initializing_new_settings() {
         let legacy = *b"CWT1\x01\x00\x01\x01\x02\x02\x00\x01";

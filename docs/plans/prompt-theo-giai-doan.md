@@ -161,7 +161,7 @@ Yêu cầu:
 - Ghi lý do và kết quả thực tế của từng mục chưa đạt.
 ```
 
-**Điều kiện xong.** TS-01, TS-02 và TS-07 đạt trên một bản dựng của mỗi phiên bản mục tiêu. Các ca còn lại có kết quả hoặc lý do bị chặn.
+**Điều kiện xong.** TS-01, TS-02 và TS-07 đạt trên 26H2. Chỉ lặp ca có khác biệt đáng kể trên 25H2 theo [quy tắc chọn phiên bản](kiem-thu-qa-ba.md#chọn-phiên-bản-windows). Các ca còn lại có kết quả hoặc lý do bị chặn.
 
 ## Giai đoạn 8 — Đo lại tài nguyên và dung lượng
 
@@ -179,8 +179,8 @@ Yêu cầu:
 
 ## Trạng thái triển khai
 
-Mã và kiểm thử giả lập cho giai đoạn 0–6 đã có. Giai đoạn 7 còn chờ đối chiếu Taskbar trên cả hai phiên bản Windows mục tiêu. Giai đoạn 8 đã có kích thước hai bản EXE và mốc Explorer khi ứng dụng chưa chạy. Các lượt đo RAM và CPU của ứng dụng cùng dung lượng bộ cài đã ký vẫn còn chờ. [Kết quả QA](./kiem-thu-qa-ba.md#năm-tùy-chọn-taskbar-của-bản-đầu) · [Đo tài nguyên và dung lượng](../benchmarks/2026-12-05-taskbar-resources.md)
+Mã và kiểm thử giả lập cho giai đoạn 0–6 đã có. Giai đoạn 7 còn chờ đối chiếu Taskbar trên 26H2. Giai đoạn 8 đã có kích thước hai bản EXE và mốc Explorer khi ứng dụng chưa chạy. Các lượt đo RAM và CPU của ứng dụng cùng dung lượng bộ cài đã ký vẫn còn chờ. [Kết quả QA](./kiem-thu-qa-ba.md#năm-tùy-chọn-taskbar-của-bản-đầu) · [Đo tài nguyên và dung lượng](../benchmarks/2026-12-05-taskbar-resources.md)
 
 ## Sau các giai đoạn
 
-Khi các giai đoạn 0–8 xong, phần taskbar của bản đầu đã đủ cho [bước 5](./ke-hoach-trien-khai.md#5-nghiệm-thu-qa-và-ba-trước-đóng-gói). Hai việc còn lại của bản đầu không thuộc chuỗi này và chạy song song: đo đối chứng KDE Plasma cùng phép đo khung hình của **Hiện nhanh** trên máy 25H2, và preset File Explorer.
+Khi các giai đoạn 0–8 xong, phần taskbar của bản đầu đã đủ cho [bước 5](./ke-hoach-trien-khai.md#5-nghiệm-thu-qa-và-ba-trước-đóng-gói). Phần đo đối chứng KDE Plasma và đo khung hình của **Hiện nhanh** trên 26H2 được thực hiện riêng. Chỉ đo trên 25H2 khi mở hỗ trợ Hiện nhanh cho bản dựng đó.

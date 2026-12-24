@@ -5,7 +5,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_SWITCHEND, PostMessageW, WINEVENT_OUTOFCONTEXT, WM_APP,
+    EVENT_SYSTEM_SWITCHEND, GetForegroundWindow, PostMessageW, WINEVENT_OUTOFCONTEXT, WM_APP,
 };
 
 pub(super) const SWITCH_COMPLETE: u32 = WM_APP + 7;
@@ -80,10 +80,21 @@ unsafe extern "system" fn on_switch_end(
     _thread: u32,
     _time: u32,
 ) {
-    if event != EVENT_SYSTEM_SWITCHEND || target.is_null() {
+    if event != EVENT_SYSTEM_SWITCHEND {
         return;
     }
     if let Some(route) = ROUTE.get().filter(|route| route.hook == hook) {
+        // A switch notification may omit the target. Capture the foreground
+        // now, then recheck it when the GUI thread processes the message.
+        let target = if target.is_null() {
+            // SAFETY: This reads a borrowed HWND without changing activation.
+            unsafe { GetForegroundWindow() }
+        } else {
+            target
+        };
+        if target.is_null() {
+            return;
+        }
         // SAFETY: The route points to the owning thread's live window. Pass
         // the opaque target handle by value and leave shell work to the receiver.
         unsafe {
@@ -164,6 +175,23 @@ mod tests {
         assert_eq!(message.lParam as HWND, window.0);
         assert!(!second.accepts(message.wParam));
         assert!(second.accepts(second.0.generation));
+        let route = second.0;
+        drop(second);
+        assert!(ROUTE.get().is_none());
+        // SAFETY: A late notification uses the old handle as an opaque value.
+        // The callback must not queue work once the route has been removed.
+        unsafe { on_switch_end(route.hook, EVENT_SYSTEM_SWITCHEND, window.0, 0, 0, 0, 0) };
+        // SAFETY: message and the message-only window are still live on this thread.
+        let queued = unsafe {
+            PeekMessageW(
+                &mut message,
+                window.0,
+                SWITCH_COMPLETE,
+                SWITCH_COMPLETE,
+                PM_REMOVE,
+            )
+        };
+        assert_eq!(queued, 0);
         Ok(())
     }
 }

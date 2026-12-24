@@ -45,3 +45,31 @@ pub(super) fn save(opacity: u8, theme: Theme, close_to_tray: bool) -> io::Result
     fs::write(&temporary, [opacity, theme as u8, u8::from(close_to_tray)])?;
     fs::rename(temporary, dir.join(FILE))
 }
+
+pub(super) fn opacity_at(offset: i32) -> u8 {
+    let width = super::SLIDER_WIDTH;
+    let span = i32::from(100 - MIN_OPACITY);
+    MIN_OPACITY + ((offset.clamp(0, width) * span + width / 2) / width) as u8
+}
+
+pub(super) fn slider_offset(opacity: u8) -> i32 {
+    let span = i32::from(100 - MIN_OPACITY);
+    (i32::from(opacity.clamp(MIN_OPACITY, 100) - MIN_OPACITY) * super::SLIDER_WIDTH + span / 2)
+        / span
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_uses_the_full_supported_range() {
+        assert_eq!(opacity_at(-10), MIN_OPACITY);
+        assert_eq!(opacity_at(super::super::SLIDER_WIDTH / 2), 60);
+        assert_eq!(opacity_at(super::super::SLIDER_WIDTH + 10), 100);
+        assert_eq!(slider_offset(MIN_OPACITY), 0);
+        for opacity in MIN_OPACITY..=100 {
+            assert_eq!(opacity_at(slider_offset(opacity)), opacity);
+        }
+    }
+}

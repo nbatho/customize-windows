@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::w;
 
-use super::{PROFILES_FINISHED, wide};
+use super::{PROFILES_FINISHED, taskbar, wide};
 use crate::windows::profiles::{self, ApplyResult};
 
 pub(super) const NAV: usize = 500;
@@ -219,7 +219,7 @@ impl Panel {
                 )
             } else {
                 format!(
-                    "Đã áp dụng hồ sơ \"{name}\" ({applied} cập nhật, {} cảnh báo — bấm Chi tiết để xem).",
+                    "Áp dụng chưa đầy đủ. {applied} mục đã cập nhật, {} cảnh báo. Bấm Chi tiết để xem.",
                     warnings.len()
                 )
             };
@@ -305,18 +305,21 @@ impl Panel {
     }
 
     pub(super) fn show_details(&self, owner: HWND) {
-        let body = if self.details.is_empty() {
-            self.message.as_str()
-        } else {
-            self.details.as_str()
+        let Some(profile) = self.selected_profile() else {
+            return;
         };
-        let text = wide(body);
+        let body = if self.details.is_empty() {
+            profile_details(profile)
+        } else {
+            self.details.clone()
+        };
+        let text = wide(&body);
         // SAFETY: Live owner HWND and NUL-terminated UTF-16 message buffer.
         unsafe {
             MessageBoxW(
                 owner,
                 text.as_ptr(),
-                w!("Chi tiết áp dụng hồ sơ cá nhân"),
+                w!("Chi tiết hồ sơ cá nhân"),
                 MB_OK | MB_ICONINFORMATION,
             );
         }
@@ -336,11 +339,69 @@ impl Panel {
             self.selected = Some(id);
         }
         if out.applied_session.is_some() {
-            self.active_profile_name = self.selected_profile().map(|p| p.name.clone());
+            self.active_profile_name = if out.failed {
+                None
+            } else {
+                self.selected_profile().map(|p| p.name.clone())
+            };
         }
         self.message = out.message;
         self.details = out.details;
         self.failed = out.failed;
         Some((out.applied_session, out.clear_input))
+    }
+}
+
+fn profile_details(profile: &Profile) -> String {
+    let wm = &profile.window_manager;
+    let state = |on| if on { "Bật" } else { "Tắt" };
+    let mut text = format!(
+        "{} · {}\n\nQuản lý cửa sổ\nTự căn giữa: {} · Rộng {}% · Cao {}% · Lề {} px\nLuôn trên cùng (Ctrl+Alt+T): {}\nPhóng to thông minh (Ctrl+Alt+M): {}\nSố ngoại lệ: {}\n\nTaskbar",
+        profile.name,
+        profile.updated_at,
+        state(wm.auto_resize_center),
+        wm.width_percent,
+        wm.height_percent,
+        wm.gap_px,
+        state(wm.always_on_top_hotkey),
+        state(wm.smart_maximize_hotkey),
+        wm.exceptions.len()
+    );
+    if profile.taskbar.is_empty() {
+        text.push_str("\nKhông có mục Taskbar nào được lưu.");
+    }
+    for &(setting, value) in &profile.taskbar {
+        let label = taskbar::label(setting);
+        let display = if setting.accepts(value) {
+            taskbar::value_label(setting, Some(value))
+        } else {
+            "Không hỗ trợ, sẽ bỏ qua".into()
+        };
+        text.push_str(&format!("\n{label}: {display}"));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use customize_windows_core::taskbar_settings::{Setting, Value};
+
+    #[test]
+    fn preview_distinguishes_missing_and_unsupported_values() {
+        let profile = Profile {
+            id: "a".into(),
+            name: "A".into(),
+            updated_at: String::new(),
+            taskbar: vec![
+                (Setting::Search, Value::Missing),
+                (Setting::Alignment, Value::Number(99)),
+            ],
+            window_manager: WindowManagerConfig::default(),
+        };
+        let preview = profile_details(&profile);
+        assert!(preview.contains("Mặc định Windows"));
+        assert!(preview.contains("sẽ bỏ qua"));
+        assert!(preview.contains("Ctrl+Alt+T"));
     }
 }

@@ -1,6 +1,6 @@
 # Prototype Taskbar Hiện nhanh
 
-Bản desktop dùng trực tiếp kết quả thử của bản dựng **26300.9974**. Mở **Taskbar**, chọn **Hiện nhanh** rồi bấm **Áp dụng**. Các lệnh bên dưới dành cho thí nghiệm và chẩn đoán.
+Bản desktop dùng trực tiếp kết quả thử của bản dựng **26300.9974**. Mở **Taskbar → Tùy chọn bổ sung & Quy tắc tự ẩn → Hiện nhanh, Alt+Tab & nút Taskbar**. Chọn tự ẩn và **Hiện nhanh** rồi bấm **Áp dụng**. Khi tự ẩn đã bật, **Hiện sau Alt+Tab** có hiệu lực ngay. Dùng Ctrl+K để tìm hai tùy chọn. Trên bản dựng khác, cả hai bị khóa. Các lệnh bên dưới dành cho thí nghiệm và chẩn đoán.
 
 ## Phạm vi của prototype
 
@@ -59,7 +59,7 @@ python tools/measure-taskbar-reveal.py --prototype $prototype --build 26300.9974
 Để lặp lại phép đo hình học bằng chuột thật trên Windows, dùng chế độ `--physical`. Cửa sổ hiển thị từng giai đoạn và số lượt hoàn tất. Rê chuột vào giữa mép dưới màn hình chính, đợi thanh hiện đủ, rồi rê lên và đợi thanh ẩn trước lượt kế tiếp. Dùng tên CSV mới mỗi lần chạy.
 
 ```powershell
-python tools/measure-taskbar-reveal.py --prototype $prototype --build 26300.9974 --csv target/lab/26h2-physical.csv --physical --trials 10 --restore-trials 5 --temporarily-enable-auto-hide
+python tools/measure-taskbar-reveal.py --prototype $prototype --build 26300.9974 --csv target/lab/26h2-physical.csv --physical --trials 30 --restore-trials 30 --temporarily-enable-auto-hide
 ```
 
 Quay hoặc đo thao tác chuột thật theo TB-13. Dùng cùng màn hình, chuột, tần số làm tươi và phần cứng cho KDE Plasma, Windows mặc định và bản thử. Ghi riêng phiên bản, build, KB và cấu hình mỗi phép đo. Bắt đầu ở cùng cạnh kích hoạt và dùng một nút thử để xác định khi nào taskbar nhận được cú bấm.

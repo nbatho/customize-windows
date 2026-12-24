@@ -3,7 +3,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use customize_windows_core::explorer_settings::Setting as ExplorerSetting;
 use customize_windows_core::profiles::{
     MAX_PROFILES, Profile, decode_profiles, encode_profiles, make_unique_id, validate_name,
 };
@@ -15,7 +14,6 @@ use customize_windows_core::window_manager::Config as WindowManagerConfig;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
-use super::explorer_settings::{self, Job as ExplorerJob};
 use super::journal::{open_lock, write_verified};
 use super::taskbar_settings::{LockedSettings as LockedTaskbar, Settings as TaskbarSettings};
 
@@ -92,7 +90,7 @@ pub(super) fn save_new_profile(
         ));
     }
     let id = make_unique_id(&name, &profiles);
-    let profile = capture_current(id.clone(), name, build, wm_config);
+    let profile = capture_current(id.clone(), name, build, wm_config, &[])?;
     profiles.push(profile);
     save_in(&dir, &profiles)?;
     Ok((profiles, id))
@@ -112,7 +110,7 @@ pub(super) fn update_profile(
         ));
     };
     let name = slot.name.clone();
-    *slot = capture_current(id.to_string(), name, build, wm_config);
+    *slot = capture_current(id.to_string(), name, build, wm_config, &slot.taskbar)?;
     save_in(&dir, &profiles)?;
     Ok(profiles)
 }
@@ -132,129 +130,109 @@ pub(super) fn delete_profile(id: &str) -> io::Result<Vec<Profile>> {
     Ok(profiles)
 }
 
-pub(super) fn capture_current(
+fn capture_current(
     id: String,
     name: String,
     build: Option<WindowsBuild>,
     window_manager: WindowManagerConfig,
-) -> Profile {
-    let tb_settings = TaskbarSettings::new(build);
+    previous: &[(TaskbarSetting, taskbar_tx::Value)],
+) -> io::Result<Profile> {
+    // Serialize with adaptive auto-hide. Its temporary state must never become a profile default.
+    let (backend, _) = LockedTaskbar::open(TaskbarSettings::new(build))?;
     let mut taskbar = Vec::new();
     for setting in TaskbarSetting::ALL {
-        if let Ok(value) = tb_settings.read(setting) {
-            taskbar.push((setting, value));
-        }
-    }
-
-    let mut explorer = Vec::new();
-    let exp_outcome = explorer_settings::execute(build, ExplorerJob::Read);
-    if let Some(view) = exp_outcome.view {
-        for setting in ExplorerSetting::ALL {
-            if let Some(value) = view.rows[setting as usize].value {
-                explorer.push((setting, value));
+        match backend.read(setting) {
+            Ok(value) if setting.accepts(value) => taskbar.push((setting, value)),
+            Err(err) if err.kind() != io::ErrorKind::Unsupported => {
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!(
+                        "Không thể lưu hồ sơ. Taskbar ({}): {err}",
+                        setting.key_name()
+                    ),
+                ));
+            }
+            _ => {
+                // Preserve a previously captured choice when policy or build support changes.
+                if let Some(entry) = previous.iter().find(|(key, _)| *key == setting) {
+                    taskbar.push(*entry);
+                }
             }
         }
     }
 
-    Profile {
+    Ok(Profile {
         id,
         name,
         updated_at: now_timestamp(),
         taskbar,
-        explorer,
         window_manager: window_manager.normalized(),
-    }
+    })
 }
 
 /// Applies all Windows settings in a profile through each module's checkpoint-first transaction
 /// so every modified key is safely recoverable in the Restore Center.
 pub(super) fn apply_profile(profile: &Profile, build: Option<WindowsBuild>) -> ApplyResult {
-    let mut applied = 0usize;
-    let mut skipped = 0usize;
-    let mut warnings = Vec::new();
-
-    // 1. Taskbar settings (via CWT2 checkpoint-first transaction)
+    let mut result = ApplyResult {
+        applied: 0,
+        skipped: 0,
+        warnings: Vec::new(),
+        window_manager: profile.window_manager.clone(),
+    };
     if !profile.taskbar.is_empty() {
         match LockedTaskbar::open(TaskbarSettings::new(build)) {
             Ok((backend, mut records)) => {
-                for &(setting, desired) in &profile.taskbar {
-                    if !setting.accepts(desired) {
-                        skipped += 1;
-                        continue;
-                    }
-                    match backend.read(setting) {
-                        Ok(current) if current == desired => {
-                            skipped += 1;
-                        }
-                        Ok(current) => match taskbar_tx::apply(
-                            &backend,
-                            &mut records,
-                            setting,
-                            current,
-                            desired,
-                        ) {
-                            Ok(()) => applied += 1,
-                            Err(taskbar_tx::Error::Conflict) => {
-                                warnings.push(format!(
-                                    "Taskbar ({}): bỏ qua do xung đột thay đổi bên ngoài.",
-                                    setting.key_name()
-                                ));
-                            }
-                            Err(taskbar_tx::Error::Verification) => {
-                                warnings.push(format!(
-                                    "Taskbar ({}): đọc lại không khớp sau khi ghi.",
-                                    setting.key_name()
-                                ));
-                            }
-                            Err(taskbar_tx::Error::Io(err)) => {
-                                warnings.push(format!("Taskbar ({}): {err}", setting.key_name()));
-                            }
-                        },
-                        Err(_) => skipped += 1,
-                    }
-                }
+                apply_taskbar(profile, &backend, &mut records, &mut result)
             }
-            Err(err) => warnings.push(format!("Không mở được mốc Taskbar: {err}")),
+            Err(err) => result
+                .warnings
+                .push(format!("Không mở được mốc Taskbar: {err}")),
         }
     }
+    result
+}
 
-    // 2. File Explorer HKCU settings (via CWE1 checkpoint-first transaction)
-    if !profile.explorer.is_empty() {
-        let read_out = explorer_settings::execute(build, ExplorerJob::Read);
-        if let Some(view) = read_out.view {
-            let mut changes = Vec::new();
-            for &(setting, desired) in &profile.explorer {
-                if !setting.accepts(desired) {
-                    skipped += 1;
-                    continue;
-                }
-                if let Some(current) = view.rows[setting as usize].value {
-                    if current != desired {
-                        changes.push((setting, current, desired));
-                    } else {
-                        skipped += 1;
-                    }
-                } else {
-                    skipped += 1;
-                }
+fn apply_taskbar(
+    profile: &Profile,
+    backend: &impl TaskbarTransaction,
+    records: &mut taskbar_tx::Records,
+    result: &mut ApplyResult,
+) {
+    for &(setting, desired) in &profile.taskbar {
+        let key = setting.key_name();
+        if !setting.accepts(desired) {
+            result
+                .warnings
+                .push(format!("Taskbar ({key}): giá trị chưa được hỗ trợ."));
+            continue;
+        }
+        let current = match backend.read(setting) {
+            Ok(value) => value,
+            Err(err) => {
+                result.warnings.push(format!("Taskbar ({key}): {err}"));
+                continue;
             }
-            if !changes.is_empty() {
-                let count = changes.len();
-                let res = explorer_settings::execute(build, ExplorerJob::Apply(changes));
-                if res.failed {
-                    warnings.push(format!("File Explorer: {}", res.message));
-                } else {
-                    applied += count;
-                }
+        };
+        // A previous crash can leave a pending record even when the value already matches.
+        if current == desired
+            && records[setting as usize]
+                .is_none_or(|record| !record.pending && record.intended == current)
+        {
+            result.skipped += 1;
+            continue;
+        }
+        match taskbar_tx::apply(backend, records, setting, current, desired) {
+            Ok(()) if current == desired => result.skipped += 1,
+            Ok(()) => result.applied += 1,
+            Err(error) => {
+                let reason = match error {
+                    taskbar_tx::Error::Conflict => "xung đột thay đổi bên ngoài.".into(),
+                    taskbar_tx::Error::Verification => "đọc lại không khớp sau khi ghi.".into(),
+                    taskbar_tx::Error::Io(err) => err.to_string(),
+                };
+                result.warnings.push(format!("Taskbar ({key}): {reason}"));
             }
         }
-    }
-
-    ApplyResult {
-        applied,
-        skipped,
-        warnings,
-        window_manager: profile.window_manager.clone(),
     }
 }
 
@@ -278,7 +256,6 @@ mod tests {
                 TaskbarSetting::AutoHide,
                 customize_windows_core::taskbar_settings::Value::On,
             )],
-            explorer: vec![],
             window_manager: WindowManagerConfig::default().normalized(),
         }];
         save_in(&dir, &sample)?;
@@ -289,5 +266,67 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn profile_resumes_interrupted_write_and_reports_partial_failure() {
+        use std::cell::Cell;
+        use taskbar_tx::{Record, Setting::*, Value::*};
+        struct Backend(Cell<taskbar_tx::Records>);
+        impl TaskbarTransaction for Backend {
+            fn read(&self, setting: TaskbarSetting) -> io::Result<taskbar_tx::Value> {
+                match setting {
+                    AutoHide => Err(io::Error::other("temporary auto-hide")),
+                    Search => Ok(Number(2)),
+                    Alignment => Ok(Number(0)),
+                    _ => panic!("unexpected read"),
+                }
+            }
+            fn write(&self, setting: TaskbarSetting, _: taskbar_tx::Value) -> io::Result<()> {
+                assert_eq!(setting, Alignment);
+                assert!(self.0.get()[setting as usize].unwrap().pending);
+                Ok(()) // Simulate Windows accepting the request without changing the value.
+            }
+            fn save(&self, records: &taskbar_tx::Records) -> io::Result<()> {
+                self.0.set(*records);
+                Ok(())
+            }
+        }
+        let mut records = [None; taskbar_tx::SETTING_COUNT];
+        records[Search as usize] = Some(Record {
+            original: Missing,
+            previous: Number(1),
+            intended: Number(2),
+            pending: true,
+        });
+        let backend = Backend(Cell::new(records));
+        let profile = Profile {
+            id: "a".into(),
+            name: "A".into(),
+            updated_at: String::new(),
+            taskbar: vec![
+                (AutoHide, Off),
+                (Alignment, Number(1)),
+                (Widgets, Number(9)),
+                (Search, Number(2)),
+            ],
+            window_manager: WindowManagerConfig::default(),
+        };
+        let mut result = ApplyResult {
+            applied: 0,
+            skipped: 0,
+            warnings: Vec::new(),
+            window_manager: profile.window_manager.clone(),
+        };
+        apply_taskbar(&profile, &backend, &mut records, &mut result);
+        assert_eq!(
+            (result.applied, result.skipped, result.warnings.len()),
+            (0, 1, 3)
+        );
+        assert_eq!(backend.0.get(), records);
+        assert!(records[Alignment as usize].unwrap().pending);
+        let search = records[Search as usize].unwrap();
+        assert!(!search.pending);
+        assert_eq!(search.original, Missing);
     }
 }

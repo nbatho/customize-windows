@@ -1,7 +1,6 @@
 //! Local configuration profiles capturing safe personalization settings across modules.
 use std::io;
 
-use crate::explorer_settings::{Setting as ExplorerSetting, Value as ExplorerValue};
 use crate::setting_tx::Value as TxValue;
 use crate::taskbar_settings::{Setting as TaskbarSetting, Value as TaskbarValue};
 use crate::window_manager::Config as WindowManagerConfig;
@@ -15,7 +14,6 @@ pub struct Profile {
     pub name: String,
     pub updated_at: String,
     pub taskbar: Vec<(TaskbarSetting, TaskbarValue)>,
-    pub explorer: Vec<(ExplorerSetting, ExplorerValue)>,
     pub window_manager: WindowManagerConfig,
 }
 
@@ -24,9 +22,6 @@ impl Profile {
         let mut parts = Vec::new();
         if !self.taskbar.is_empty() {
             parts.push(format!("Taskbar ({})", self.taskbar.len()));
-        }
-        if !self.explorer.is_empty() {
-            parts.push(format!("Explorer ({})", self.explorer.len()));
         }
         parts.push(format!("Cửa sổ {}%", self.window_manager.width_percent));
         parts.join(" · ")
@@ -127,13 +122,6 @@ pub fn encode_profiles(profiles: &[Profile]) -> String {
                 encode_tx_value(value)
             ));
         }
-        for &(setting, value) in &profile.explorer {
-            lines.push(format!(
-                "explorer.{}={}",
-                setting.key_name(),
-                encode_tx_value(value)
-            ));
-        }
         let wm = profile.window_manager.clone().normalized();
         lines.push(format!(
             "wm.auto_resize_center={}",
@@ -171,6 +159,9 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
         if prof.id.is_empty() || prof.name.is_empty() {
             return Err(invalid_data("Hồ sơ thiếu mã hoặc tên."));
         }
+        if out.iter().any(|existing| existing.id == prof.id) {
+            return Err(invalid_data("Mã hồ sơ bị trùng."));
+        }
         if !saw_explicit && prof.window_manager.exceptions.is_empty() {
             prof.window_manager = WindowManagerConfig {
                 exceptions: WindowManagerConfig::default().exceptions,
@@ -201,7 +192,6 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
                         name: String::new(),
                         updated_at: String::new(),
                         taskbar: Vec::new(),
-                        explorer: Vec::new(),
                         window_manager: WindowManagerConfig {
                             exceptions: Vec::new(),
                             ..WindowManagerConfig::default()
@@ -252,14 +242,13 @@ pub fn decode_profiles(text: &str) -> io::Result<Vec<Profile>> {
             other => {
                 if let Some(sub) = other.strip_prefix("taskbar.") {
                     if let Some(setting) = TaskbarSetting::from_key(sub) {
+                        if prof.taskbar.iter().any(|(key, _)| *key == setting) {
+                            return Err(invalid_data("Mục Taskbar bị lặp trong hồ sơ."));
+                        }
                         prof.taskbar.push((setting, decode_tx_value(value)?));
                     }
-                } else if let Some(sub) = other.strip_prefix("explorer.") {
-                    if let Some(setting) = ExplorerSetting::from_key(sub) {
-                        prof.explorer.push((setting, decode_tx_value(value)?));
-                    }
                 }
-                // Ignore legacy start.*, theme.*, and clock.* entries from older profile files.
+                // Ignore entries for retired modules, including explorer.*, in older CWPR1 files.
             }
         }
     }
@@ -288,7 +277,6 @@ mod tests {
             name: "Work Mode".into(),
             updated_at: "2026-12-13 10:00".into(),
             taskbar: vec![],
-            explorer: vec![],
             window_manager: WindowManagerConfig::default(),
         };
         assert_eq!(p1.id, "work-mode");
@@ -312,10 +300,6 @@ mod tests {
                     ),
                     (TaskbarSetting::JumpListMax, TaskbarValue::Missing),
                 ],
-                explorer: vec![
-                    (ExplorerSetting::ShowExtensions, ExplorerValue::On),
-                    (ExplorerSetting::LaunchTo, ExplorerValue::Number(1)),
-                ],
                 window_manager: WindowManagerConfig {
                     auto_resize_center: true,
                     width_percent: 85,
@@ -331,7 +315,6 @@ mod tests {
                 name: "Tập trung".into(),
                 updated_at: "2026-12-13 11:00".into(),
                 taskbar: vec![(TaskbarSetting::AutoHide, TaskbarValue::On)],
-                explorer: vec![],
                 window_manager: WindowManagerConfig {
                     exceptions: Vec::new(),
                     ..WindowManagerConfig::default()
@@ -345,9 +328,22 @@ mod tests {
         assert!(decoded[1].window_manager.exceptions.is_empty());
         assert!(decode_profiles("CORRUPT").is_err());
 
-        let legacy = "CWPR1\n[profile:old]\nname=Cu\nupdated_at=2026-12-13\nstart.layout=num:1\ntheme.apps_light=0\nclock.corner=bottom_right\n";
+        let legacy = "CWPR1\n[profile:old]\nname=Cu\nupdated_at=2026-12-13\nstart.layout=num:1\ntheme.apps_light=0\nclock.corner=bottom_right\nexplorer.launch_to=num:1\nexplorer.show_hidden=on\ntaskbar.alignment=num:0\n";
         let decoded_legacy = decode_profiles(legacy).unwrap();
         assert_eq!(decoded_legacy.len(), 1);
         assert_eq!(decoded_legacy[0].id, "old");
+        assert_eq!(
+            decoded_legacy[0].taskbar,
+            vec![(TaskbarSetting::Alignment, TaskbarValue::Number(0))]
+        );
+        assert!(!encode_profiles(&decoded_legacy).contains("explorer."));
+    }
+
+    #[test]
+    fn rejects_ambiguous_profile_ids_and_taskbar_entries() {
+        let base = "CWPR1\n[profile:a]\nname=A\ntaskbar.search=num:1\n";
+        for extra in ["[profile:a]\nname=B", "taskbar.search=num:0"] {
+            assert!(decode_profiles(&format!("{base}{extra}")).is_err());
+        }
     }
 }

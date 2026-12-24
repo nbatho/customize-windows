@@ -2,7 +2,7 @@
 
 ## Mẫu kiến trúc
 
-Dùng một ứng dụng desktop theo mô hình **modular monolith**. Tổ chức chức năng theo mô-đun personalize: Taskbar, Explorer, Hình nền, Biểu tượng, Chủ đề, cùng phần khôi phục dùng chung. Mỗi mô-đun có thể bị vô hiệu hóa độc lập khi bản dựng Windows không hỗ trợ. Bên trong, áp dụng **Ports and Adapters** tại các ranh giới cần thay thế khi kiểm thử. Logic quyết định áp dụng, xác minh và khôi phục chạy độc lập với Registry, AppBar và cửa sổ. Cargo workspace cho phép giữ chung tệp khóa phụ thuộc và lệnh build. [Ports and Adapters và nguyên tắc đảo chiều phụ thuộc](https://learn.microsoft.com/en-us/dotnet/architecture/modern-web-apps-azure-architecture/common-web-application-architectures#clean-architecture) · [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)
+Dùng một ứng dụng desktop theo mô hình **modular monolith**. Tổ chức chức năng theo mô-đun personalize: Taskbar, khôi phục mốc Explorer cũ, Hình nền, Biểu tượng, Chủ đề, cùng phần khôi phục dùng chung. Mỗi mô-đun có thể bị vô hiệu hóa độc lập khi bản dựng Windows không hỗ trợ. Bên trong, áp dụng **Ports and Adapters** tại các ranh giới cần thay thế khi kiểm thử. Logic quyết định áp dụng, xác minh và khôi phục chạy độc lập với Registry, AppBar và cửa sổ. Cargo workspace cho phép giữ chung tệp khóa phụ thuộc và lệnh build. [Ports and Adapters và nguyên tắc đảo chiều phụ thuộc](https://learn.microsoft.com/en-us/dotnet/architecture/modern-web-apps-azure-architecture/common-web-application-architectures#clean-architecture) · [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)
 
 Một thao tác đi theo hướng:
 
@@ -33,12 +33,12 @@ CustomizeWindows/
 ├── crates/
 │   ├── app/
 │   │   ├── src/main.rs        # Khởi động tiến trình và ghép các thành phần
-│   │   ├── src/windows/       # Taskbar, File Explorer HKCU, Quản lý cửa sổ, Hồ sơ, Khôi phục
+│   │   ├── src/windows/       # Taskbar, khôi phục mốc Explorer cũ, Quản lý cửa sổ, Hồ sơ, Khôi phục
 │   │   └── src/windows/desktop/ # Cửa sổ, điều khiển, vẽ giao diện và khay Win32
 │   └── core/
 │       ├── src/taskbar.rs     # Logic tương thích bản dựng và hiện nhanh Taskbar
 │       ├── src/taskbar_settings.rs # Giao dịch cài đặt Taskbar
-│       ├── src/explorer_settings.rs # Giao dịch cài đặt File Explorer HKCU
+│       ├── src/explorer_settings.rs # Giải mã và khôi phục cài đặt Explorer cũ
 │       ├── src/window_manager.rs # Quy tắc hình học, ngoại lệ và Viền cửa sổ
 │       ├── src/profiles.rs    # Mã hóa và xác thực hồ sơ cá nhân cục bộ
 │       └── src/setting_tx.rs  # Hợp đồng lưu mốc trước khi ghi và khôi phục dùng chung
@@ -53,7 +53,7 @@ CustomizeWindows/
 | Thành phần | Trách nhiệm |
 |---|---|
 | Taskbar | Đọc và đổi tự ẩn qua AppBar. Xác minh cài đặt theo tài khoản bằng cách đọc lại. Phần **Hiện nhanh** kiểm tra khả năng theo bản dựng và hoạt động độc lập với luồng đổi cài đặt. Khi không khả dụng, Taskbar dùng tự ẩn của Windows. |
-| Explorer | Kiểm tra bản dựng đã được xác nhận trước khi bắt đầu preset. Quản lý vòng đời đăng ký, các vùng được sửa và giá trị cần khôi phục. |
+| Khôi phục Explorer cũ | Đọc mốc CWE1, kiểm tra tương thích, khôi phục có xác nhận khi xung đột và đọc lại Registry. |
 | Khay | Giữ cửa sổ nhận thông điệp gọn. Tạo giao diện theo nhu cầu và đăng ký lại biểu tượng khi Windows tạo lại taskbar. |
 | Chế độ Desktop | Sở hữu một AppBar và bảng điều khiển Win32 trong tiến trình chính. Core Audio đọc và chỉnh âm lượng đầu ra mặc định từ luồng giao diện. Luồng chờ riêng xử lý màu ảnh và phiên phát WinRT, chỉ nhận yêu cầu khi chế độ hoạt động. Thao tác kết nối, hiển thị và nguồn chuyển tới Windows Settings. |
 | Hình nền | Đặt và đọc lại hình nền tĩnh qua `IDesktopWallpaper`, dự phòng `SystemParametersInfo`. Hình nền động nằm trong adapter riêng: nhận diện `WorkerW` theo bản dựng, quản lý vòng đời tiến trình kết xuất và áp các quy tắc tạm dừng. Khi adapter này không khả dụng, desktop dùng hình nền tĩnh. |
@@ -65,7 +65,7 @@ CustomizeWindows/
 
 Với **Hiện nhanh**, kiểm chứng riêng thời gian từ chạm cạnh đến lúc taskbar bắt đầu hiện và đến lúc bấm được. Giữ kiểm tra bản dựng và việc trở về hành vi Windows trong adapter, để các tùy chọn Taskbar vẫn dùng được khi chế độ nhanh tạm ngừng. [Tiêu chí Taskbar hiện nhanh](plans/ke-hoach-trien-khai.md#taskbar-hiện-nhanh)
 
-Với **Nền Taskbar trong suốt**, adapter trong tiến trình ứng dụng kiểm tra bản dựng, nhận diện Explorer và quản lý phiên bằng sự kiện Win32. DLL riêng giữ và trả mốc độ mờ trên luồng sở hữu phần tử XAML. Mốc sống cùng phần tử trong Explorer. Không cần đọc mốc từ đĩa sau khi chính Explorer đã kết thúc. [Hiệu ứng nền Taskbar nâng cao](plans/kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
+Với **Nền Taskbar và Dock**, core chọn mức theo tên tiến trình và trạng thái cửa sổ, kiểm tra giới hạn kích thước và mã hóa cấu hình. Adapter xác minh Windows, tiến trình Explorer và quản lý phiên. Cửa sổ cài đặt và quy tắc tự ẩn dùng chung WinEvent. EXE chỉ chuyển các mức và kích thước qua một từ 64 bit, không đưa tên hay đường dẫn ứng dụng vào Explorer. DLL giữ mốc cho từng thuộc tính trên luồng XAML sở hữu. Thay đổi mức nền không cần đăng ký lại cây. Hình dạng cố định trong phiên. Khi Explorer kết thúc, các phần tử và mốc trong bộ nhớ kết thúc cùng tiến trình. [Ca QA hiệu ứng](plans/kiem-thu-qa-ba.md#hiệu-ứng-nền-taskbar-nâng-cao)
 
 ## Luồng áp dụng và khôi phục
 

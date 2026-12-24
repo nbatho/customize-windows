@@ -16,14 +16,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, OpenFileMappingW};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{BOOL, BSTR, GUID, HRESULT, w};
 
+use customize_windows_core::taskbar::TaskbarLayout;
 use protocol::{
     CLSID, FAILED, READY, RESTORE_FAILED, RESTORED, RETRY, STOP, WATCH_REJECTED, event_name,
 };
-use xaml_com::{ComBox, ComInterface, IUnknown, Opacity, Ptr, com_out, succeeded};
+use xaml_com::{
+    Change, ComBox, ComInterface, IUnknown, Property, Ptr, Thickness, com_out, succeeded,
+};
 
 const FACTORY: GUID = GUID::from_u128(0x00000001_0000_0000_c000_000000000046);
 const SITE: GUID = GUID::from_u128(0xfc4801a3_2ba9_11cf_a229_00aa003d7352);
@@ -32,7 +36,8 @@ const TREE: GUID = GUID::from_u128(0xa593b11a_d17f_48bb_8f66_83910731c8a5);
 const CALLBACK: GUID = GUID::from_u128(0xaa7a8931_80e4_4fec_8f3b_553f87b4966e);
 const CALLBACK2: GUID = GUID::from_u128(0xbad9eb88_ae77_4397_b948_5fa2db0a19ea);
 const RESTORE: u32 = WM_APP + 1;
-const WINDOW_CLASS: *const u16 = w!("CustomizeWindows.TaskbarXaml.Restore");
+const REFRESH: u32 = WM_APP + 2;
+const WINDOW_CLASS: *const u16 = w!("CustomizeWindows.TaskbarXaml.Restore.V3");
 
 #[repr(C)]
 struct ParentChild {
@@ -83,6 +88,8 @@ impl Drop for Bstr {
 }
 
 struct Events {
+    levels: protocol::Levels,
+    change: OwnedHandle,
     owner: OwnedHandle,
     stop: OwnedHandle,
     ready: OwnedHandle,
@@ -94,6 +101,14 @@ struct Events {
 }
 
 impl Events {
+    fn snapshot(&self) -> Option<(TaskbarLayout, Option<[u8; 2]>)> {
+        TaskbarLayout::decode(
+            self.levels
+                .word()
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
     fn open(data: &str) -> Option<Self> {
         let (owner, token) = data.split_once('-')?;
         let owner = owner.parse::<u32>().ok().filter(|owner| *owner != 0)?;
@@ -112,7 +127,17 @@ impl Events {
         };
         // SAFETY: Only wait access is requested for the controller process.
         let owner = own(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, owner) })?;
+        // SAFETY: Open only the session's mapping. The name lives through the call.
+        let mapping = own(unsafe {
+            OpenFileMappingW(
+                FILE_MAP_WRITE,
+                0,
+                event_name(data, protocol::LEVELS).as_ptr(),
+            )
+        })?;
         Some(Self {
+            levels: protocol::Levels::map(mapping)?,
+            change: event(protocol::CHANGE)?,
             owner,
             stop: event(STOP)?,
             ready: event(READY)?,
@@ -153,13 +178,95 @@ fn wait(handles: &[&OwnedHandle]) -> u32 {
 enum Kind {
     Frame,
     Background,
+    Button,
+    IconPanel,
     Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Fill,
+    Stroke,
+    Frame,
+    Button,
+    Icon,
+}
+
+impl Role {
+    fn changes(self, layout: TaskbarLayout, levels: Option<[u8; 2]>) -> Vec<Change> {
+        let mut changes = Vec::new();
+        match self {
+            Self::Fill | Self::Stroke => {
+                if let Some(pair) = levels {
+                    changes.push(Change::Opacity(pair[usize::from(self == Self::Stroke)]));
+                }
+                if self == Self::Fill && layout.radius != 0 {
+                    changes.extend([
+                        Change::RadiusX(layout.radius),
+                        Change::RadiusY(layout.radius),
+                    ]);
+                }
+            }
+            Self::Frame => {
+                if layout.gap != 0 || layout.inset != 0 {
+                    changes.push(Change::Margin(Thickness {
+                        left: layout.inset.into(),
+                        top: 0.0,
+                        right: layout.inset.into(),
+                        bottom: layout.gap.into(),
+                    }));
+                }
+                if layout.height != 0 {
+                    changes.push(Change::Height(layout.height));
+                }
+            }
+            Self::Button => {
+                if layout.button != 0 {
+                    changes.push(Change::Width(layout.button));
+                }
+                if layout.spacing != 0 {
+                    let side = f64::from(layout.spacing) / 2.0;
+                    changes.push(Change::Margin(Thickness {
+                        left: side,
+                        right: side,
+                        ..Default::default()
+                    }));
+                }
+            }
+            Self::Icon if layout.icon != 0 => {
+                changes.extend([Change::Width(layout.icon), Change::Height(layout.icon)])
+            }
+            _ => {}
+        }
+        changes
+    }
+}
+
+struct Layer {
+    events: Arc<Events>,
+    properties: Vec<Property>,
+    role: Role,
+}
+
+impl Layer {
+    fn apply(&mut self, levels: Option<[u8; 2]>) -> bool {
+        let opacity = levels.map(|pair| pair[usize::from(self.role == Role::Stroke)]);
+        self.properties
+            .iter_mut()
+            .all(|property| property.apply(opacity))
+    }
+
+    fn restore(&mut self) -> bool {
+        // Roll back every successful property even if another one needs retry.
+        self.properties.retain_mut(|property| !property.restore());
+        self.properties.is_empty()
+    }
 }
 
 thread_local! {
     // XAML objects and their captured values are acquired and released on
     // their own apartment, including when Explorer creates a second tray.
-    static BASELINES: RefCell<HashMap<u64, Opacity>> = RefCell::new(HashMap::new());
+    static BASELINES: RefCell<HashMap<u64, Layer>> = RefCell::new(HashMap::new());
 }
 
 #[derive(Default)]
@@ -167,9 +274,58 @@ struct Mailboxes {
     windows: Mutex<Vec<usize>>,
     closing: AtomicBool,
     fills: AtomicUsize,
+    strokes: AtomicUsize,
+    frames: AtomicUsize,
+    buttons: AtomicUsize,
+    icons: AtomicUsize,
 }
 
 impl Mailboxes {
+    fn count(&self, role: Role) -> &AtomicUsize {
+        match role {
+            Role::Fill => &self.fills,
+            Role::Stroke => &self.strokes,
+            Role::Frame => &self.frames,
+            Role::Button => &self.buttons,
+            Role::Icon => &self.icons,
+        }
+    }
+
+    fn supports(&self, events: &Events) -> bool {
+        let Some((layout, levels)) = events.snapshot() else {
+            return false;
+        };
+        ((levels.is_none() && layout.radius == 0) || self.fills.load(Relaxed) > 0)
+            && (levels.is_none_or(|pair| pair[1] == 0) || self.strokes.load(Relaxed) > 0)
+            && (!layout.frame() || self.frames.load(Relaxed) > 0)
+            && ((layout.button == 0 && layout.spacing == 0) || self.buttons.load(Relaxed) > 0)
+            && (layout.icon == 0 || self.icons.load(Relaxed) > 0)
+    }
+    fn refresh(&self) -> bool {
+        let Ok(windows) = self.windows.lock().map(|windows| windows.clone()) else {
+            return false;
+        };
+        windows.into_iter().all(|target| {
+            let mut result = 0;
+            // SAFETY: A wakeup carries no data. Only the owning XAML thread
+            // reads the current session and accesses the corresponding objects.
+            unsafe {
+                let hwnd = target as HWND;
+                IsWindow(hwnd) == 0
+                    || (SendMessageTimeoutW(
+                        hwnd,
+                        REFRESH,
+                        0,
+                        0,
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                        2000,
+                        &mut result,
+                    ) != 0
+                        && result == 1)
+            }
+        })
+    }
+
     fn add_current(&self) -> bool {
         // SAFETY: GetCurrentThreadId returns the current callback thread's identity.
         let thread = unsafe { GetCurrentThreadId() };
@@ -283,6 +439,28 @@ unsafe extern "system" fn restore_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == REFRESH {
+        return BASELINES
+            .try_with(|baselines| {
+                baselines.try_borrow_mut().is_ok_and(|mut layers| {
+                    let Some(first) = layers.values().next() else {
+                        return true;
+                    };
+                    let events = first.events.clone();
+                    if signaled(&events.stop) || signaled(&events.owner) || signaled(&events.failed)
+                    {
+                        return false;
+                    }
+                    events.snapshot().is_some_and(|(_, levels)| {
+                        layers
+                            .values_mut()
+                            .filter(|layer| matches!(layer.role, Role::Fill | Role::Stroke))
+                            .all(|layer| Arc::ptr_eq(&events, &layer.events) && layer.apply(levels))
+                    })
+                }) as LRESULT
+            })
+            .unwrap_or(0);
+    }
     if msg == RESTORE {
         let restored = BASELINES
             .try_with(|baselines| {
@@ -360,9 +538,12 @@ unsafe extern "system" fn change(
         }
         let _ = BASELINES.try_with(|baselines| {
             if let Ok(mut baselines) = baselines.try_borrow_mut() {
-                if let Some(previous) = baselines.get(&element.id) {
+                if let Some(previous) = baselines.get_mut(&element.id) {
                     if previous.restore() {
+                        watcher.mailboxes.count(previous.role).fetch_sub(1, Relaxed);
                         baselines.remove(&element.id);
+                    } else {
+                        signal(&watcher.events.failed);
                     }
                 }
             }
@@ -385,26 +566,55 @@ unsafe extern "system" fn change(
     if watcher.mailboxes.closing.load(Relaxed) {
         return S_OK;
     }
-    let fill = name.is("BackgroundFill");
-    {
+    let role = {
         let Ok(mut ancestors) = watcher.ancestors.lock() else {
             signal(&watcher.events.failed);
             return S_OK;
         };
-        let role = if kind.is("Taskbar.TaskbarFrame") {
+        let node = if kind.is("Taskbar.TaskbarFrame") {
             Kind::Frame
         } else if kind.is("Taskbar.TaskbarBackground") {
             Kind::Background
+        } else if kind.is("Taskbar.TaskListButton") {
+            Kind::Button
+        } else if name.is("IconPanel") || kind.is("Taskbar.TaskListLabeledButtonPanel") {
+            Kind::IconPanel
         } else {
             Kind::Other
         };
-        ancestors.insert(element.id, (relation.parent, role));
-        if !(fill || name.is("BackgroundStroke"))
-            || !kind.is("Windows.UI.Xaml.Shapes.Rectangle")
-            || !is_taskbar_background(&ancestors, relation.parent)
+        ancestors.insert(element.id, (relation.parent, node));
+        if node == Kind::Frame {
+            Role::Frame
+        } else if node == Kind::Button && belongs_to_frame(&ancestors, relation.parent, &[]) {
+            Role::Button
+        } else if name.is("Icon")
+            && belongs_to_frame(
+                &ancestors,
+                relation.parent,
+                &[Kind::IconPanel, Kind::Button],
+            )
         {
+            Role::Icon
+        } else if (name.is("BackgroundFill") || name.is("BackgroundStroke"))
+            && kind.is("Windows.UI.Xaml.Shapes.Rectangle")
+            && belongs_to_frame(&ancestors, relation.parent, &[Kind::Background])
+        {
+            if name.is("BackgroundFill") {
+                Role::Fill
+            } else {
+                Role::Stroke
+            }
+        } else {
             return S_OK;
         }
+    };
+    let Some((layout, levels)) = watcher.events.snapshot() else {
+        signal(&watcher.events.failed);
+        return S_OK;
+    };
+    let changes = role.changes(layout, levels);
+    if changes.is_empty() {
+        return S_OK;
     }
     let _ = BASELINES.try_with(|baselines| {
         let Ok(mut baselines) = baselines.try_borrow_mut() else {
@@ -413,10 +623,14 @@ unsafe extern "system" fn change(
         if baselines.contains_key(&element.id) {
             return;
         }
-        if !watcher.mailboxes.add_current()
-            || signaled(&watcher.events.stop)
+        if signaled(&watcher.events.stop)
             || signaled(&watcher.events.owner)
+            || signaled(&watcher.events.failed)
         {
+            return;
+        }
+        if !watcher.mailboxes.add_current() {
+            signal(&watcher.events.failed);
             return;
         }
         // SAFETY: IXamlDiagnostics slot 6 resolves this live callback handle.
@@ -425,32 +639,45 @@ unsafe extern "system" fn change(
                 watcher.diagnostics.slot(6);
             com_out(|out| get(watcher.diagnostics.raw(), element.id, out))
         };
-        let Some(previous) = resolved.and_then(Opacity::capture) else {
+        let Some(properties) = resolved.and_then(|source| {
+            changes
+                .into_iter()
+                .map(|change| Property::capture(&source, change))
+                .collect::<Option<Vec<_>>>()
+        }) else {
             signal(&watcher.events.failed);
             return;
         };
-        // Install the exact local value as the in-memory restore point before writing.
-        let previous = baselines.entry(element.id).or_insert(previous);
-        if !previous.hide() {
+        // Capture every original local value before writing any property.
+        let layer = baselines.entry(element.id).or_insert(Layer {
+            events: watcher.events.clone(),
+            properties,
+            role,
+        });
+        watcher.mailboxes.count(role).fetch_add(1, Relaxed);
+        if !layer.apply(levels) {
             signal(&watcher.events.failed);
-        } else if fill {
-            watcher.mailboxes.fills.fetch_add(1, Relaxed);
         }
     });
     S_OK
 }
 
-fn is_taskbar_background(nodes: &HashMap<u64, (u64, Kind)>, mut parent: u64) -> bool {
-    let mut background = false;
-    for _ in 0..32 {
-        match nodes.get(&parent) {
-            Some((_, Kind::Frame)) => return background,
-            Some(&(next, kind)) => {
-                background |= kind == Kind::Background;
-                parent = next;
-            }
-            None => break,
+fn belongs_to_frame(
+    nodes: &HashMap<u64, (u64, Kind)>,
+    mut parent: u64,
+    mut required: &[Kind],
+) -> bool {
+    for _ in 0..48 {
+        let Some(&(next, kind)) = nodes.get(&parent) else {
+            return false;
+        };
+        if kind == Kind::Frame {
+            return required.is_empty();
         }
+        if required.first() == Some(&kind) {
+            required = &required[1..];
+        }
+        parent = next;
     }
     false
 }
@@ -472,13 +699,22 @@ fn monitor(diagnostics: Ptr, tree: Ptr, events: Arc<Events>) {
     if advise == E_UNEXPECTED {
         signal(&events.watch_rejected);
     }
-    if !succeeded(advise) || mailboxes.fills.load(Relaxed) == 0 {
+    if !succeeded(advise) || !mailboxes.supports(&events) {
         signal(&events.failed);
     }
     if !signaled(&events.failed) {
         signal(&events.ready);
     }
-    wait(&[&events.stop, &events.owner, &events.failed]);
+    // Stop, owner exit and failure have priority over a burst of slider changes.
+    while wait(&[&events.stop, &events.owner, &events.failed, &events.change]) == WAIT_OBJECT_0 + 3
+    {
+        if !mailboxes.supports(&events) || !mailboxes.refresh() {
+            if !signaled(&events.stop) {
+                signal(&events.failed);
+            }
+            break;
+        }
+    }
     mailboxes.closing.store(true, Relaxed);
     let mut subscribed = succeeded(advise);
     let mut restore = || {

@@ -173,6 +173,141 @@ impl EdgeContact {
     }
 }
 
+/// The foreground window selects one fill level for all taskbars in this session.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    #[default]
+    Desktop,
+    Window,
+    Maximized,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct TaskbarLayout {
+    pub radius: u8,
+    pub inset: u8,
+    pub gap: u8,
+    pub height: u8,
+    pub icon: u8,
+    pub button: u8,
+    pub spacing: u8,
+}
+
+impl TaskbarLayout {
+    pub fn valid(self) -> bool {
+        let height = if self.height == 0 {
+            48u8.saturating_sub(self.gap)
+        } else {
+            self.height
+        };
+        let icon = if self.icon == 0 { 24 } else { self.icon };
+        self.radius <= 24
+            && self.inset <= 96
+            && self.gap <= 10
+            && self.spacing <= 12
+            && (36..=48).contains(&height)
+            && height + self.gap <= 48
+            && (16..=32).contains(&icon)
+            && icon + 4 <= height
+            && (self.button == 0 || ((32..=64).contains(&self.button) && self.button >= icon + 4))
+    }
+
+    pub fn frame(self) -> bool {
+        self.inset != 0 || self.gap != 0 || self.height != 0
+    }
+
+    pub fn encode(self, levels: Option<[u8; 2]>) -> u64 {
+        let [fill, stroke] = levels.unwrap_or([255; 2]);
+        u64::from_le_bytes([
+            fill,
+            stroke,
+            self.radius,
+            self.inset,
+            // Low nibble is the bottom gap, high nibble the gap between buttons.
+            self.gap | (self.spacing << 4),
+            self.height,
+            self.icon,
+            self.button,
+        ])
+    }
+
+    pub fn decode(word: u64) -> Option<(Self, Option<[u8; 2]>)> {
+        let [fill, stroke, radius, inset, gap, height, icon, button] = word.to_le_bytes();
+        let layout = Self {
+            radius,
+            inset,
+            gap: gap & 15,
+            spacing: gap >> 4,
+            height,
+            icon,
+            button,
+        };
+        let levels = match [fill, stroke] {
+            [255, 255] if layout != Self::default() => None,
+            [0..=100, 0..=100] => Some([fill, stroke]),
+            _ => return None,
+        };
+        layout.valid().then_some((layout, levels))
+    }
+}
+
+pub struct AppAppearance {
+    pub executable: String,
+    pub levels: [u8; 2],
+}
+
+pub struct TaskbarAppearance {
+    pub rules: Vec<AppAppearance>,
+    pub adaptive: bool,
+    pub fixed: u8,
+    pub border: u8,
+    pub desktop: u8,
+    pub window: u8,
+    pub maximized: u8,
+}
+
+impl Default for TaskbarAppearance {
+    fn default() -> Self {
+        Self {
+            adaptive: false,
+            rules: Vec::new(),
+            fixed: 0,
+            border: 0,
+            desktop: 0,
+            window: 35,
+            maximized: 85,
+        }
+    }
+}
+
+impl TaskbarAppearance {
+    pub fn needs_watch(&self) -> bool {
+        self.adaptive || !self.rules.is_empty()
+    }
+
+    pub fn rule(&self, executable: &str) -> Option<usize> {
+        self.rules
+            .iter()
+            .position(|rule| rule.executable.eq_ignore_ascii_case(executable))
+    }
+
+    pub fn resolve(&self, foreground: Backdrop, executable: &str) -> [u8; 2] {
+        self.rule(executable)
+            .map(|index| self.rules[index].levels)
+            .unwrap_or_else(|| self.levels(foreground))
+    }
+
+    pub fn levels(&self, foreground: Backdrop) -> [u8; 2] {
+        let fill = match (self.adaptive, foreground) {
+            (false, _) => self.fixed,
+            (_, Backdrop::Desktop) => self.desktop,
+            (_, Backdrop::Window) => self.window,
+            (_, Backdrop::Maximized) => self.maximized,
+        };
+        [fill.min(100), self.border.min(100)]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +376,42 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn mixed_scale_displays_rearm_across_shared_edge_and_after_leaving() {
+        let right = Rect {
+            left: 0,
+            top: -360,
+            right: 2560,
+            bottom: 1080,
+        };
+        let left_bar = Rect {
+            top: 1078,
+            bottom: 1126,
+            ..SCREEN
+        };
+        let right_bar = Rect {
+            top: 1077,
+            bottom: 1149,
+            ..right
+        };
+        let mut contact = EdgeContact::default();
+        for _ in 0..20 {
+            let left_corner = Point { x: -1, y: 1079 };
+            let right_corner = Point { x: 0, y: 1079 };
+            assert!(contact.enter(1, SCREEN.edges_at(left_corner)));
+            assert!(hidden_taskbar_at(SCREEN, left_bar, left_corner));
+            assert!(!hidden_taskbar_at(SCREEN, right_bar, left_corner));
+            assert!(contact.enter(2, right.edges_at(right_corner)));
+            assert!(hidden_taskbar_at(right, right_bar, right_corner));
+            assert!(!hidden_taskbar_at(right, left_bar, right_corner));
+            assert!(!contact.enter(2, right.edges_at(right_corner)));
+            let near = Point { x: 12, y: 1078 };
+            assert!(!hidden_taskbar_at(right, right_bar, near));
+            assert!(!contact.enter(2, right.edges_at(near)));
+            assert!(contact.enter(2, right.edges_at(right_corner)));
+        }
     }
 
     #[test]

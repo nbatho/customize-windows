@@ -46,6 +46,8 @@ pub(super) const fn label(setting: Setting) -> &'static str {
 
 pub(super) fn select_label(setting: Setting, value: Option<Value>) -> String {
     match (setting, value) {
+        (_, Some(Value::Missing)) => "Mặc định".into(),
+        (Setting::Search, Some(Value::Number(3))) => "Kèm nhãn".into(),
         (Setting::Alignment, Some(Value::Number(0))) => "Trái".into(),
         (Setting::Alignment, Some(Value::Number(1))) => "Giữa".into(),
         (Setting::Combine | Setting::CombineSecondary, Some(Value::Number(1))) => {
@@ -203,6 +205,28 @@ impl Panel {
         self.drafts[setting as usize]
             .map(|draft| draft.desired)
             .or(self.current[setting as usize])
+    }
+
+    pub(super) fn subtitle(&self, setting: Setting, fallback: &str) -> String {
+        if self.busy() || self.unavailable_reason(setting).is_some() {
+            return self.status(setting);
+        }
+        let value = self.value(setting);
+        if setting == Setting::Search && value == Some(Value::Number(0)) {
+            return if self.changed(setting) {
+                "Sẽ ẩn nút. Win+S vẫn mở tìm kiếm."
+            } else {
+                "Đã ẩn nút. Nhấn Win+S để tìm kiếm."
+            }
+            .into();
+        }
+        if self.changed(setting)
+            || value.is_some_and(|v| !setting.accepts(v))
+            || (setting == Setting::Alignment && value == Some(Value::Missing))
+        {
+            return self.status(setting);
+        }
+        fallback.into()
     }
 
     pub(super) fn status(&self, setting: Setting) -> String {
@@ -557,6 +581,49 @@ mod tests {
             self.saved.set(*records);
             Ok(())
         }
+    }
+
+    #[test]
+    fn search_describes_the_hidden_button_and_preserves_win_s() {
+        let mut panel = Panel::new(Settings::new(None));
+        let setting = Setting::Search;
+        panel.current[setting as usize] = Some(Value::Number(1));
+        panel.set_value(setting, Value::Number(0));
+        assert!(panel.subtitle(setting, "").contains("Win+S"));
+        panel.set_value(setting, Value::Number(1));
+        assert!(!panel.can_apply());
+        panel.current[setting as usize] = Some(Value::Number(0));
+        assert!(panel.subtitle(setting, "").contains("Win+S"));
+    }
+
+    #[test]
+    fn unknown_alignment_is_not_assumed_to_be_centered() {
+        let mut panel = Panel::new(Settings::new(None));
+        let key = Setting::Alignment;
+        panel.current[key as usize] = Some(Value::Number(42));
+        assert_eq!(panel.subtitle(key, ""), "Không nhận diện (42)");
+        assert!(!panel.can_apply());
+    }
+
+    #[test]
+    fn settings_change_after_selection_blocks_only_the_conflicting_write() {
+        let fake = Fake::new();
+        let mut drafts = [None; SETTING_COUNT];
+        for key in [Setting::Combine, Setting::Search] {
+            drafts[key as usize] = Some(Draft {
+                before: Value::Missing,
+                desired: Value::Number(1),
+            });
+        }
+        fake.set(Setting::Combine, Value::Number(2));
+        let mut records = fake.saved.get();
+        let result = operate_items(&fake, &mut records, drafts, Action::Apply);
+        assert_eq!(result.details.len(), 1);
+        assert!(result.clear_drafts[Setting::Combine as usize]);
+        assert_eq!(fake.read(Setting::Combine).unwrap(), Value::Number(2));
+        assert_eq!(fake.read(Setting::Search).unwrap(), Value::Number(1));
+        assert!(records[Setting::Combine as usize].is_none());
+        assert_eq!(fake.writes.get(), 1);
     }
 
     #[test]

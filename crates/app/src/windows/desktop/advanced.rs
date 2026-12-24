@@ -43,7 +43,7 @@ impl Rule {
 pub(super) struct Advanced {
     pub supported: bool,
     shortcut: Option<Shortcut>,
-    watch: Option<Watch>,
+    watch: Option<std::rc::Rc<Watch>>,
     intelligent: bool,
     fullscreen: bool,
     dodge: bool,

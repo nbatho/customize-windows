@@ -12,7 +12,7 @@ Mỗi mục xong thì cập nhật mục liên quan trong kế hoạch triển k
 
 - [x] **Xóa 6 ô Điều khiển nhanh** (Wi-Fi, Bluetooth, VPN, Ánh sáng đêm, Tiết kiệm pin, Chiếu) — `PANEL_LINKS` trong `crates/app/src/windows/desktop/desktop_mode.rs`. Đã xóa cùng nút Cài đặt thông báo, thu gọn chiều cao bảng về phần âm lượng + trình phát và chuyển tiêu điểm ban đầu sang `−5%`.
 - [x] **Xóa trang Start và thông báo** khỏi sidebar, hoặc giữ lại chỉ phần Start theo nhóm 3. Đã xóa `Page::StartNotifications`, `SettingsLink`, `read_settings_visibility`, `settings_page_hidden` và `start_notifications` trong `paint.rs` (giữ `launch_shell_page` cho các nút khác); trang Start tự ghi cài đặt được viết mới ở nhóm 3.
-- [x] **Quyết định dứt điểm trang File Explorer.** Đã xóa hẳn trang mockup File Explorer khỏi thanh bên (cùng hàng Preset Explorer ở trang Chạy nền và mục menu khay).
+- [x] **Quyết định dứt điểm trang File Explorer.** Đã gỡ trang mockup và trang tùy chọn File Explorer khỏi ứng dụng. Trang Khôi phục có thể hoàn tác các thay đổi còn mốc từ bản cũ.
 - [x] **Xóa ô GPU** trong tab Hiệu năng (`drawer.rs`) và giãn hai ô CPU, RAM chiếm đều toàn bề ngang.
 
 ## Nhóm 2 — Sửa rẻ, đổi vài dòng

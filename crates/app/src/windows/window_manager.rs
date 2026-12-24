@@ -463,7 +463,7 @@ fn inspect_window<'a>(hwnd: HWND, process_name: &'a str) -> Option<(WindowCandid
     }
 }
 
-fn process_basename(hwnd: HWND) -> String {
+pub(super) fn process_basename(hwnd: HWND) -> String {
     let mut pid = 0u32;
     // SAFETY: Queries process ID and opens a limited-query handle closed immediately after read.
     unsafe {

@@ -84,7 +84,7 @@ pub(in crate::windows) fn read_dword(
 ) -> io::Result<Option<u32>> {
     let mut data = 0u32;
     let mut bytes = size_of::<u32>() as u32;
-    // SAFETY: All names are static NUL-terminated UTF-16 literals and the initialized
+    // SAFETY: All names are NUL-terminated UTF-16 buffers live through the call and the initialized
     // DWORD buffer has its exact byte size. The predefined root handle requires no close.
     let status = unsafe {
         RegGetValueW(
@@ -109,7 +109,7 @@ pub(in crate::windows) fn write_or_delete_dword(
     name: *const u16,
     data: Option<u32>,
 ) -> io::Result<()> {
-    // SAFETY: HKCU subkey and value names are static UTF-16 literals; when writing,
+    // SAFETY: HKCU subkey and value names are live NUL-terminated UTF-16 buffers; when writing,
     // `data` lives for the synchronous Win32 call with exact REG_DWORD byte length.
     let status = unsafe {
         match data {

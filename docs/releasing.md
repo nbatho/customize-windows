@@ -12,7 +12,7 @@ Bản đầu phát hành dưới dạng bộ cài Win32 x64 tải trực tiếp.
 
 1. Chọn commit ứng viên trên `main`. Ghi commit SHA, phiên bản, target `x86_64-pc-windows-msvc`, phiên bản Rust và Windows SDK, hồ sơ release và `Cargo.lock`.
 2. Build release với `--locked` từ workspace sạch. Lưu PDB tương ứng riêng và ghi danh sách tệp thực thi sẽ phân phối.
-3. Hoàn thành [bộ ca QA/BA](plans/kiem-thu-qa-ba.md) trên cùng bản build ứng viên. Xác nhận các tùy chọn Taskbar trên 25H2 và 26H2, **Hiện nhanh** đạt mức phản hồi so với KDE Plasma trên ít nhất một bản dựng của mỗi phiên bản, và preset Explorer áp dụng và khôi phục được trên ít nhất một bản dựng mục tiêu. Kiểm tra cơ chế mặc định trên bản dựng chưa xác nhận.
+3. Hoàn thành [bộ ca QA/BA](plans/kiem-thu-qa-ba.md) trên cùng bản build ứng viên. Xác nhận Taskbar trên Windows 11 26H2 x64. Chỉ bổ sung ca trên 25H2 khi có khác biệt đáng kể theo [ma trận QA](plans/kiem-thu-qa-ba.md#chọn-phiên-bản-windows). Kiểm tra **Hiện nhanh** với KDE Plasma trên ít nhất một bản dựng 26H2 và từng bản dựng công bố hỗ trợ. Kiểm tra luồng khôi phục mốc Explorer cũ theo FE-01 và FE-02. Kiểm tra cơ chế mặc định trên bản dựng chưa xác nhận.
 4. Lưu bằng chứng QA/BA, tương thích, khôi phục và số đo RAM, CPU, dung lượng. Dừng đóng gói khi ca bắt buộc chưa đạt hoặc có lỗi làm gián đoạn Taskbar, Explorer hay quá trình khôi phục.
 
 ## Đóng gói và ký số
@@ -36,13 +36,13 @@ Phép xác minh SignTool phải thành công. Xử lý cảnh báo thiếu dấu
 ## Sau khi có bộ cài đã ký
 
 1. Trên máy Windows sạch, đối chiếu hash bộ cài. Xác nhận Smart App Control đang **On**. Có thể dùng `citool.exe -lp` và kiểm tra `VerifiedAndReputableDesktop` đang được thực thi.
-2. Trên Windows 11 25H2 và 26H2 x64, chạy bộ cài từ tài khoản thường và kiểm thử khởi chạy, các thiết lập Taskbar, khôi phục, thoát và gỡ cài đặt. Chạy lại phép đo **Hiện nhanh** trên bản dựng đã xác nhận của mỗi phiên bản. Kiểm tra preset Explorer trên bản dựng đã xác nhận và chế độ mặc định trên bản dựng chưa hỗ trợ.
+2. Trên Windows 11 26H2 x64, chạy bộ cài từ tài khoản thường và kiểm thử khởi chạy, các thiết lập Taskbar, khôi phục, thoát và gỡ cài đặt. Chạy lại phép đo **Hiện nhanh** trên từng bản dựng công bố hỗ trợ. Chỉ lặp luồng cài đặt trên 25H2 khi bộ cài, quyền, chính sách hoặc hành vi trên phiên bản đó có khác biệt đáng kể. Kiểm tra luồng khôi phục mốc Explorer cũ và các điều kiện hỗ trợ tùy chọn Taskbar.
 3. Đo dung lượng bộ cài đã ký và dung lượng sau cài đặt trên máy sạch. Nếu một thành phần bị chặn, đối chiếu sự kiện `3077` trong nhật ký Code Integrity với tệp và thời điểm thử.
 4. Chỉ công bố bản phát hành khi bộ cài đã ký dùng đúng tệp qua kiểm thử, các ca phát hành đạt và đã có bằng chứng Smart App Control. [Kiểm thử Smart App Control trên bộ cài](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
 
 ## Công bố và xử lý lỗi sau phát hành
 
-- Công bố bộ cài, SHA-256, tên nhà phát hành, phiên bản và danh sách bản dựng hỗ trợ **Hiện nhanh** và preset Explorer. Ghi thay đổi, vấn đề đã biết và cách khôi phục. Cập nhật trang tải trong [README](../README.md) khi có địa chỉ chính thức.
+- Công bố bộ cài, SHA-256, tên nhà phát hành, phiên bản và danh sách bản dựng hỗ trợ **Hiện nhanh**. Ghi thay đổi, vấn đề đã biết và cách khôi phục. Cập nhật trang tải trong [README](../README.md) khi có địa chỉ chính thức.
 - Gắn tag có chú thích cho đúng commit đã build và kiểm thử. Ví dụ chạy sau khi đã xác nhận ứng viên và có remote `origin`:
 
 ```powershell

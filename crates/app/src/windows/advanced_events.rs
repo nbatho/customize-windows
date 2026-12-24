@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::io;
 use std::ptr::null_mut;
+use std::rc::{Rc, Weak};
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -17,6 +18,7 @@ pub(super) const FULLSCREEN_TIMER: usize = 551;
 pub(super) const CHORD: &str = "Ctrl+Alt+Shift+F9";
 
 thread_local! {
+    static SHARED: Cell<Weak<Watch>> = const { Cell::new(Weak::new()) };
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
     static QUEUED: Cell<bool> = const { Cell::new(false) };
     static FULLSCREEN_PENDING: Cell<bool> = const { Cell::new(false) };
@@ -71,7 +73,13 @@ pub(super) struct Watch {
 }
 
 impl Watch {
-    pub(super) fn start(window: HWND) -> io::Result<Self> {
+    pub(super) fn start(window: HWND) -> io::Result<Rc<Self>> {
+        // Auto-hide and adaptive appearance share the desktop message loop.
+        // Only the last consumer tears down hooks and debounce timers.
+        if let Some(watch) = SHARED.take().upgrade() {
+            SHARED.set(Rc::downgrade(&watch));
+            return Ok(watch);
+        }
         let mut watch = Self { hooks: Vec::new() };
         for (start, end) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -98,6 +106,8 @@ impl Watch {
             watch.hooks.push(handle);
         }
         OWNER.set(window);
+        let watch = Rc::new(watch);
+        SHARED.set(Rc::downgrade(&watch));
         Ok(watch)
     }
 }

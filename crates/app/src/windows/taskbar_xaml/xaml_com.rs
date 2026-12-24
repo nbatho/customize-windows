@@ -227,7 +227,59 @@ fn property_type(value: &Ptr) -> Option<u32> {
     }
 }
 
-pub struct Opacity {
+// GUIDs and slots from Windows.UI.Xaml.winmd. Each setter immediately follows
+// its getter. Only Thickness has a non-scalar ABI in this list.
+const FRAMEWORK: GUID = GUID::from_u128(0xa391d09b_4a99_4b7c_9d8d_6fa5d01f6fbf);
+const FRAMEWORK_STATICS: GUID = GUID::from_u128(0x48383032_fbeb_4f8a_aed2_ee21fb27a57b);
+const RECTANGLE: GUID = GUID::from_u128(0x855bc230_8a11_4e18_a136_4bc21c7827b0);
+const RECTANGLE_STATICS: GUID = GUID::from_u128(0x9f25aa53_bb3a_4c3c_89db_6fbc0d1fa0cc);
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Thickness {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Change {
+    Opacity(u8),
+    Width(u8),
+    Height(u8),
+    RadiusX(u8),
+    RadiusY(u8),
+    Margin(Thickness),
+}
+
+impl Change {
+    fn slots(self) -> (usize, usize) {
+        match self {
+            Self::Opacity(_) => (30, 9),
+            Self::Width(_) => (10, 15),
+            Self::Height(_) => (11, 17),
+            Self::RadiusX(_) => (6, 6),
+            Self::RadiusY(_) => (7, 8),
+            Self::Margin(_) => (18, 31),
+        }
+    }
+
+    fn scalar(self) -> Option<f64> {
+        match self {
+            Self::Opacity(value) => Some(f64::from(value) / 100.0),
+            Self::Width(value)
+            | Self::Height(value)
+            | Self::RadiusX(value)
+            | Self::RadiusY(value) => Some(f64::from(value)),
+            Self::Margin(_) => None,
+        }
+    }
+}
+
+pub struct Property {
+    target: Change,
+    written: bool,
     element: Ptr,
     object: Ptr,
     property: Ptr,
@@ -235,77 +287,166 @@ pub struct Opacity {
     unset: Ptr,
 }
 
-impl Opacity {
-    pub fn capture(source: Ptr) -> Option<Self> {
-        let element = source.query(&UI_ELEMENT)?;
+impl Property {
+    pub fn capture(source: &Ptr, target: Change) -> Option<Self> {
+        let (class, iid, statics) = match target {
+            Change::Opacity(_) => ("Windows.UI.Xaml.UIElement", UI_ELEMENT, UI_ELEMENT_STATICS),
+            Change::RadiusX(_) | Change::RadiusY(_) => (
+                "Windows.UI.Xaml.Shapes.Rectangle",
+                RECTANGLE,
+                RECTANGLE_STATICS,
+            ),
+            _ => (
+                "Windows.UI.Xaml.FrameworkElement",
+                FRAMEWORK,
+                FRAMEWORK_STATICS,
+            ),
+        };
+        let element = source.query(&iid)?;
         let object = source.query(&DEPENDENCY_OBJECT)?;
-        let factory = activation_factory("Windows.UI.Xaml.UIElement", &UI_ELEMENT_STATICS)?;
-        let property_static =
+        let factory = activation_factory(class, &statics)?;
+        let dependency =
             activation_factory("Windows.UI.Xaml.DependencyProperty", &PROPERTY_STATICS)?;
-        // SAFETY: WinRT ABI slots 30 and 6 return OpacityProperty and UnsetValue.
+        // SAFETY: The interface and static property slot are selected together.
+        // Both getters write owned WinRT interface pointers into com_out.
         let (property, unset) = unsafe {
-            let get_property: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
-                factory.slot(30);
-            let get_unset: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
-                property_static.slot(6);
+            let get: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+                factory.slot(target.slots().0);
+            let missing: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+                dependency.slot(6);
             (
-                com_out(|out| get_property(factory.raw(), out))?,
-                com_out(|out| get_unset(property_static.raw(), out))?,
+                com_out(|out| get(factory.raw(), out))?,
+                com_out(|out| missing(dependency.raw(), out))?,
             )
         };
-        // SAFETY: IDependencyObject slot 9 reads the local value of this property.
-        let local = unsafe {
+        let mut entry = Self {
+            target,
+            written: false,
+            element,
+            object,
+            property,
+            original: None,
+            unset,
+        };
+        let local = entry.local()?;
+        if !local.same_object(&entry.unset) {
+            // Refuse expressions and bindings rather than replacing their source.
+            if matches!(target, Change::Margin(_)) {
+                property_thickness(&local)?;
+            } else if property_type(&local) != Some(9) {
+                return None;
+            }
+            entry.original = Some(local);
+        }
+        Some(entry)
+    }
+
+    fn local(&self) -> Option<Ptr> {
+        // SAFETY: IDependencyObject.ReadLocalValue writes a boxed local value
+        // or the singleton UnsetValue. The owning XAML thread holds all refs.
+        unsafe {
             let read: unsafe extern "system" fn(
                 *mut c_void,
                 *mut c_void,
                 *mut *mut c_void,
-            ) -> HRESULT = object.slot(9);
-            com_out(|out| read(object.raw(), property.raw(), out))?
-        };
-        let original = if local.same_object(&unset) {
-            None
-        } else if property_type(&local) == Some(9) {
-            Some(local)
-        } else {
-            // Leave bindings and any other unsupported local value alone.
-            return None;
-        };
-        Self::read(&element)?;
-        Some(Self {
-            element,
-            object,
-            property,
-            original,
-            unset,
-        })
-    }
-
-    fn read(element: &Ptr) -> Option<f64> {
-        let mut opacity = 0.0;
-        // SAFETY: IUIElement slot 9 is get_Opacity with a double output.
-        unsafe {
-            let get: unsafe extern "system" fn(*mut c_void, *mut f64) -> HRESULT = element.slot(9);
-            succeeded(get(element.raw(), &mut opacity)).then_some(opacity)
+            ) -> HRESULT = self.object.slot(9);
+            com_out(|out| read(self.object.raw(), self.property.raw(), out))
         }
     }
 
-    pub fn hide(&self) -> bool {
-        // SAFETY: IUIElement slot 10 is put_Opacity, called on its XAML thread.
+    fn owns_local(&self, local: &Ptr) -> Option<bool> {
+        if local.same_object(&self.unset) {
+            return Some(false);
+        }
+        if let Change::Margin(expected) = self.target {
+            return Some(property_thickness(local)? == expected);
+        }
+        Some((property_double(local)? - self.target.scalar()?).abs() < 1e-6)
+    }
+
+    fn matches(&self, local: &Ptr) -> Option<bool> {
+        if !self.owns_local(local)? {
+            return Some(false);
+        }
+        // SAFETY: IFrameworkElement.Margin uses a four-double Thickness.
+        // All other selected getters receive a pointer to one double.
         unsafe {
-            let put: unsafe extern "system" fn(*mut c_void, f64) -> HRESULT = self.element.slot(10);
-            succeeded(put(self.element.raw(), 0.0)) && Self::read(&self.element) == Some(0.0)
+            let slot = self.target.slots().1;
+            if let Change::Margin(expected) = self.target {
+                let mut value = Thickness::default();
+                let get: unsafe extern "system" fn(*mut c_void, *mut Thickness) -> HRESULT =
+                    self.element.slot(slot);
+                return succeeded(get(self.element.raw(), &mut value)).then_some(value == expected);
+            }
+            let expected = self.target.scalar()?;
+            let mut value = 0.0;
+            let get: unsafe extern "system" fn(*mut c_void, *mut f64) -> HRESULT =
+                self.element.slot(slot);
+            if !succeeded(get(self.element.raw(), &mut value)) {
+                return None;
+            }
+            // Opacity can round through a single-precision XAML backing value.
+            Some((value - expected).abs() < 1e-6)
         }
     }
 
-    pub fn restore(&self) -> bool {
+    pub fn apply(&mut self, opacity: Option<u8>) -> bool {
+        let next = match self.target {
+            Change::Opacity(_) => match opacity {
+                Some(percent) => Change::Opacity(percent),
+                None => return false,
+            },
+            other => other,
+        };
+        if self.written {
+            if self.local().and_then(|v| self.matches(&v)) != Some(true) {
+                return false;
+            }
+            if self.target == next {
+                return true;
+            }
+        }
+        // SAFETY: Each interface was queried at capture and its property type
+        // stays fixed. Setters take Thickness by value or one double on x64.
+        let hr = unsafe {
+            let slot = next.slots().1 + 1;
+            if let Change::Margin(value) = next {
+                let put: unsafe extern "system" fn(*mut c_void, Thickness) -> HRESULT =
+                    self.element.slot(slot);
+                put(self.element.raw(), value)
+            } else {
+                let put: unsafe extern "system" fn(*mut c_void, f64) -> HRESULT =
+                    self.element.slot(slot);
+                put(self.element.raw(), next.scalar().unwrap_or_default())
+            }
+        };
+        if !succeeded(hr) {
+            return false;
+        }
+        self.target = next;
+        self.written = true;
+        self.local().and_then(|v| self.matches(&v)) == Some(true)
+    }
+
+    pub fn restore(&mut self) -> bool {
+        if !self.written {
+            return true;
+        }
         let Some(current) = self.local() else {
             return false;
         };
-        if property_double(&current) != Some(0.0) {
-            // Explorer or another tool replaced our local value.
-            return true;
+        // A style or animation may mask a successful local write. In that
+        // case rollback still owns the override even if effective readback failed.
+        match self.owns_local(&current) {
+            Some(false) => {
+                self.written = false;
+                return true;
+            }
+            None => return false,
+            Some(true) => {}
         }
-        // SAFETY: IDependencyObject slots 7/8 restore the captured local state.
+        // SAFETY: On the owning apartment, restore the exact local box or
+        // clear the local override. References remain alive through the call.
         let hr = unsafe {
             if let Some(original) = &self.original {
                 let set: unsafe extern "system" fn(
@@ -320,30 +461,31 @@ impl Opacity {
                 clear(self.object.raw(), self.property.raw())
             }
         };
-        if !succeeded(hr) {
-            return false;
-        }
-        self.local().is_some_and(|restored| {
-            if let Some(original) = &self.original {
-                property_double(&restored)
+        let restored = succeeded(hr)
+            && self.local().is_some_and(|value| match &self.original {
+                None => value.same_object(&self.unset),
+                Some(original) if self.target.scalar().is_some() => property_double(&value)
                     .zip(property_double(original))
-                    .is_some_and(|(a, b)| a == b)
-            } else {
-                restored.same_object(&self.unset)
-            }
-        })
+                    .is_some_and(|(a, b)| a == b || (a.is_nan() && b.is_nan())),
+                Some(original) => property_thickness(&value)
+                    .zip(property_thickness(original))
+                    .is_some_and(|(a, b)| a == b),
+            });
+        self.written = !restored;
+        restored
     }
+}
 
-    fn local(&self) -> Option<Ptr> {
-        // SAFETY: ReadLocalValue reports the exact dependency-property source.
-        unsafe {
-            let read: unsafe extern "system" fn(
-                *mut c_void,
-                *mut c_void,
-                *mut *mut c_void,
-            ) -> HRESULT = self.object.slot(9);
-            com_out(|out| read(self.object.raw(), self.property.raw(), out))
-        }
+fn property_thickness(value: &Ptr) -> Option<Thickness> {
+    // WinRT parameterized IID for IReference<Windows.UI.Xaml.Thickness>.
+    const BOXED: GUID = GUID::from_u128(0xa19f7ba8_d8cd_5df2_ab44_fefd26644484);
+    let boxed = value.query(&BOXED)?;
+    let mut result = Thickness::default();
+    // SAFETY: QueryInterface established the exact closed generic interface.
+    // Slot 6 writes its value into one caller-owned ABI Thickness.
+    unsafe {
+        let get: unsafe extern "system" fn(*mut c_void, *mut Thickness) -> HRESULT = boxed.slot(6);
+        succeeded(get(boxed.raw(), &mut result)).then_some(result)
     }
 }
 

@@ -347,7 +347,7 @@ pub(super) fn verified_desktop_build(build: WindowsBuild) -> bool {
         })
 }
 
-fn mouse_target() -> io::Result<Option<HWND>> {
+pub(super) fn mouse_target() -> io::Result<Option<HWND>> {
     let mut devices = [RAWINPUTDEVICE::default(); 4];
     let mut count = devices.len() as u32;
     // SAFETY: The array capacity and descriptor size match the in/out values.
@@ -405,6 +405,11 @@ fn request_reveal(
 }
 
 pub fn after_switch(target: HWND) -> io::Result<Attempt> {
+    // SAFETY: The queued HWND is opaque. Only the window still in the
+    // foreground may request its monitor's taskbar. Never activate it here.
+    if target.is_null() || unsafe { GetForegroundWindow() } != target {
+        return Ok(Attempt::NoContact);
+    }
     let Some(bounds) = window_monitor_bounds(target) else {
         return Ok(Attempt::MonitorUnavailable);
     };
@@ -439,6 +444,11 @@ fn window_monitor_bounds(window: HWND) -> Option<Rect> {
 
 impl Reveal {
     pub fn start(window: HWND) -> io::Result<Self> {
+        if window.is_null() || mouse_target()?.is_some() {
+            return Err(io::Error::other(
+                "Cần cửa sổ hợp lệ và đăng ký chuột chưa được sử dụng.",
+            ));
+        }
         register_mouse(window)?;
         let subscription = Self {
             contact: EdgeContact::default(),
@@ -451,6 +461,9 @@ impl Reveal {
     }
 
     pub(super) fn stop(&mut self) -> io::Result<()> {
+        if !self.registered {
+            return Ok(());
+        }
         register_mouse(null_mut())?;
         if mouse_target()?.is_some() {
             return Err(io::Error::other("Windows chưa xác nhận gỡ đăng ký chuột."));
@@ -519,6 +532,7 @@ mod tests {
             (26300, 9974, true),
             (26300, 9973, false),
             (26300, 9975, false),
+            (26300, 10251, false),
             (26200, 9974, false),
         ] {
             assert_eq!(

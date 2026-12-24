@@ -206,6 +206,37 @@ def change_autohide(window, flags):
         raise RuntimeError("Windows did not confirm the requested taskbar state.")
 
 
+def check_tray(tray):
+    if find_window("Shell_TrayWnd", None) != tray:
+        raise RuntimeError("Explorer restarted. Check the saved AppBar state before retrying.")
+
+
+def save_baseline(journal, build, tray, original):
+    snapshot = {"build": build, "appbar_flags": original}
+    with journal.open("x", encoding="utf-8") as recovery:
+        json.dump(snapshot, recovery)
+        recovery.flush()
+        os.fsync(recovery.fileno())
+    if json.loads(journal.read_text(encoding="utf-8")) != snapshot:
+        raise RuntimeError("Cannot verify the saved AppBar state.")
+    check_tray(tray)
+    if appbar(tray, ABM_GETSTATE)[0] != original:
+        raise RuntimeError("AppBar state changed before measurement. No settings written.")
+
+
+def restore_baseline(journal, tray, original):
+    check_tray(tray)
+    current = appbar(tray, ABM_GETSTATE)[0]
+    if current != original:
+        if current != (original | AUTO_HIDE):
+            raise RuntimeError(f"External AppBar change detected. Retained {journal}.")
+        change_autohide(tray, original)
+    check_tray(tray)
+    if appbar(tray, ABM_GETSTATE)[0] != original:
+        raise RuntimeError(f"Restore not confirmed. Retained {journal}.")
+    journal.unlink()
+
+
 def exact_build():
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
         build = winreg.QueryValueEx(key, "CurrentBuildNumber")[0]
@@ -310,7 +341,7 @@ def run(args):
         raise c.WinError(c.get_last_error())
     build = exact_build()
     tray = find_window("Shell_TrayWnd", None)
-    if not tray or build != args.build:
+    if not tray or build != args.build or build.split(".")[0] not in ("26200", "26300"):
         raise RuntimeError(f"Expected interactive Windows build {args.build}; found {build}.")
     original, _ = appbar(tray, ABM_GETSTATE)
     succeeded, bar = appbar(tray, ABM_GETTASKBARPOS)
@@ -341,10 +372,7 @@ def run(args):
         output.flush()
         try:
             if not original & AUTO_HIDE:
-                with journal.open("x", encoding="utf-8") as recovery:
-                    json.dump({"build": build, "appbar_flags": original}, recovery)
-                    recovery.flush()
-                    os.fsync(recovery.fileno())
+                save_baseline(journal, build, tray, original)
                 changed = True
                 change_autohide(tray, original | AUTO_HIDE)
             command = [str(args.prototype.resolve()), "--lab-build", build]
@@ -390,8 +418,7 @@ def run(args):
             # Restore the shell state even when the benchmark or child fails.
             try:
                 if changed:
-                    change_autohide(tray, original)
-                    journal.unlink()
+                    restore_baseline(journal, tray, original)
             finally:
                 if process is not None:
                     if window:
@@ -404,7 +431,8 @@ def run(args):
                 if not args.physical:
                     set_cursor_pos(original_cursor.x, original_cursor.y)
                 final = appbar(tray, ABM_GETSTATE)[0]
-                print(f"auto_hide_flags_original={original} final={final} restored={final == original}", flush=True)
+                restored = find_window("Shell_TrayWnd", None) == tray and final == original
+                print(f"auto_hide_flags_original={original} final={final} restored={restored}", flush=True)
 
     for mode in ("baseline", "prototype", "restored"):
         samples = [(first, full) for phase, first, full in rows if phase == mode]

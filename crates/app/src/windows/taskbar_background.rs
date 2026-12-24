@@ -4,12 +4,16 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use customize_windows_core::taskbar::WindowsBuild;
+use super::advanced_events::{Foreground, Watch, foreground};
+use customize_windows_core::taskbar::{Backdrop, TaskbarAppearance, TaskbarLayout, WindowsBuild};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Com::CoCreateGuid;
 use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -29,10 +33,16 @@ const WATCH_REJECTED: usize = 7;
 const DLL: &str = "customize_taskbar_xaml.dll";
 
 // Each entry requires TA-01 and the restore paths in TA-03 on the exact build.
-const VERIFIED: &[WindowsBuild] = &[WindowsBuild {
-    build: 26300,
-    revision: 10248,
-}];
+const VERIFIED: &[WindowsBuild] = &[
+    WindowsBuild {
+        build: 26300,
+        revision: 10248,
+    },
+    WindowsBuild {
+        build: 26300,
+        revision: 10251,
+    },
+];
 
 fn supports(build: WindowsBuild) -> bool {
     VERIFIED.contains(&build)
@@ -55,6 +65,15 @@ enum State {
 }
 
 pub(super) struct Background {
+    pub(super) appearance: TaskbarAppearance,
+    pub(super) layout: TaskbarLayout,
+    pub(super) selected_rule: usize,
+    pub(super) layout_only: bool,
+    pub(super) failed: bool,
+    process: String,
+    watch: Option<Rc<Watch>>,
+    context: Backdrop,
+    source: Option<HWND>,
     dll: Option<PathBuf>,
     events: Option<Arc<Events>>,
     state: State,
@@ -77,9 +96,18 @@ impl Background {
         } else if dll.is_none() {
             "Thiếu customize_taskbar_xaml.dll."
         } else {
-            "Làm trong suốt nền thanh tác vụ trong phiên này."
+            "Bật để áp dụng các mức bên dưới trong phiên này."
         };
         Self {
+            appearance: TaskbarAppearance::default(),
+            layout: TaskbarLayout::default(),
+            selected_rule: 0,
+            layout_only: false,
+            failed: false,
+            process: String::new(),
+            watch: None,
+            context: Backdrop::default(),
+            source: None,
             dll,
             events: None,
             state: State::Off,
@@ -95,11 +123,147 @@ impl Background {
         }
     }
 
+    pub(super) fn editable(&self) -> bool {
+        self.configure() || (self.state == State::On && !self.layout_only)
+    }
+
+    pub(super) fn configure(&self) -> bool {
+        self.dll.is_some() && self.state == State::Off
+    }
+
+    pub(super) fn watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    fn begin_watch(&mut self, window: HWND) -> bool {
+        match Watch::start(window) {
+            Ok(watch) => {
+                self.watch = Some(watch);
+                self.recheck();
+                true
+            }
+            Err(_) => {
+                self.note = "Không thể theo dõi cửa sổ đang dùng.";
+                self.failed = true;
+                false
+            }
+        }
+    }
+
+    pub(super) fn toggle_adaptive(&mut self, window: HWND) {
+        if !self.editable() {
+            return;
+        }
+        let adaptive = !self.appearance.adaptive;
+        if adaptive && self.state == State::On && !self.watching() && !self.begin_watch(window) {
+            return;
+        }
+        self.appearance.adaptive = adaptive;
+        if !self.appearance.needs_watch() {
+            self.watch = None;
+            self.source = None;
+        }
+        self.publish();
+    }
+
+    pub(super) fn recheck(&mut self) {
+        if !self.watching() {
+            return;
+        }
+        // Count the settings window as an ordinary app. Taskbar focus alone
+        // should not change the appearance while its source remains visible.
+        let current = foreground(null_mut(), false, false, self.source);
+        self.context = match current {
+            Foreground::Taskbar {
+                source_unavailable: false,
+            } if self.source.is_some() => return,
+            Foreground::Window {
+                maximized: true, ..
+            }
+            | Foreground::Window {
+                fullscreen: true, ..
+            } => Backdrop::Maximized,
+            Foreground::Window { .. } => Backdrop::Window,
+            _ => Backdrop::Desktop,
+        };
+        let source = current.window();
+        if self.source != source {
+            self.process = source
+                .filter(|_| !self.appearance.rules.is_empty())
+                .map(super::window_manager::process_basename)
+                .unwrap_or_default();
+        }
+        self.source = source;
+        self.publish();
+    }
+
+    pub(super) fn sliders(&self) -> [(&'static str, u8); 4] {
+        let a = &self.appearance;
+        [
+            if a.adaptive {
+                ("Desktop", a.desktop)
+            } else {
+                ("Độ đậm nền", a.fixed)
+            },
+            ("Độ đậm viền", a.border),
+            ("Cửa sổ thường", a.window),
+            ("Phóng to", a.maximized),
+        ]
+    }
+
+    pub(super) fn set_level(&mut self, index: usize, value: u8) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        let a = &mut self.appearance;
+        let target = match index {
+            0 if a.adaptive => &mut a.desktop,
+            0 => &mut a.fixed,
+            1 => &mut a.border,
+            2 if a.adaptive => &mut a.window,
+            3 if a.adaptive => &mut a.maximized,
+            _ => return false,
+        };
+        let value = value.min(100);
+        if *target == value {
+            return false;
+        }
+        *target = value;
+        self.publish();
+        true
+    }
+
+    fn snapshot(&self) -> u64 {
+        self.layout.encode(
+            (!self.layout_only).then(|| self.appearance.resolve(self.context, &self.process)),
+        )
+    }
+
+    fn publish(&mut self) {
+        if self.state == State::On {
+            if let Some(events) = &self.events {
+                events.set_levels(self.snapshot());
+            }
+            self.note = if self.layout_only {
+                "Đang dùng bố cục và giữ nền Windows. Tắt để sửa."
+            } else if !self.appearance.rules.is_empty() {
+                "Đang ưu tiên quy tắc theo ứng dụng. Tắt để sửa."
+            } else if self.appearance.adaptive {
+                "Đang đổi nền theo cửa sổ trên tất cả màn hình."
+            } else {
+                "Kéo để đổi nền. Tắt để trả cả bố cục về ban đầu."
+            };
+        }
+    }
+
     pub(super) fn on(&self) -> bool {
         matches!(self.state, State::On | State::Restoring | State::Retry)
     }
 
     pub(super) fn note(&self) -> &'static str {
+        if self.configure() && !self.layout.valid() {
+            return "Kiểm tra chiều cao và cỡ nút ở Dock & cỡ.";
+        }
         self.note
     }
 
@@ -108,14 +272,28 @@ impl Background {
     }
 
     pub(super) fn toggle(&mut self, window: HWND) {
+        self.toggle_session(window, false);
+    }
+
+    pub(super) fn toggle_session(&mut self, window: HWND, layout_only: bool) {
         match self.state {
             State::On | State::Retry => self.restore(),
             State::Off => {
                 let Some(dll) = self.dll.clone() else { return };
+                if !self.layout.valid() || (layout_only && self.layout == TaskbarLayout::default())
+                {
+                    self.note = "Chọn bố cục phù hợp với cỡ nút và biểu tượng.";
+                    return;
+                }
+                self.layout_only = layout_only;
+                self.process.clear();
+                if !layout_only && self.appearance.needs_watch() && !self.begin_watch(window) {
+                    return;
+                }
                 match self.start(window, dll) {
                     Ok(()) => {
                         self.state = State::Applying;
-                        self.note = "Đang kiểm tra và áp dụng nền Taskbar…";
+                        self.note = "Đang kiểm tra và áp dụng hiệu ứng Taskbar…";
                     }
                     Err(_) => self.update(UNAVAILABLE),
                 }
@@ -127,6 +305,10 @@ impl Background {
     fn start(&mut self, window: HWND, dll: PathBuf) -> io::Result<()> {
         let (pid, explorer) = explorer()?;
         let events = Arc::new(Events::create()?);
+        events
+            .levels
+            .word()
+            .store(self.snapshot(), Ordering::Release);
         let worker_events = events.clone();
         let target = window as usize;
         std::thread::Builder::new()
@@ -144,13 +326,13 @@ impl Background {
     }
 
     pub(super) fn update(&mut self, status: usize) {
+        if status == APPLIED && self.state != State::Applying {
+            return;
+        }
         let (state, note) = match status {
-            APPLIED => (
-                State::On,
-                "Đang trong suốt. Tắt để trả nền về trước khi bật.",
-            ),
-            RESTORING => (State::Restoring, "Đang khôi phục nền Taskbar…"),
-            RESTORED => (State::Off, "Đã khôi phục nền Taskbar."),
+            APPLIED => (State::On, ""),
+            RESTORING => (State::Restoring, "Đang khôi phục nền và bố cục…"),
+            RESTORED => (State::Off, "Đã khôi phục hiệu ứng Taskbar."),
             UNAVAILABLE => (
                 State::Off,
                 "Explorer không áp dụng được hiệu ứng trên Taskbar này.",
@@ -159,10 +341,7 @@ impl Background {
                 State::Off,
                 "Explorer từ chối đăng ký theo dõi XAML (0x8000FFFF).",
             ),
-            RESTORE_FAILED => (
-                State::Retry,
-                "Chưa khôi phục nền hoặc ngắt theo dõi XAML. Bấm để thử lại.",
-            ),
+            RESTORE_FAILED => (State::Retry, "Chưa khôi phục xong. Bấm để thử lại."),
             EXPLORER_EXITED => (
                 State::Off,
                 "Explorer đã tạo lại Taskbar. Có thể bật lại hiệu ứng.",
@@ -171,9 +350,17 @@ impl Background {
         };
         if state == State::Off {
             self.events = None;
+            self.layout_only = false;
         }
         self.state = state;
+        self.failed = matches!(status, UNAVAILABLE | WATCH_REJECTED | RESTORE_FAILED);
         self.note = note;
+        if self.state == State::On {
+            self.publish();
+        } else {
+            self.watch = None;
+            self.source = None;
+        }
     }
 
     pub(super) fn stop(&self) {
@@ -246,6 +433,8 @@ fn explorer() -> io::Result<(u32, OwnedHandle)> {
 }
 
 struct Events {
+    levels: protocol::Levels,
+    change: OwnedHandle,
     session: String,
     stop: OwnedHandle,
     ready: OwnedHandle,
@@ -257,6 +446,12 @@ struct Events {
 }
 
 impl Events {
+    fn set_levels(&self, next: u64) {
+        if self.levels.word().swap(next, Ordering::Release) != next {
+            signal(&self.change);
+        }
+    }
+
     fn create() -> io::Result<Self> {
         let mut guid = GUID::from_u128(0);
         // SAFETY: The GUID output is writable. The process ID is for this controller.
@@ -284,7 +479,21 @@ impl Events {
                 )
             })
         };
+        // SAFETY: A unique, session-local paging-file mapping is zero initialized
+        // and large enough for the atomic pair. The UTF-16 name outlives the call.
+        let mapping = own(unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                null(),
+                PAGE_READWRITE,
+                0,
+                8,
+                protocol::event_name(&session, protocol::LEVELS).as_ptr(),
+            )
+        })?;
         Ok(Self {
+            levels: protocol::Levels::map(mapping).ok_or_else(io::Error::last_os_error)?,
+            change: create(protocol::CHANGE, 0)?,
             stop: create(protocol::STOP, 1)?,
             ready: create(protocol::READY, 1)?,
             restored: create(protocol::RESTORED, 1)?,

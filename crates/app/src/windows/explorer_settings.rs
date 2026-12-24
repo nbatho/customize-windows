@@ -1,4 +1,4 @@
-//! Win32 safe HKCU File Explorer and Desktop Icons settings with per-user restore journal.
+//! Restores HKCU settings saved by the former File Explorer page.
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,17 +29,17 @@ fn registry_name(setting: Setting) -> *const u16 {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Settings {
+struct Settings {
     build: Option<WindowsBuild>,
 }
 
 impl Settings {
-    pub(super) fn new(build: Option<WindowsBuild>) -> Self {
+    fn new(build: Option<WindowsBuild>) -> Self {
         Self { build }
     }
 
     pub(super) fn supported(self) -> bool {
-        self.build.is_some_and(WindowsBuild::is_lab_target) && super::native_x64().unwrap_or(false)
+        supported(self.build)
     }
 
     fn check(self) -> io::Result<()> {
@@ -71,6 +71,10 @@ impl Settings {
         notify_associations_changed();
         Ok(())
     }
+}
+
+pub(super) fn supported(build: Option<WindowsBuild>) -> bool {
+    build.is_some_and(WindowsBuild::is_lab_target) && super::native_x64().unwrap_or(false)
 }
 
 fn decode_setting(setting: Setting, data: Option<u32>) -> Value {
@@ -238,68 +242,39 @@ impl Transaction for LockedSettings {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Row {
-    pub value: Option<Value>,
-    pub unavailable: Option<String>,
-    pub restore: bool,
-    pub pending: bool,
+    pub current: Option<Value>,
+    pub record: Record,
     pub conflict: bool,
 }
 
-#[derive(Clone)]
-pub(super) struct View {
-    pub rows: [Row; SETTING_COUNT],
-}
-
-pub(super) enum Conflict {
-    Apply {
-        changes: Vec<(Setting, Value, Value)>,
-        setting: Setting,
-    },
-    Restore {
-        setting: Setting,
-        observed: Value,
-    },
+pub(super) struct Conflict {
+    pub setting: Setting,
+    pub observed: Value,
 }
 
 pub(super) enum Job {
     Read,
-    Apply(Vec<(Setting, Value, Value)>),
-    ApplyConfirmed(Vec<(Setting, Value, Value)>),
     Restore,
-    RestoreConfirmed(Setting, Value),
+    RestoreConfirmed(Conflict),
 }
 
 pub(super) struct Outcome {
-    pub view: Option<View>,
+    pub rows: [Option<Row>; SETTING_COUNT],
     pub message: String,
-    pub failed: bool,
     pub conflict: Option<Conflict>,
 }
 
-fn snapshot(settings: Settings, records: &Records) -> View {
-    let rows = std::array::from_fn(|index| {
-        let setting = Setting::ALL[index];
-        let record = records[index];
-        match settings.read(setting) {
-            Ok(value) => Row {
-                value: Some(value),
-                unavailable: None,
-                restore: record.is_some(),
-                pending: record.is_some_and(|r| r.pending),
-                conflict: record.is_some_and(|r| transaction::conflicts(r, value)),
-            },
-            Err(error) => Row {
-                value: None,
-                unavailable: Some(error.to_string()),
-                restore: record.is_some(),
-                pending: record.is_some_and(|r| r.pending),
-                conflict: false,
-            },
-        }
-    });
-    View { rows }
+fn snapshot(settings: Settings, records: &Records) -> [Option<Row>; SETTING_COUNT] {
+    std::array::from_fn(|index| {
+        let record = records[index]?;
+        let current = settings.read(Setting::ALL[index]).ok();
+        Some(Row {
+            current,
+            record,
+            conflict: current.is_some_and(|value| transaction::conflicts(record, value)),
+        })
+    })
 }
 
 pub(super) fn execute(build: Option<WindowsBuild>, job: Job) -> Outcome {
@@ -309,17 +284,19 @@ pub(super) fn execute(build: Option<WindowsBuild>, job: Job) -> Outcome {
             Ok(records) => records,
             Err(error) => {
                 return Outcome {
-                    view: None,
+                    rows: [const { None }; SETTING_COUNT],
                     message: error.to_string(),
-                    failed: true,
                     conflict: None,
                 };
             }
         };
         return Outcome {
-            view: Some(snapshot(settings, &records)),
-            message: String::new(),
-            failed: false,
+            rows: snapshot(settings, &records),
+            message: if records.iter().any(Option::is_some) && !settings.supported() {
+                "Khôi phục mốc Explorer cũ yêu cầu Windows 11 25H2 hoặc 26H2 x64.".into()
+            } else {
+                String::new()
+            },
             conflict: None,
         };
     }
@@ -328,9 +305,8 @@ pub(super) fn execute(build: Option<WindowsBuild>, job: Job) -> Outcome {
         Ok(opened) => opened,
         Err(error) => {
             return Outcome {
-                view: None,
+                rows: [const { None }; SETTING_COUNT],
                 message: format!("Không khóa được mốc khôi phục File Explorer: {error}"),
-                failed: true,
                 conflict: None,
             };
         }
@@ -338,70 +314,13 @@ pub(super) fn execute(build: Option<WindowsBuild>, job: Job) -> Outcome {
 
     match job {
         Job::Read => unreachable!(),
-        Job::Apply(changes) => apply_changes(&locked, settings, &mut records, changes, false),
-        Job::ApplyConfirmed(changes) => {
-            apply_changes(&locked, settings, &mut records, changes, true)
-        }
         Job::Restore => restore_all(&locked, settings, &mut records, None),
-        Job::RestoreConfirmed(setting, observed) => {
-            restore_all(&locked, settings, &mut records, Some((setting, observed)))
-        }
-    }
-}
-
-fn apply_changes(
-    locked: &LockedSettings,
-    settings: Settings,
-    records: &mut Records,
-    changes: Vec<(Setting, Value, Value)>,
-    confirmed: bool,
-) -> Outcome {
-    let mut failed_items = Vec::new();
-    for (index, &(setting, expected, desired)) in changes.iter().enumerate() {
-        let result = if confirmed {
-            transaction::apply_confirmed(locked, records, setting, expected, desired)
-        } else {
-            transaction::apply(locked, records, setting, expected, desired)
-        };
-        match result {
-            Ok(()) => {}
-            Err(Error::Conflict(observed)) => {
-                let mut remaining: Vec<_> = changes[index..].to_vec();
-                remaining[0].1 = observed;
-                return Outcome {
-                    view: Some(snapshot(settings, records)),
-                    message: format!(
-                        "{} đã thay đổi bên ngoài. Xác nhận trước khi ghi đè.",
-                        setting.label()
-                    ),
-                    failed: true,
-                    conflict: Some(Conflict::Apply {
-                        changes: remaining,
-                        setting,
-                    }),
-                };
-            }
-            Err(Error::Verification) => {
-                failed_items.push(format!(
-                    "{}: Đọc lại không khớp giá trị vừa ghi. Mốc vẫn còn để thử lại.",
-                    setting.label()
-                ));
-            }
-            Err(Error::Io(error)) => {
-                failed_items.push(format!("{}: {error}", setting.label()));
-            }
-        }
-    }
-    let failed = !failed_items.is_empty();
-    Outcome {
-        view: Some(snapshot(settings, records)),
-        message: if failed {
-            failed_items.join("\n")
-        } else {
-            "Đã áp dụng và xác minh cài đặt File Explorer.".into()
-        },
-        failed,
-        conflict: None,
+        Job::RestoreConfirmed(conflict) => restore_all(
+            &locked,
+            settings,
+            &mut records,
+            Some((conflict.setting, conflict.observed)),
+        ),
     }
 }
 
@@ -427,13 +346,12 @@ fn restore_all(
             Ok(()) => restored_any = true,
             Err(Error::Conflict(observed)) => {
                 return Outcome {
-                    view: Some(snapshot(settings, records)),
+                    rows: snapshot(settings, records),
                     message: format!(
                         "{} đã thay đổi bên ngoài. Xác nhận trước khi khôi phục.",
                         setting.label()
                     ),
-                    failed: true,
-                    conflict: Some(Conflict::Restore { setting, observed }),
+                    conflict: Some(Conflict { setting, observed }),
                 };
             }
             Err(Error::Verification) => {
@@ -449,7 +367,7 @@ fn restore_all(
     }
     let failed = !failed_items.is_empty();
     Outcome {
-        view: Some(snapshot(settings, records)),
+        rows: snapshot(settings, records),
         message: if failed {
             failed_items.join("\n")
         } else if restored_any {
@@ -457,7 +375,6 @@ fn restore_all(
         } else {
             "Chưa có cài đặt File Explorer nào để khôi phục.".into()
         },
-        failed,
         conflict: None,
     }
 }

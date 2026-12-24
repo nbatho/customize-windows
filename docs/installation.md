@@ -8,16 +8,19 @@
 
 1. Nhấn **Win + R**, nhập `winver` rồi kiểm tra phiên bản Windows. Bản đầu nhắm tới **Windows 11 25H2 và 26H2**.
 2. Mở **Settings > System > About** và xem **System type** để xác nhận máy dùng x64.
-3. Xem ghi chú phát hành để biết bản dựng nào bật được **Hiện nhanh** và preset File Explorer. Khi **Hiện nhanh** chưa hỗ trợ bản dựng của máy, chế độ tự ẩn của Windows vẫn dùng được.
+3. Xem ghi chú phát hành để biết bản dựng nào bật được **Hiện nhanh**. Khi **Hiện nhanh** chưa hỗ trợ bản dựng của máy, chế độ tự ẩn của Windows vẫn dùng được.
 
 ### Tải và cài đặt
 
 1. Tải bộ cài x64 từ trang phát hành được README trỏ đến sau khi có bản công khai.
 2. Mở **Properties > Digital Signatures** để kiểm tra chữ ký và đối chiếu tên nhà phát hành với trang tải. Nếu chữ ký thiếu, báo lỗi hoặc tên không khớp, dừng cài và kiểm tra lại nguồn tải.
 3. Mở bộ cài đã xác minh, làm theo hướng dẫn trên màn hình rồi mở **CustomizeWindows** từ Start.
-4. Chọn **Taskbar** hoặc **File Explorer**, chọn tùy chỉnh và bấm **Áp dụng**. Dùng **Khôi phục** để trở về giá trị cũ. Mở lại ứng dụng từ biểu tượng khay nếu cửa sổ đã đóng xuống khay.
-5. Để dùng **Hiện nhanh**, vào mục **Taskbar**, bật **Tự ẩn** rồi bật **Hiện nhanh** nếu tùy chọn khả dụng. Tắt riêng **Hiện nhanh** để trở về tốc độ tự ẩn của Windows.
-6. Để làm trong suốt riêng nền thanh tác vụ, mở **Taskbar → Tùy chọn bổ sung → Nền Taskbar** và bật **Nền Taskbar trong suốt**. Bản dựng đã kiểm tra áp dụng và khôi phục là Windows 11 26H2 x64 **26300.10248**. Tắt công tắc hoặc thoát ứng dụng để khôi phục nền.
+4. Mở **Taskbar**, chọn tùy chỉnh và bấm **Áp dụng**. Dùng **Khôi phục** để trở về giá trị cũ. Mở lại ứng dụng từ biểu tượng khay nếu cửa sổ đã đóng xuống khay.
+5. Để dùng **Hiện nhanh**, vào mục **Taskbar**, bật **Tự ẩn**, mở nhóm **Hiện nhanh**, chọn **Hiện nhanh** rồi bấm **Áp dụng**. Khi Windows đã bật tự ẩn, có thể bật riêng **Hiện sau Alt+Tab**. Cả hai tính năng thử nghiệm chỉ bật được trên Windows 11 26H2 x64 26300.9974. Tắt riêng **Hiện nhanh** để trở về tốc độ tự ẩn của Windows.
+6. Mở **Taskbar → Tùy chọn bổ sung → Nền Taskbar**. Chọn mức nền và viền từ 0 đến 100%. Đặt cả hai về 0% để trong suốt. Bật **Nền thích ứng** để đặt mức nền cho desktop, cửa sổ thường và phóng to. Khi hiệu ứng đang bật, kéo thanh trượt để đổi ngay.
+7. Trong **Ứng dụng**, dùng **Thêm tệp .exe…**, chọn mức nền và viền cho từng ứng dụng. Tệp chỉ được dùng để lấy tên. Các tiến trình cùng tên dùng chung quy tắc. Chọn tên ở ô đầu để sửa hoặc xóa quy tắc.
+8. Trong **Dock & cỡ**, chọn **Mẫu → Dock nổi**, **Gọn**, **Biểu tượng lớn** hoặc **Windows**. Có thể chỉnh riêng bo góc, hai lề, chiều cao, cỡ biểu tượng, độ rộng và khoảng cách nút. Hình nhỏ minh họa tương quan kích thước. Chiều cao thay đổi trong vùng Windows dành sẵn cho Taskbar.
+9. Chọn **Chỉ bật bố cục** để giữ nền Windows hoặc **Bật nền và bố cục** để áp dụng cả quy tắc nền. Nếu nền ở 0%, hãy tăng độ đậm để thấy góc bo. Tắt hiệu ứng trước khi sửa hình dạng và quy tắc. Để chỉ đổi nền, chọn mẫu Windows. **Tắt và khôi phục**, trang **Khôi phục** hoặc thoát hẳn trả lại mốc trước phiên. Thu về khay giữ phiên hoạt động. Cấu hình này không lưu qua lần thoát hẳn.
 
 Có thể đối chiếu mã SHA-256 do nhà phát hành công bố và kiểm tra chữ ký từ PowerShell. Chạy trong thư mục chứa bộ cài và thay tên ví dụ bằng tên tệp đã tải.
 

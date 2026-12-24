@@ -249,17 +249,18 @@ impl Panel {
     }
 
     pub(super) fn apply_external_config(&mut self, config: Config) {
-        self.config = config.normalized();
-        self.persist_and_apply(None);
+        self.persist_and_apply(config.normalized(), None);
     }
 
     pub(super) fn add_exception(&mut self, raw: &str) -> bool {
-        match self.config.add_exception(raw) {
+        let mut config = self.config.clone();
+        match config.add_exception(raw) {
             Ok(added) => {
-                self.persist_and_apply(Some(format!(
-                    "Đã thêm \"{added}\" vào danh sách ngoại lệ."
-                )));
-                true
+                self.persist_and_apply(
+                    config,
+                    Some(format!("Đã thêm \"{added}\" vào danh sách ngoại lệ.")),
+                );
+                !self.failed
             }
             Err(reason) => {
                 self.message = reason.into();
@@ -273,8 +274,12 @@ impl Panel {
         let Some(name) = self.config.exceptions.get(index).cloned() else {
             return;
         };
-        if self.config.remove_exception(&name) {
-            self.persist_and_apply(Some(format!("Đã xóa \"{name}\" khỏi danh sách ngoại lệ.")));
+        let mut config = self.config.clone();
+        if config.remove_exception(&name) {
+            self.persist_and_apply(
+                config,
+                Some(format!("Đã xóa \"{name}\" khỏi danh sách ngoại lệ.")),
+            );
         }
     }
 
@@ -324,44 +329,46 @@ impl Panel {
     }
 
     pub(super) fn command(&mut self, id: usize) {
+        let mut config = self.config.clone();
         match id {
             AUTO_CENTER => {
-                self.config.auto_resize_center = !self.config.auto_resize_center;
+                config.auto_resize_center = !config.auto_resize_center;
             }
             SIZE_PRESET => {
                 let index = SIZE_CHOICES
                     .iter()
-                    .position(|&(_, percent, _)| percent == self.config.width_percent);
+                    .position(|&(_, percent, _)| percent == config.width_percent);
                 let next =
                     SIZE_CHOICES[index.map_or(0, |index| (index + 1) % SIZE_CHOICES.len())].1;
-                self.config.width_percent = next;
-                self.config.height_percent = next;
+                config.width_percent = next;
+                config.height_percent = next;
             }
             GAP_PRESET => {
-                self.config.gap_px = match self.config.gap_px {
+                config.gap_px = match config.gap_px {
                     0 => 12,
                     12 => 24,
                     _ => 0,
                 };
             }
             SET_GAP_0 | SET_GAP_12 | SET_GAP_24 => {
-                self.config.gap_px = match id {
+                config.gap_px = match id {
                     SET_GAP_0 => 0,
                     SET_GAP_24 => 24,
                     _ => 12,
                 };
             }
             ALWAYS_ON_TOP => {
-                self.config.always_on_top_hotkey = !self.config.always_on_top_hotkey;
+                config.always_on_top_hotkey = !config.always_on_top_hotkey;
             }
             SMART_MAXIMIZE => {
-                self.config.smart_maximize_hotkey = !self.config.smart_maximize_hotkey;
+                config.smart_maximize_hotkey = !config.smart_maximize_hotkey;
             }
             EXC_RESET => {
-                self.config.reset_exceptions();
-                self.persist_and_apply(Some(
-                    "Đã khôi phục danh sách ứng dụng ngoại lệ mặc định.".into(),
-                ));
+                config.reset_exceptions();
+                self.persist_and_apply(
+                    config,
+                    Some("Đã khôi phục danh sách ứng dụng ngoại lệ mặc định.".into()),
+                );
                 return;
             }
             EXC_CHIP_BASE..=EXC_CHIP_LAST => {
@@ -369,10 +376,7 @@ impl Panel {
                 return;
             }
             RESET => {
-                self.config = Config::default();
-                if let Some(manager) = self.manager.as_mut() {
-                    manager.unpin_all();
-                }
+                config = Config::default();
             }
             _ => {
                 let Some(&(_, percent, _)) =
@@ -380,35 +384,36 @@ impl Panel {
                 else {
                     return;
                 };
-                self.config.width_percent = percent;
-                self.config.height_percent = percent;
+                config.width_percent = percent;
+                config.height_percent = percent;
             }
         }
-        self.persist_and_apply(None);
+        if self.persist_and_apply(config, None) && id == RESET {
+            if let Some(manager) = self.manager.as_mut() {
+                manager.unpin_all();
+            }
+        }
     }
 
-    fn persist_and_apply(&mut self, custom_ok: Option<String>) {
+    fn persist_and_apply(&mut self, config: Config, custom_ok: Option<String>) -> bool {
+        if let Err(error) = window_manager::save_config(&config) {
+            self.message = format!("Không lưu được cấu hình Quản lý cửa sổ: {error}");
+            self.failed = true;
+            return false;
+        }
+        self.config = config;
         let warning = self
             .manager
             .as_mut()
             .map(|manager| manager.apply(self.config.clone()))
             .unwrap_or_default();
-        match window_manager::save_config(&self.config) {
-            Ok(()) => {
-                if warning.is_empty() {
-                    self.message = custom_ok
-                        .unwrap_or_else(|| "Đã lưu và áp dụng cài đặt Quản lý cửa sổ.".into());
-                    self.failed = false;
-                } else {
-                    self.message = warning;
-                    self.failed = true;
-                }
-            }
-            Err(error) => {
-                self.message = format!("Không lưu được cấu hình Quản lý cửa sổ: {error}");
-                self.failed = true;
-            }
-        }
+        self.failed = !warning.is_empty();
+        self.message = if self.failed {
+            warning
+        } else {
+            custom_ok.unwrap_or_else(|| "Đã lưu và áp dụng cài đặt Quản lý cửa sổ.".into())
+        };
+        true
     }
 }
 
@@ -426,7 +431,7 @@ pub(super) fn confirm_border_conflict(window: HWND, conflict: border::Conflict) 
     confirm_warning(window, title, body)
 }
 
-fn pick_executable(owner: HWND) -> Option<PathBuf> {
+pub(super) fn pick_executable(owner: HWND) -> Option<PathBuf> {
     let mut path = vec![0u16; 32768];
     let filter = w!("Ứng dụng Windows (*.exe)\0*.exe\0Tất cả tệp\0*.*\0");
     let mut options = OPENFILENAMEW {

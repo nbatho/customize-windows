@@ -32,7 +32,7 @@ cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc 
 cargo test --workspace --locked --target x86_64-pc-windows-msvc
 ```
 
-2. Mọi ca QA của chức năng đó đạt trên một bản dựng **26H2**, và các ca bắt buộc của nó đạt thêm trên một bản dựng **25H2**.
+2. Mọi ca QA của chức năng đó đạt trên một bản dựng **26H2**, chỉ lặp các ca có khác biệt đáng kể trên **25H2** theo [quy tắc chọn phiên bản](kiem-thu-qa-ba.md#chọn-phiên-bản-windows).
 3. Với chức năng ghi vào Windows: áp dụng, đọc lại giá trị thực tế, rồi khôi phục trả đúng trạng thái ban đầu, gồm cả trạng thái khóa chưa tồn tại.
 4. Đóng ứng dụng giữa lúc đang áp dụng, mở lại, khôi phục vẫn đúng. Theo [mốc khôi phục trước mọi thay đổi](./ke-hoach-trien-khai.md#mốc-khôi-phục-trước-mọi-thay-đổi) và ca RV-06, RV-15.
 5. Đổi cùng cài đặt từ Windows sau khi ứng dụng đã ghi, ứng dụng báo xung đột trước khi ghi đè.
@@ -84,7 +84,7 @@ Không phải chức năng, nhưng chặn toàn bộ hàng đợi. Máy làm vi�
 | 10 | Hình nền động | Tiến trình kết xuất riêng gắn `WorkerW`, Media Foundation | WP phần động | `qa/hinh-nen-dong` |
 | 11 | Chế độ Desktop | Nhiều hệ thống con cùng lúc: AppBar, Core Audio, WinRT media, GDI+ | DT-01 đến DT-10 | `qa/che-do-desktop` |
 | 12 | Taskbar nâng cao, hiệu ứng nền | Can thiệp bề mặt XAML của Taskbar, phụ thuộc bản dựng | TA-01 đến TA-08 | `qa/taskbar-nang-cao` |
-| 13 | Preset File Explorer | Mod phụ thuộc bản dựng, rủi ro cao nhất, cần máy ảo có snapshot | EX-01 đến EX-16 | `qa/preset-explorer` |
+| 13 | Khôi phục mốc Explorer cũ | Thử với hồ sơ từ bản cũ trong máy ảo có snapshot | BA-04, FE-01, FE-02, PR-01 | `qa/restore-legacy-explorer` |
 
 Ranh giới quan trọng: **chức năng 1 đến 3 không ghi gì vào Windows**, nên mục 3 đến 5 của cổng chung là Không áp dụng. Từ chức năng 4 trở đi, cổng áp dụng đủ tám mục. Chức năng 12 và 13 còn phải chạy trên máy ảo có snapshot theo [prompt kiểm thử trên máy ảo](./prompt-kiem-thu-may-ao.md).
 
@@ -126,7 +126,7 @@ Trong kho CustomizeWindows, chạy bộ ca SN-01 đến SN-04 cho các lối m�
 
 Yêu cầu:
 - Chạy SN-01 đến SN-04 theo mô tả trong docs/plans/kiem-thu-qa-ba.md mục "Start và Trung tâm thông báo".
-- Kiểm tra từng URI ms-settings mở đúng trang trên 26H2 và 25H2.
+- Kiểm tra từng URI ms-settings mở đúng trang trên 26H2. Chỉ thử thêm 25H2 với URI phụ thuộc phiên bản.
 - Thử trường hợp URI không mở được, ví dụ chính sách chặn hoặc bản dựng không có trang đó. Giao diện phải nêu lý do, không được im lặng hay báo thành công.
 - Xác nhận ứng dụng không ghi bất kỳ giá trị Registry nào trong chức năng này. Nếu có, đó là lỗi, báo lại trước khi sửa.
 - Không thêm crate. Không thêm URI nào ngoài danh sách đã có trong mã nguồn.
@@ -234,7 +234,7 @@ Bối cảnh: năm tùy chọn gồm căn nút TaskbarAl, gộp nút TaskbarGlom
 
 Yêu cầu:
 - Chạy TS-01 đến TS-10 theo mục "Năm tùy chọn Taskbar của bản đầu", và RV-01 đến RV-16 theo mục "Khôi phục và lỗi giữa chừng" trong docs/plans/kiem-thu-qa-ba.md.
-- TS-01, TS-02 và TS-07 phải đạt trên một bản dựng của 25H2 và một của 26H2. Ghi rõ số bản dựng từng lượt.
+- TS-01, TS-02 và TS-07 phải đạt trên 26H2. Chỉ chạy lại ca phụ thuộc phiên bản trên 25H2. Ghi rõ số bản dựng từng lượt.
 - Mỗi mục: đọc, lưu mốc, ghi, đọc lại xác minh, rồi khôi phục. Mục bị khóa bởi chính sách, lỗi, hoặc thiếu bằng chứng phải báo riêng từng mục.
 - Chạy TS-09 bằng cách giả lập bộ chuyển báo ghi thành công nhưng đọc lại giữ giá trị cũ, cho một mục bool và một mục nhiều giá trị. Ứng dụng phải báo mục đó chưa đạt và không đánh dấu lượt áp dụng là thành công.
 - Kiểm tra đọc được mốc CWT1 cũ bằng định dạng CWT2, và khôi phục từ mốc cũ đó.
@@ -265,7 +265,7 @@ Yêu cầu:
 - Đo ba cấu hình trên cùng phần cứng, màn hình và chuột: KDE Plasma 6 tự ẩn, Windows tự ẩn mặc định, và Windows bật Hiện nhanh. Ít nhất 30 lượt mỗi cấu hình, sau khi taskbar đã ẩn ổn định.
 - Hai mốc: phản hồi đầu tiên tính từ lúc con trỏ chạm cạnh đến khung hình đầu tiên có chuyển động; sẵn sàng thao tác tính từ cùng thời điểm đến khi taskbar hiện đầy đủ và nút thử nhận được cú bấm.
 - Lấy p95 cho cả hai mốc. Ghi phiên bản Plasma, chế độ tự ẩn, cài đặt hoạt ảnh và tần số màn hình.
-- Đo thêm trên ít nhất một bản dựng 25H2.
+- Chỉ đo thêm trên 25H2 nếu mở hỗ trợ cho bản dựng đó.
 - Chạy TB-13 đến TB-21: hai màn hình, DPI khác nhau, rê vào rồi rời cạnh nhanh, Snap, và ứng dụng toàn màn hình. Tìm hiện nhầm, nhấp nháy và ảnh hưởng vùng làm việc.
 - Chạy TB-17 đo hồi quy RAM và CPU khi bật Hiện nhanh.
 - Chạy TB-04: mô phỏng bộ chuyển báo đã nhận lệnh nhưng trạng thái đọc lại giữ nguyên. Ứng dụng phải báo thao tác chưa đạt.
@@ -291,7 +291,7 @@ Bối cảnh: ngày 08/12/2026 renderer x64 đã đọc được một MP4 qua M
 Yêu cầu:
 - Chạy các ca phần động theo mô tả trong docs/plans/kiem-thu-qa-ba.md mục "Hình nền tĩnh và động".
 - Kiểm tra cả ba nguồn đã thử được: MP4 qua Media Foundation, GIF nhiều khung, và chuỗi BMP.
-- Lặp lại trên một bản dựng 25H2. Nếu Explorer không tạo WorkerW như mong đợi, ghi lại và để chức năng dùng hình nền tĩnh, không được treo.
+- Chỉ lặp lại trên 25H2 nếu cần xác nhận tích hợp WorkerW cho bản dựng đó. Nếu Explorer không tạo WorkerW như mong đợi, ghi lại và để chức năng dùng hình nền tĩnh, không được treo.
 - Xác nhận tiến trình kết xuất tắt hẳn khi tắt chức năng, khi thoát ứng dụng, và khi ứng dụng bị kết thúc đột ngột. Không để lại tiến trình mồ côi.
 - Đo riêng phần tăng RAM và CPU của tiến trình kết xuất, và phần tăng của explorer.exe nếu có.
 - Thử Explorer khởi động lại trong lúc hình nền động đang chạy. Ứng dụng phải gắn lại hoặc về hình nền tĩnh, kèm câu nêu trạng thái.
@@ -357,33 +357,9 @@ Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên
 
 **Cổng riêng.** Có danh sách bản dựng bật được, và bằng chứng mod không tự nạp lại sau khi tắt không sạch.
 
-### 13. Preset File Explorer
+### 13. Khôi phục mốc Explorer cũ
 
-Rủi ro cao nhất. Để cuối vì nếu nó phá Explorer thì mọi chức năng trước đã có bằng chứng sạch.
-
-```
-Trong kho CustomizeWindows, chạy bộ ca EX-01 đến EX-16 cho preset File Explorer, rồi sửa những lỗi tìm được.
-
-Bối cảnh: mô-đun này đang ở trạng thái chờ xác nhận bản dựng, chưa có bản dựng nào được đánh dấu đủ điều kiện. Chạy trên máy ảo Windows 11 x64 có snapshot trước khi chạy trên máy thật, theo docs/plans/prompt-kiem-thu-may-ao.md. Khôi phục snapshot giữa các lượt thử.
-
-Yêu cầu:
-- Chạy EX-01 đến EX-16 theo mô tả trong docs/plans/kiem-thu-qa-ba.md mục "Preset File Explorer". Ghi số bản dựng và bản cập nhật tích lũy từng lượt.
-- Thử đổi màu nền và đường phân cách của dải tab, thanh địa chỉ và thanh lệnh. Cột điều hướng và danh sách tệp giữ giao diện Windows.
-- Ưu tiên phần làm được qua API cửa sổ công khai, ví dụ thuộc tính cửa sổ DWM. Nếu phải tích hợp với WinUI của Explorer, giữ phần phụ thuộc bản dựng trong mô-đun riêng để có thể vô hiệu hóa độc lập.
-- Xác nhận preset hiển thị trên cửa sổ đang mở và cửa sổ mới. Bật, tắt, rồi bật lại.
-- Ctrl+L, điều hướng bằng bàn phím, dải tab và các nút lệnh vẫn hoạt động.
-- Sau khi Explorer khởi động lại, người dùng vẫn mở được ứng dụng và tắt được preset. Khởi động lại Explorer phải đưa về giao diện Windows.
-- Mốc ghi bản dựng, phiên bản mod, danh sách thay đổi và đường tắt trước lần can thiệp đầu tiên. Luôn có đường tắt qua khay, không cần cửa sổ chính.
-- Chỉ đánh dấu bản dựng đủ điều kiện sau khi kiểm thử khôi phục. Trên bản dựng chưa xác nhận hoặc khi gặp xung đột đã biết, Explorer dùng giao diện Windows.
-- Đo phần tăng RAM riêng của explorer.exe khi preset bật, mốc tham chiếu là tối đa 15 MiB.
-- Thử gỡ cài đặt ứng dụng khi preset đang bật.
-- Không thêm crate.
-- Ghi bằng chứng vào docs/plans/kiem-thu-qa-ba.md mục "Preset File Explorer", theo mẫu ở docs/plans/ke-hoach-chay-tung-chuc-nang.md, kèm số bản dựng Windows và sha commit.
-
-Chạy cargo fmt, clippy và test theo CONTRIBUTING.md. Cập nhật mục liên quan trong docs/plans/ke-hoach-trien-khai.md và docs/plans/kiem-thu-qa-ba.md nếu hành vi hoặc điều kiện hỗ trợ đổi.
-```
-
-**Cổng riêng.** Ít nhất một bản dựng mục tiêu áp dụng và khôi phục được, đây là điều kiện ra mắt của bản đầu. Nếu không bản dựng nào đạt, rút preset Explorer khỏi bản đầu và ghi lý do vào kế hoạch triển khai.
+Chạy BA-04, FE-01, FE-02 và PR-01 theo [bộ ca QA/BA](./kiem-thu-qa-ba.md#quản-lý-cửa-sổ-và-khôi-phục-explorer-cũ). Dùng hồ sơ thử có mốc do bản cũ tạo và máy ảo có snapshot. Xác minh Taskbar và Quản lý cửa sổ vẫn có thể dùng với hồ sơ cũ.
 
 ## Sau khi hết hàng đợi
 

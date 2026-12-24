@@ -1,21 +1,23 @@
 //! Instant Ctrl+K setting search index with Vietnamese diacritic-insensitive matching.
 
-use super::Page;
 use super::paint::Icon;
+use super::{
+    Page, TASKBAR_APPS_GROUP, TASKBAR_BACKGROUND_GROUP, TASKBAR_DISPLAY_GROUP, TASKBAR_DOCK_GROUP,
+    TASKBAR_MONITORS_GROUP, TASKBAR_RULES_GROUP,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActionKind {
     ToggleTaskbarAutoHide,
     ToggleTaskbarTransparency,
-    #[allow(dead_code)]
     ToggleTaskbarFastReveal,
-    #[allow(dead_code)]
     ToggleTaskbarAltTab,
     ToggleTaskbarClockSeconds,
     ToggleWmCenter,
     ToggleWmTopmost,
     ToggleWmSmartMax,
     Navigate(Page),
+    NavigateTaskbarGroup(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -32,7 +34,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Tự động ẩn Taskbar",
         subtitle: "Ẩn thanh tác vụ khi không di chuột tới cạnh màn hình.",
-        page_tag: "Taskbar  ›  Cơ bản",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
         icon: Icon::EyeOff,
         keywords: "tu an auto hide taskbar thanh tac vu",
         action: ActionKind::ToggleTaskbarAutoHide,
@@ -40,15 +42,31 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Hiệu ứng trong suốt",
         subtitle: "Bật hoặc tắt hiệu ứng kính mờ toàn hệ thống Windows.",
-        page_tag: "Taskbar  ›  Cơ bản",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
         icon: Icon::Sparkles,
         keywords: "trong suot transparency acrylic kinh mo taskbar",
         action: ActionKind::ToggleTaskbarTransparency,
     },
     Entry {
+        title: "Hiện nhanh Taskbar",
+        subtitle: "Chạm cạnh màn hình khi tự ẩn. Bấm Áp dụng để xác nhận.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::Bolt,
+        keywords: "fast reveal tu an chuot mep man hinh",
+        action: ActionKind::ToggleTaskbarFastReveal,
+    },
+    Entry {
+        title: "Hiện Taskbar sau Alt+Tab",
+        subtitle: "Hiện thanh tác vụ khi chuyển cửa sổ. Cần bật tự ẩn trước.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::Keyboard,
+        keywords: "alt tab alttab switch tu an",
+        action: ActionKind::ToggleTaskbarAltTab,
+    },
+    Entry {
         title: "Hiển thị giây đồng hồ khay",
         subtitle: "Hiện giây trên đồng hồ thanh tác vụ (ShowSecondsInSystemClock).",
-        page_tag: "Taskbar  ›  Hành vi nâng cao",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
         icon: Icon::Clock,
         keywords: "giay dong ho seconds clock khay taskbar",
         action: ActionKind::ToggleTaskbarClockSeconds,
@@ -56,7 +74,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Tự căn giữa cửa sổ mới",
         subtitle: "Tự căn giữa cửa sổ mới, với mức gần toàn màn hình 98%.",
-        page_tag: "Quản lý cửa sổ",
+        page_tag: "Trang chủ  ›  Quản lý cửa sổ",
         icon: Icon::Monitor,
         keywords: "can giua cua so window manager auto center resize",
         action: ActionKind::ToggleWmCenter,
@@ -64,7 +82,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Ghim cửa sổ nổi trên cùng",
         subtitle: "Phím tắt Ctrl+Alt+T bật/tắt Always on Top an toàn.",
-        page_tag: "Quản lý cửa sổ",
+        page_tag: "Trang chủ  ›  Quản lý cửa sổ",
         icon: Icon::Bolt,
         keywords: "ghim cua so always on top topmost ctrl alt t",
         action: ActionKind::ToggleWmTopmost,
@@ -72,31 +90,63 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Mở rộng có lề (Smart Maximize)",
         subtitle: "Phím tắt Ctrl+Alt+M phóng to cửa sổ chừa lề thoáng.",
-        page_tag: "Quản lý cửa sổ",
+        page_tag: "Trang chủ  ›  Quản lý cửa sổ",
         icon: Icon::Sparkles,
         keywords: "mo rong co le smart maximize gap ctrl alt m",
         action: ActionKind::ToggleWmSmartMax,
     },
     Entry {
-        title: "File Explorer & Biểu tượng Desktop",
-        subtitle: "Hiện tệp ẩn, đuôi tệp, chế độ thu gọn, LaunchTo This PC và ẩn icon Desktop.",
-        page_tag: "File Explorer",
-        icon: Icon::Folder,
-        keywords: "file explorer tep an duoi tep hidden compact this pc hide icons desktop",
-        action: ActionKind::Navigate(Page::Explorer),
+        title: "Hiển thị Taskbar",
+        subtitle: "Màu nhấn, hoạt ảnh, huy hiệu, Show Desktop, Aero Peek và End Task.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::Taskbar,
+        keywords: "taskbar aero peek end task show desktop mau nhan hoat anh animations badges huy hieu",
+        action: ActionKind::NavigateTaskbarGroup(TASKBAR_DISPLAY_GROUP),
     },
     Entry {
-        title: "Taskbar mở rộng (Aero Peek, End Task, Màn phụ)",
-        subtitle: "Màu nhấn Taskbar, Hoạt ảnh, Huy hiệu, Show Desktop, Đa màn hình, Jump List.",
-        page_tag: "Taskbar  ›  Mở rộng",
+        title: "Taskbar trên màn hình phụ và menu",
+        subtitle: "Chọn nút hiện trên màn hình phụ, độ trễ hình thu nhỏ và số mục Jump List.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::Monitor,
+        keywords: "man phu da man hinh multimonitor jump list thumbnail hover",
+        action: ActionKind::NavigateTaskbarGroup(TASKBAR_MONITORS_GROUP),
+    },
+    Entry {
+        title: "Quy tắc tự ẩn Taskbar",
+        subtitle: "Mở các quy tắc né cửa sổ, tự ẩn khi phóng to hoặc toàn màn hình và phím tắt tự ẩn.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::EyeOff,
+        keywords: "quy tac intelligent hide dodge fullscreen hotkey phim tat ne cua so",
+        action: ActionKind::NavigateTaskbarGroup(TASKBAR_RULES_GROUP),
+    },
+    Entry {
+        title: "Nền Taskbar theo ứng dụng",
+        subtitle: "Chọn tệp .exe để đặt mức nền và viền riêng cho ứng dụng.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::Sparkles,
+        keywords: "quy tac theo ung dung exe app rules",
+        action: ActionKind::NavigateTaskbarGroup(TASKBAR_APPS_GROUP),
+    },
+    Entry {
+        title: "Dock nổi và kích thước Taskbar",
+        subtitle: "Bo góc, chỉnh lề, chiều cao, kích thước biểu tượng và nút.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
         icon: Icon::Taskbar,
-        keywords: "taskbar aero peek end task show desktop hoat anh animations badges man hinh phu multimonitor jump list hover",
-        action: ActionKind::Navigate(Page::Taskbar),
+        keywords: "dock noi bo goc khoang cach chieu cao co icon kich thuoc bo cuc",
+        action: ActionKind::NavigateTaskbarGroup(TASKBAR_DOCK_GROUP),
+    },
+    Entry {
+        title: "Nền Taskbar trong suốt và thích ứng",
+        subtitle: "Chỉnh độ đậm nền, viền và các mức theo cửa sổ đang dùng.",
+        page_tag: "Trang chủ  ›  Thanh tác vụ",
+        icon: Icon::Sparkles,
+        keywords: "nen thanh tac vu background transparent adaptive dynamic do mo vien phong to",
+        action: ActionKind::NavigateTaskbarGroup(TASKBAR_BACKGROUND_GROUP),
     },
     Entry {
         title: "Ứng dụng ngoại lệ Quản lý cửa sổ",
         subtitle: "Thêm hoặc xóa tiến trình (.exe) bỏ qua khi tự căn giữa cửa sổ mới.",
-        page_tag: "Quản lý cửa sổ",
+        page_tag: "Trang chủ  ›  Quản lý cửa sổ",
         icon: Icon::EyeOff,
         keywords: "ngoai le excluded process window manager quan ly cua so bo qua exe",
         action: ActionKind::Navigate(Page::WindowManager),
@@ -104,7 +154,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Hồ sơ cấu hình cá nhân (Profiles)",
         subtitle: "Lưu và chuyển nhanh nhiều bộ thiết lập cục bộ an toàn qua giao dịch lưu mốc.",
-        page_tag: "Hồ sơ cá nhân",
+        page_tag: "Cài đặt  ›  Hồ sơ cá nhân",
         icon: Icon::Sparkles,
         keywords: "ho so profile preset luu chuyen bo thiet lap cuc bo",
         action: ActionKind::Navigate(Page::Profiles),
@@ -112,7 +162,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Trung tâm Khôi phục an toàn",
         subtitle: "Xem giá trị Trước / Hiện tại và hoàn tác mọi cài đặt về mốc gốc.",
-        page_tag: "An toàn  ›  Khôi phục",
+        page_tag: "Cài đặt  ›  Khôi phục",
         icon: Icon::Restore,
         keywords: "khoi phuc restore moc lich su hoan tac backup",
         action: ActionKind::Navigate(Page::Restore),
@@ -120,7 +170,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     Entry {
         title: "Cài đặt ứng dụng, Độ mờ & Chạy nền",
         subtitle: "Đổi chủ đề M3 Sáng/Tối, độ mờ cửa sổ 20–100% và hành vi khay hệ thống.",
-        page_tag: "Cài đặt ứng dụng",
+        page_tag: "Cài đặt  ›  Ứng dụng",
         icon: Icon::Settings,
         keywords: "cai dat settings do mo opacity khay tray chay nen giao dien",
         action: ActionKind::Navigate(Page::Appearance),
@@ -194,7 +244,37 @@ mod tests {
     }
 
     #[test]
+    fn reveal_actions_are_searchable_independently() {
+        for (query, action) in [
+            ("hien nhanh", ActionKind::ToggleTaskbarFastReveal),
+            ("alt tab", ActionKind::ToggleTaskbarAltTab),
+            ("Alt+Tab", ActionKind::ToggleTaskbarAltTab),
+        ] {
+            assert!(ENTRIES[filter(query)[0]].action == action);
+        }
+    }
+
+    #[test]
     fn empty_query_returns_all_entries() {
         assert_eq!(filter("   ").len(), ENTRIES.len());
+    }
+
+    #[test]
+    fn retired_pages_do_not_appear_in_search() {
+        for query in [
+            "File Explorer",
+            "LaunchTo",
+            "Ẩn biểu tượng desktop",
+            "Menu Start",
+            "Hình nền",
+            "Chủ đề Windows",
+            "Biểu tượng",
+            "Con trỏ chuột",
+            "Widget desktop",
+            "Chế độ Desktop",
+            "Đồng hồ desktop",
+        ] {
+            assert!(filter(query).is_empty(), "Unexpected results for {query}");
+        }
     }
 }

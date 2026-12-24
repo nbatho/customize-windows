@@ -126,6 +126,12 @@ impl Session {
     }
 
     fn disable(&mut self, message: &str) {
+        if let Some(reveal) = self.reveal.as_mut() {
+            if let Err(error) = reveal.stop() {
+                self.status(&format!("Chưa gỡ được đăng ký chuột: {error}"));
+                return;
+            }
+        }
         self.reveal = None;
         // SAFETY: button is the owned child window created at WM_CREATE.
         unsafe { SetWindowTextW(self.button, w!("Bật Hiện nhanh")) };
@@ -195,6 +201,10 @@ impl Session {
             return;
         }
         match reveal::after_switch(target) {
+            Ok(reveal::Attempt::AutoHideUnavailable) => {
+                self.stop_switch();
+                self.disable("Đã dừng Hiện nhanh và Alt+Tab vì tự ẩn không khả dụng.");
+            }
             Ok(attempt) if self.diagnostic_input => eprintln!("alt_tab_reveal={attempt:?}"),
             Ok(_) => {}
             Err(error) => {
@@ -207,6 +217,10 @@ impl Session {
     fn process_cursor(&mut self, diagnostic: bool) {
         if let Some(reveal) = self.reveal.as_mut() {
             match reveal.on_mouse() {
+                Ok(reveal::Attempt::AutoHideUnavailable) => {
+                    self.stop_switch();
+                    self.disable("Đã dừng Hiện nhanh và Alt+Tab vì tự ẩn không khả dụng.");
+                }
                 Ok(attempt) if diagnostic => {
                     eprintln!("edge_sample={attempt:?}");
                 }
