@@ -3,9 +3,11 @@ use super::{app_downloads, journal};
 use customize_windows_core::app_list::AppList;
 use std::fs;
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 use std::time::SystemTime;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Outcome {
@@ -96,12 +98,12 @@ fn install_command(id: &str, version: &str, target: &Path) -> io::Result<Command
 }
 
 pub(super) fn install(root: &Path, id: &str) -> io::Result<Outcome> {
+    let (dir, _lock) = journal::open_lock("apps-install.lock")?;
     if installed(id)? {
         return Ok(Outcome::AlreadyInstalled);
     }
     let version = app_downloads::resolve_package(id, true)?;
     let target = destination(root, id)?;
-    let (dir, _lock) = journal::open_lock("apps-install.lock")?;
     let history = dir.join("install-history");
     fs::create_dir_all(&history)?;
     let stamp = SystemTime::now()
@@ -111,6 +113,8 @@ pub(super) fn install(root: &Path, id: &str) -> io::Result<Outcome> {
     let record = history.join(format!("{stamp}-{id}.txt"));
     let mut cmd = install_command(id, &version, &target)?;
     run_recorded(&record, id, &version, &target, || {
+        // The destination may have appeared while the journal was being saved.
+        destination(root, id)?;
         let status = cmd.status()?;
         if !status.success() {
             return Err(io::Error::other(format!(
@@ -120,6 +124,32 @@ pub(super) fn install(root: &Path, id: &str) -> io::Result<Outcome> {
         }
         installed(id)
     })
+}
+
+fn contains_payload(target: &Path) -> io::Result<bool> {
+    // Some installers put all files under bin/. Do not follow a junction or
+    // count an empty directory, a link or a placeholder as installation proof.
+    let mut folders = vec![target.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let metadata = fs::symlink_metadata(&folder)?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        for item in fs::read_dir(folder)? {
+            let item = item?;
+            let metadata = item.metadata()?;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+            if metadata.is_file() && metadata.len() > 0 {
+                return Ok(true);
+            }
+            if metadata.is_dir() {
+                folders.push(item.path());
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn run_recorded(
@@ -141,7 +171,7 @@ fn run_recorded(
         if !present {
             return Err(io::Error::other("Chưa xác nhận đã cài"));
         }
-        if !fs::read_dir(target).is_ok_and(|mut files| matches!(files.next(), Some(Ok(_)))) {
+        if !contains_payload(target).unwrap_or(false) {
             return Err(io::Error::other("Đã cài, cần kiểm tra vị trí"));
         }
         Ok(Outcome::Installed)
@@ -225,6 +255,32 @@ mod tests {
                 .contains("state=installed")
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn empty_install_tree_requires_review_until_a_file_exists() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("cw-location-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let target = destination(&root, "Git.Git")?;
+        let record = root.join("attempt.txt");
+        let bin = target.join("bin");
+        let file = bin.join("example.exe");
+        assert!(
+            run_recorded(&record, "Git.Git", "1", &target, || {
+                fs::create_dir_all(&bin)?;
+                fs::write(&file, [])?;
+                Ok(true)
+            })
+            .is_err()
+        );
+        assert!(fs::read_to_string(&record)?.contains("state=check-required"));
+        fs::write(&file, b"sample")?;
+        assert!(contains_payload(&target)?);
+        fs::remove_file(file)?;
+        fs::remove_file(record)?;
+        fs::remove_dir(bin)?;
+        fs::remove_dir(target)?;
+        fs::remove_dir(root)
     }
 
     #[test]
