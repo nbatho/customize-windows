@@ -1,6 +1,6 @@
 //! Apartment-local Background overrides. Never change UIElement.Opacity.
 use super::*;
-use customize_windows_core::glass::Brush;
+use customize_windows_core::glass::{Brush, luminosity};
 
 const BORDER: GUID = GUID::from_u128(0xb81d1639_e911_4fd7_a4c4_b9c7f008b7fc);
 const PANEL: GUID = GUID::from_u128(0xf23d6b5d_8330_47a6_a046_25f509b25232);
@@ -12,16 +12,17 @@ fn markup(kind: Brush, tint: u8) -> String {
     if kind.acrylic() {
         // HostBackdrop resolved to its opaque fallback in Start. Backdrop is
         // what the Windhawk styling guides use to blur the desktop below these
-        // panels. Without an explicit luminosity the system adds its own on
-        // top of the chosen tint, so clear glass would never be clear.
+        // panels. A gray tint only takes color away, the brightness comes from
+        // the luminosity. Set it, or the system adds its own on top.
         // Start has no fallback color: a rejected effect stays transparent.
         let fallback = if kind == Brush::Panel {
             r#" FallbackColor="{ThemeResource SystemChromeMediumLowColor}""#
         } else {
             ""
         };
+        let own = luminosity(tint);
         format!(
-            r#"<AcrylicBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BackgroundSource="Backdrop" TintColor="{{ThemeResource SystemChromeMediumLowColor}}" TintOpacity="0.{tint:02}" TintLuminosityOpacity="0.{tint:02}"{fallback} />"#
+            r#"<AcrylicBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BackgroundSource="Backdrop" TintColor="{{ThemeResource SystemChromeMediumLowColor}}" TintOpacity="0.{tint:02}" TintLuminosityOpacity="0.{own:02}"{fallback} />"#
         )
     } else {
         r#"<SolidColorBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Color="Transparent" />"#.into()
@@ -103,12 +104,12 @@ fn start_brush_on_private_xaml() {
 #[test]
 fn start_and_quick_settings_blur_the_desktop_at_every_level() {
     for kind in [Brush::Border, Brush::Panel] {
-        for (tint, value) in [(0, "0.00"), (50, "0.50")] {
+        for (tint, value, own) in [(0, "0.00", "0.64"), (50, "0.50", "0.82")] {
             let acrylic = markup(kind, tint);
             assert!(acrylic.starts_with("<AcrylicBrush "));
             assert!(acrylic.contains(r#"BackgroundSource="Backdrop""#));
             assert!(acrylic.contains(&format!(r#" TintOpacity="{value}""#)));
-            assert!(acrylic.contains(&format!(r#" TintLuminosityOpacity="{value}""#)));
+            assert!(acrylic.contains(&format!(r#" TintLuminosityOpacity="{own}""#)));
         }
     }
     assert!(!markup(Brush::Border, 0).contains("FallbackColor="));

@@ -21,6 +21,16 @@ pub const TINTS: [u8; 6] = [0, 20, 35, 50, 65, 80];
 /// Additional Gaussian kernel radius in DIPs. Zero keeps the native material.
 pub const NOTIFICATION_RADII: [u8; 5] = [0, 12, 24, 36, 48];
 
+/// Share of the panel's own brightness, in percent, for the acrylic of Start
+/// and quick settings. File Explorer gets its material from DWM, which lets 36%
+/// of the background through (measured in GL-15) and never less brightness than
+/// that. Without this floor, black text disappears on a dark desktop.
+pub fn luminosity(tint: u8) -> u8 {
+    let tint = u32::from(tint.min(100));
+    (CLEAR + ((100 - CLEAR) * tint + 50) / 100) as u8
+}
+const CLEAR: u32 = 64;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExplorerMode {
@@ -258,6 +268,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn panel_text_stays_readable_on_any_desktop() {
+        // WCAG contrast of two grays, 0 to 255.
+        let contrast = |a: f64, b: f64| {
+            let linear = |v: f64| {
+                let v = v / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (a, b) = (linear(a) + 0.05, linear(b) + 0.05);
+            (a / b).max(b / a)
+        };
+        let mut last = 0;
+        for tint in TINTS {
+            let own = luminosity(tint);
+            assert!(own > last && own < 100, "{tint}");
+            last = own;
+            // SystemChromeMediumLowColor and the text color of both themes.
+            for (panel, text) in [(0xf2, 0.0), (0x2b, 255.0)] {
+                for desktop in [0.0, 128.0, 255.0] {
+                    let share = f64::from(own) / 100.0;
+                    let shown = f64::from(panel) * share + desktop * (1.0 - share);
+                    assert!(contrast(shown, text) > 4.4, "{tint} {panel:x} {desktop}");
+                }
+            }
+        }
+        assert_eq!(luminosity(0), 64);
     }
 
     #[test]
