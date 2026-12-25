@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use customize_windows_core::explorer_glass::{BACKDROP_BASE, Command, MAGIC, Status};
+use customize_windows_core::explorer_glass::{BACKDROP_BASE, Command, MAGIC, Status, bar_color};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -22,9 +22,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 use crate::pane::{self, Kind, Pane};
-use crate::{canvas::Canvas, guard, imports, message};
+use crate::{bar, canvas::Canvas, guard, imports, message};
 
 pub(crate) const ID: usize = 0x4357_4547;
+// Four pixels at 100% scale. A wider space is something else.
+const WIDEST: i32 = 32;
 // Read by the application to see which frames are attached.
 const ATTACHED: *const u16 = w!("CustomizeWindows.ExplorerGlass.v1");
 // Written by the application before it changes the material of a frame.
@@ -33,11 +35,21 @@ const MATERIAL: *const u16 = w!("CustomizeWindows.ExplorerBackdrop.v1");
 pub(crate) struct Frame {
     hwnd: HWND,
     tint: Cell<u8>,
+    // The command bar follows the panes.
+    bar: Cell<bool>,
+    // Background of the file list, unknown until it was painted.
+    ground: Cell<Option<u32>>,
     // First client row of the frame that shows glass. None on pages without
     // a file list or tree, such as Home.
     cut: Cell<Option<i32>>,
     // Top and bottom margin as last sent to DWM.
     margins: Cell<(i32, i32)>,
+    // The visible file list and tree.
+    panes: Cell<[HWND; 2]>,
+    // Rows between the tab's top and the panes while the command bar is clear.
+    under: Cell<Option<[i32; 2]>>,
+    // Where the space between them was during the last scan.
+    divider: Cell<Option<[i32; 4]>>,
     queued: Cell<bool>,
     captures: Cell<bool>,
     status: Cell<Status>,
@@ -86,9 +98,11 @@ fn ancestors(frame: HWND, hwnd: HWND) -> Option<Vec<String>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     List,
     Tree,
+    /// A tab, the container of everything below the title bar.
+    Tab,
     Other,
 }
 
@@ -97,6 +111,7 @@ fn classify(frame: HWND, hwnd: HWND) -> Option<(Kind, Role)> {
     if !matches!(
         kind.as_str(),
         "ShellTabWindowClass"
+            | "DUIViewWndClassName"
             | "DirectUIHWND"
             | "SysListView32"
             | "SysTreeView32"
@@ -107,13 +122,14 @@ fn classify(frame: HWND, hwnd: HWND) -> Option<(Kind, Role)> {
     }
     let ancestors = ancestors(frame, hwnd)?;
     if kind == "ShellTabWindowClass" {
-        return ancestors
-            .is_empty()
-            .then_some((Kind::Container, Role::Other));
+        return ancestors.is_empty().then_some((Kind::Container, Role::Tab));
     }
     // The tab strip and address bar above are XAML and not ours.
     if ancestors.last().map(String::as_str) != Some("ShellTabWindowClass") {
         return None;
+    }
+    if kind == "DUIViewWndClassName" {
+        return Some((Kind::Container, Role::Other));
     }
     let view = ancestors.iter().any(|name| name == "SHELLDLL_DefView");
     Some(match kind.as_str() {
@@ -123,6 +139,7 @@ fn classify(frame: HWND, hwnd: HWND) -> Option<(Kind, Role)> {
         "SysTreeView32" if ancestors.iter().any(|name| name == "NamespaceTreeControl") => {
             (Kind::Glass, Role::Tree)
         }
+        "SysHeader32" => (Kind::Plain, Role::Other),
         _ => (Kind::Glass, Role::Other),
     })
 }
@@ -130,6 +147,11 @@ fn classify(frame: HWND, hwnd: HWND) -> Option<(Kind, Role)> {
 impl Frame {
     pub fn tint(&self) -> u8 {
         self.tint.get()
+    }
+    pub fn set_ground(&self, color: u32) {
+        if self.ground.replace(Some(color)) != Some(color) && self.bar.get() {
+            self.queue_scan();
+        }
     }
     pub fn captures(&self) -> bool {
         self.captures.get()
@@ -151,6 +173,9 @@ impl Frame {
     pub fn note_opaque(&self) {
         self.note(|s| s.opaque = true);
     }
+    pub fn note_flat(&self) {
+        self.note(|s| s.flat = true);
+    }
 
     /// The first glass row in the client coordinates of one of our panes.
     pub fn cut_in(&self, pane: HWND) -> Option<i32> {
@@ -161,6 +186,33 @@ impl Frame {
         // SAFETY: Both windows belong to this thread. One point is written.
         unsafe { MapWindowPoints(self.hwnd, pane, &mut point, 1) };
         Some(point.y)
+    }
+
+    /// The bar for resizing the tree, in client coordinates of `target`. The
+    /// window that draws it is only visible there between the two panes.
+    pub fn divider_in(&self, target: HWND) -> Option<RECT> {
+        let mut found = [RECT::default(); 2];
+        for (hwnd, rect) in self.panes.get().into_iter().zip(&mut found) {
+            // SAFETY: Writes one local. Fails for a window that is gone.
+            if unsafe { GetWindowRect(hwnd, rect) } == 0 {
+                return None;
+            }
+        }
+        // The tree is on the right in mirrored layouts.
+        found.sort_by_key(|r| r.left);
+        let [a, b] = found;
+        let mut line = RECT {
+            left: a.right,
+            top: a.top.max(b.top),
+            right: b.left,
+            bottom: a.bottom.min(b.bottom),
+        };
+        if !(1..=WIDEST).contains(&(line.right - line.left)) || line.top >= line.bottom {
+            return None;
+        }
+        // SAFETY: A RECT is two points. Mirrored windows swap them as needed.
+        unsafe { MapWindowPoints(null_mut(), target, (&raw mut line).cast(), 2) };
+        Some(line)
     }
 
     pub fn queue_scan(&self) {
@@ -183,6 +235,9 @@ impl Frame {
         let mut cut: Option<i32> = None;
         let mut header = 0;
         let (mut lists, mut trees) = (0u8, 0u8);
+        let mut panes = [null_mut(); 2];
+        let mut around = Vec::new();
+        let mut containers = Vec::new();
         for child in descendants(self.hwnd) {
             let Some((kind, role)) = classify(self.hwnd, child) else {
                 continue;
@@ -190,7 +245,7 @@ impl Frame {
             unsafe {
                 let mut data = 0;
                 if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) == 0 {
-                    let pane = Rc::into_raw(Pane::new(child, kind, self.clone()));
+                    let pane = Rc::into_raw(Pane::new(child, kind, role, self.clone()));
                     if SetWindowSubclass(child, Some(pane::procedure), ID, pane as usize) == 0 {
                         drop(Rc::from_raw(pane));
                         continue;
@@ -204,24 +259,115 @@ impl Frame {
                 }
                 let mut origin = POINT::default();
                 MapWindowPoints(child, self.hwnd, &mut origin, 1);
-                if kind == Kind::Container {
+                if role == Role::Tab {
                     header = origin.y.clamp(0, client.bottom);
                 } else if role != Role::Other && (0..client.bottom).contains(&origin.y) {
                     cut = Some(cut.map_or(origin.y, |y| y.min(origin.y)));
                     if role == Role::List {
                         lists = lists.saturating_add(1);
+                        panes[0] = child;
                     } else {
                         trees = trees.saturating_add(1);
+                        panes[1] = child;
                     }
+                } else if kind == Kind::Glass && role == Role::Other {
+                    around.push(child);
+                }
+                if kind == Kind::Container {
+                    containers.push(child);
                 }
             }
         }
-        self.note(|s| (s.lists, s.trees) = (lists, trees));
+        let glass = self.show_bar();
+        let under = cut.filter(|&y| glass && header < y).map(|y| [header, y]);
+        self.under.set(under);
+        if under.is_some() {
+            // Whatever Explorer painted below the bar has to be clear as well.
+            cut = Some(header);
+        }
+        self.note(|s| (s.lists, s.trees, s.bar) = (lists, trees, glass));
         let bottom = cut.map_or(0, |y| client.bottom - y);
         let moved = self.cut.replace(cut) != cut;
         self.extend(header, bottom, false);
+        for child in containers {
+            self.clear_under(child);
+        }
+        self.panes.set(panes);
+        let place = self
+            .divider_in(self.hwnd)
+            .map(|r| [r.left, r.top, r.right, r.bottom]);
+        let shifted = self.divider.replace(place) != place;
         if moved {
             self.redraw(0);
+        } else if shifted {
+            // It was painted before we knew where it went.
+            for child in around {
+                if let Some(line) = self.divider_in(child) {
+                    // SAFETY: A window of this thread, the rectangle is copied.
+                    unsafe { InvalidateRect(child, &line, 0) };
+                }
+            }
+        }
+    }
+
+    /// Explorer fills its containers with white. GDI leaves the alpha of that
+    /// at zero and DWM adds it to the glass, so a clear bar would stay white.
+    pub fn clear_under(&self, container: HWND) {
+        let Some([top, bottom]) = self.under.get() else {
+            return;
+        };
+        let mut client = RECT::default();
+        // SAFETY: Windows of this thread. Children and siblings are clipped, so
+        // only the container's own pixels in this strip are written.
+        unsafe {
+            if GetClientRect(self.hwnd, &mut client) == 0 {
+                return;
+            }
+            let mut strip = RECT {
+                left: 0,
+                top,
+                right: client.right,
+                bottom,
+            };
+            MapWindowPoints(self.hwnd, container, (&raw mut strip).cast(), 2);
+            let dc = GetDCEx(
+                container,
+                null_mut(),
+                DCX_CACHE | DCX_CLIPCHILDREN | DCX_CLIPSIBLINGS,
+            );
+            if !dc.is_null() {
+                PatBlt(
+                    dc,
+                    strip.left,
+                    strip.top,
+                    strip.right - strip.left,
+                    strip.bottom - strip.top,
+                    BLACKNESS,
+                );
+                ReleaseDC(container, dc);
+            }
+        }
+    }
+
+    fn show_bar(&self) -> bool {
+        if !self.bar.get() {
+            return false;
+        }
+        let tint = self.tint.get();
+        match self.ground.get() {
+            Some(ground) => bar::show(Some(bar_color(ground, tint))),
+            // Clear glass doesn't depend on the theme.
+            None if tint == 0 => bar::show(Some(0)),
+            None => false,
+        }
+    }
+
+    // Other windows of this thread may still want it.
+    fn restore_bar(&self) {
+        if self.bar.replace(false)
+            && !FRAMES.with_borrow(|frames| frames.iter().any(|f| f.bar.get()))
+        {
+            bar::show(None);
         }
     }
 
@@ -309,6 +455,8 @@ impl Frame {
     }
 
     fn release(&self, owner_lost: bool) {
+        self.under.set(None);
+        self.restore_bar();
         // SAFETY: All windows belong to this thread. Every removed subclass
         // gives back the one reference it owned.
         unsafe {
@@ -365,7 +513,17 @@ fn in_explorer() -> bool {
     })
 }
 
-pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32) {
+/// Explorer created or already had a command bar on this thread.
+pub(crate) fn bar_found() {
+    FRAMES.with_borrow(|frames| {
+        frames
+            .iter()
+            .filter(|f| f.bar.get())
+            .for_each(|f| f.queue_scan());
+    });
+}
+
+pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
     // SAFETY: Scalar queries. The hook runs on the thread that owns the frame.
     let ours = unsafe { GetWindowThreadProcessId(hwnd, null_mut()) == GetCurrentThreadId() };
     if !ours || find(hwnd).is_some() || class(hwnd) != "CabinetWClass" || !in_explorer() || !pin() {
@@ -374,7 +532,12 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32) {
     let frame = Rc::new(Frame {
         hwnd,
         tint: Cell::new(tint),
+        bar: Cell::new(with_bar),
+        ground: Cell::new(None),
         cut: Cell::new(None),
+        panes: Cell::new([null_mut(); 2]),
+        under: Cell::new(None),
+        divider: Cell::new(None),
         margins: Cell::new((0, 0)),
         queued: Cell::new(false),
         captures: Cell::new(true),
@@ -405,6 +568,9 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32) {
     }
     imports::install();
     watch(owner);
+    if with_bar {
+        bar::connect();
+    }
     frame.scan();
 }
 
@@ -476,8 +642,18 @@ unsafe extern "system" fn created(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
 
 fn command(frame: &Rc<Frame>, command: Command) -> LRESULT {
     match command {
-        Command::Attach { tint, owner } => {
+        Command::Attach {
+            tint,
+            owner,
+            bar: with_bar,
+        } => {
             watch(owner);
+            if with_bar {
+                frame.bar.set(true);
+                bar::connect();
+            } else {
+                frame.restore_bar();
+            }
             if frame.tint.replace(tint) != tint {
                 // SAFETY: Scalar property of our own on this frame.
                 unsafe { SetPropW(frame.hwnd, ATTACHED, (usize::from(tint) + 1) as _) };
@@ -514,6 +690,14 @@ unsafe extern "system" fn procedure(
         })
         .flatten()
         .unwrap_or(0);
+    }
+    if msg == WM_DESTROY {
+        // The children, XAML included, are destroyed after this message.
+        guard(|| {
+            if FRAMES.with_borrow(|frames| frames.iter().all(|f| f.hwnd == hwnd)) {
+                bar::forget();
+            }
+        });
     }
     if msg == WM_NCDESTROY {
         // SAFETY: Last message of this window. Its children are gone already.

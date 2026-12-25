@@ -1,7 +1,8 @@
 # GL-15. Loads customize_explorer_glass.dll into one new folder window, compares the
 # panes before, during and after, then takes it out again. Save your work first: a
 # fault in the DLL can restart Explorer. Use -Run to open the app afterwards with the
-# option unlocked for this Windows build and this session only.
+# option unlocked for this Windows build and this session only. GL-16 then tries the
+# command bar in the same window. Its result is only reported, the bar is optional.
 param([switch]$Run)
 $ErrorActionPreference = 'Stop'
 $target = 'x86_64-pc-windows-msvc'
@@ -63,6 +64,11 @@ try {
     $env:CW_VISUAL = '1'
     & $exe glass_native_round_trip --ignored --nocapture --test-threads=1
     $result = $LASTEXITCODE
+    $bar = $false
+    if ($result -eq 0) {
+        & $exe glass_command_bar_round_trip --ignored --nocapture --test-threads=1
+        $bar = $LASTEXITCODE -eq 0
+    }
 }
 finally {
     Remove-Item Env:CW_GLASS_TEST_HWND, Env:CW_VISUAL -ErrorAction SilentlyContinue
@@ -72,6 +78,8 @@ finally {
 }
 if ($result -ne 0) { throw 'GL-15 failed. Keep the output above.' }
 Write-Host "GL-15 passed on $build" -ForegroundColor Green
+if ($bar) { Write-Host "GL-16 passed on $build" -ForegroundColor Green }
+else { Write-Warning 'GL-16 failed. Leave the command bar option off.' }
 if ($Run) {
     $env:CUSTOMIZE_WINDOWS_EXPLORER_GLASS_LAB = $build
     Start-Process -FilePath (Join-Path $stage 'customize-windows.exe')

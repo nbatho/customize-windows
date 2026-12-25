@@ -6,31 +6,41 @@ use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 use std::rc::Rc;
 
-use customize_windows_core::glass_ink::{Backdrop, Ink, compose, opaque};
+use customize_windows_core::glass_ink::{Backdrop, Ink, clear_alpha, compose, header_rows, opaque};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
-use crate::frame::{Frame, ID};
+use crate::frame::{Frame, ID, Role};
 use crate::guard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Glass,
+    /// Column headers in a window of their own. They never contain pictures,
+    /// so their alpha says nothing.
+    Plain,
     /// Draws text outside WM_PAINT, such as the box for renaming a file. Keep
     /// it readable instead of transparent.
     Solid,
-    /// Contains panes and only reports when it is shown or moved.
+    /// Contains panes. Reports when it is shown or moved, and never leaves its
+    /// own background below a clear command bar.
     Container,
 }
+
+// A narrower strip can't show whether there are headers.
+const WIDE: usize = 32;
 
 pub(crate) struct Pane {
     hwnd: HWND,
     kind: Kind,
+    role: Role,
     frame: Rc<Frame>,
     backdrop: Cell<Backdrop>,
+    // Rows of column headers at the top of a file list, as last painted.
+    header: Cell<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,12 +97,14 @@ fn height(r: &RECT) -> i32 {
 }
 
 impl Pane {
-    pub fn new(hwnd: HWND, kind: Kind, frame: Rc<Frame>) -> Rc<Self> {
+    pub fn new(hwnd: HWND, kind: Kind, role: Role, frame: Rc<Frame>) -> Rc<Self> {
         Rc::new(Self {
             hwnd,
             kind,
+            role,
             frame,
             backdrop: Cell::default(),
+            header: Cell::new(0),
         })
     }
 
@@ -114,9 +126,17 @@ impl Pane {
         if pixels.is_empty() {
             return;
         }
-        if self.kind != Kind::Glass {
+        if self.kind == Kind::Solid {
             opaque(pixels);
             return;
+        }
+        let bounds = &RECT {
+            top: bounds.top + skip,
+            ..*bounds
+        };
+        let rows = height(bounds) as usize;
+        if self.kind == Kind::Plain {
+            clear_alpha(pixels, w, [0, w], [0, rows]);
         }
         let client = self.client();
         let area = |r: &RECT| i64::from(width(r)) * i64::from(height(r));
@@ -125,10 +145,50 @@ impl Pane {
             .get()
             .observe(pixels, area(bounds) * 2 >= area(&client));
         self.backdrop.set(backdrop);
-        if backdrop == Backdrop::Unknown {
-            self.frame.note_opaque();
+        if self.role == Role::List
+            && let Backdrop::Native(bg) | Backdrop::Flat(bg) = backdrop
+        {
+            self.frame.set_ground(bg & 0xffffff);
+        }
+        match backdrop {
+            Backdrop::Unknown => self.frame.note_opaque(),
+            Backdrop::Flat(_) => self.frame.note_flat(),
+            Backdrop::Native(_) => self.flatten(pixels, bounds),
         }
         INK.with_borrow_mut(|ink| compose(pixels, w, backdrop, self.frame.tint(), ink));
+    }
+
+    /// Explorer draws headers and the divider as opaque images. Find them by
+    /// their place, because their pixels look the same as a white thumbnail.
+    fn flatten(&self, pixels: &mut [u32], bounds: &RECT) {
+        let w = width(bounds) as usize;
+        match self.role {
+            Role::List => {
+                if bounds.left <= 0 && bounds.top <= 0 && w >= WIDE {
+                    let found = header_rows(pixels, w);
+                    // It may continue below a paint of the headers alone.
+                    let cropped = found == height(bounds) as usize;
+                    let known = if cropped { self.header.get() } else { 0 };
+                    self.header.set(found.max(known));
+                }
+                // A row under the pointer is painted without the corner.
+                let rows = self.header.get().saturating_sub(bounds.top.max(0) as usize);
+                clear_alpha(pixels, w, [0, w], [0, rows]);
+            }
+            Role::Other if self.kind == Kind::Glass => {
+                let Some(line) = self.frame.divider_in(self.hwnd) else {
+                    return;
+                };
+                let inside = |v: i32, from: i32| (v - from).max(0) as usize;
+                clear_alpha(
+                    pixels,
+                    w,
+                    [line.left, line.right].map(|x| inside(x, bounds.left)),
+                    [line.top, line.bottom].map(|y| inside(y, bounds.top)),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// Reads back what is on the window inside `region`, or all of the client.
@@ -213,7 +273,7 @@ impl Paint {
         let mut canvas = Canvas::take(w, h)?;
         match self.pane.backdrop.get() {
             // A control may leave parts of its background to the erase above.
-            Backdrop::Native(bg) if self.pane.kind == Kind::Glass => canvas.pixels(h).fill(bg),
+            Backdrop::Native(bg) if self.pane.kind != Kind::Solid => canvas.pixels(h).fill(bg),
             // SAFETY: Same-thread DCs, copies the area that is about to be
             // painted, including anything already erased.
             _ => unsafe {
@@ -383,6 +443,11 @@ pub(crate) unsafe extern "system" fn procedure(
                     });
                 }
             }
+            result
+        }
+        WM_ERASEBKGND | WM_PAINT if pane.kind == Kind::Container => {
+            let result = default();
+            guard(|| pane.frame.clear_under(hwnd));
             result
         }
         WM_ERASEBKGND => {

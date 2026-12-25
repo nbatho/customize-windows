@@ -35,6 +35,8 @@ pub(super) struct Panel {
     radius: u8,
     // Draw panes with the DLL inside Explorer on the next Apply.
     native: bool,
+    // The same DLL also clears the command bar.
+    bar: bool,
 }
 
 impl Default for Panel {
@@ -49,6 +51,7 @@ impl Default for Panel {
             tints: [saved.explorer_tint, 50, 50, saved.notification_tint],
             radius: saved.radius,
             native: false,
+            bar: false,
         }
     }
 }
@@ -100,13 +103,24 @@ impl Desktop {
             self.glass.note = "Không đọc được cấu hình kính mờ. Chọn Áp dụng để lưu lại.".into();
             return;
         };
+        // The test package starts once with the choice it has just checked.
+        let saved = if glass::native::lab_bar(self.build) {
+            let next = Preferences {
+                explorer: ExplorerMode::Bar,
+                ..saved
+            };
+            self.glass.commit(next);
+            next
+        } else {
+            saved
+        };
         let panel = &mut self.glass;
         panel.saved = saved;
         panel.tints[0] = saved.explorer_tint;
         panel.tints[3] = saved.notification_tint;
         panel.radius = saved.radius;
-        panel.native =
-            saved.explorer == ExplorerMode::Native && glass::native::supported(self.build);
+        panel.native = saved.explorer.native() && glass::native::supported(self.build);
+        panel.bar = panel.native && saved.explorer == ExplorerMode::Bar;
         if !saved.notifications && saved.explorer == ExplorerMode::Off {
             return;
         }
@@ -123,7 +137,7 @@ impl Desktop {
             // Keep the saved choice, but never load the DLL on a build that
             // hasn't been cleared for it.
             let mode = match saved.explorer {
-                ExplorerMode::Native if !panel.native => ExplorerMode::Panes,
+                mode if mode.native() && !panel.native => ExplorerMode::Panes,
                 mode => mode,
             };
             panel.note = panel
@@ -144,6 +158,7 @@ impl Desktop {
     pub(super) fn explorer_opened(&mut self, window: HWND) {
         if self.glass.frames.retire_native() {
             self.glass.native = false;
+            self.glass.bar = false;
             self.glass.commit(Preferences {
                 explorer: ExplorerMode::Panes,
                 ..self.glass.saved
@@ -258,7 +273,9 @@ impl Desktop {
         if glass::native::supported(self.build) {
             add(
                 METHOD,
-                if self.glass.native {
+                if self.glass.bar {
+                    "Vẽ  Cả thanh lệnh ▾"
+                } else if self.glass.native {
                     "Vẽ  Trong Explorer ▾"
                 } else {
                     "Vẽ  Bên ngoài ▾"
@@ -356,7 +373,11 @@ impl Desktop {
                 let mode = if id == FRAME {
                     ExplorerMode::Frame
                 } else if self.glass.native && glass::native::supported(self.build) {
-                    ExplorerMode::Native
+                    if self.glass.bar {
+                        ExplorerMode::Bar
+                    } else {
+                        ExplorerMode::Native
+                    }
                 } else {
                     ExplorerMode::Panes
                 };
@@ -433,13 +454,24 @@ impl Desktop {
                 if let Some(i) = dropdown::choose(
                     window,
                     anchor.window,
-                    ["Bên ngoài", "Trong Explorer · DLL thử nghiệm"].into_iter(),
-                    Some(usize::from(self.glass.native)),
+                    [
+                        "Bên ngoài",
+                        "Trong Explorer · DLL thử nghiệm",
+                        "Trong Explorer và thanh New, Sort, View · thử nghiệm",
+                    ]
+                    .into_iter(),
+                    Some(usize::from(self.glass.native) + usize::from(self.glass.bar)),
                     self.dark,
                     true,
                 ) {
-                    self.glass.native = i == 1;
-                    self.glass.note = "Chọn Áp dụng ở hàng này để đổi cách vẽ.".into();
+                    self.glass.native = i >= 1;
+                    self.glass.bar = i == 2;
+                    self.glass.note = if i == 2 {
+                        "Không dùng cùng File Explorer Styler hoặc ExplorerBlurMica. Bấm Áp dụng."
+                    } else {
+                        "Chọn Áp dụng ở hàng này để đổi cách vẽ."
+                    }
+                    .into();
                 }
             }
             LAST => {

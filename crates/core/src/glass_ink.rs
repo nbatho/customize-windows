@@ -69,6 +69,48 @@ pub fn opaque(pixels: &mut [u32]) {
     }
 }
 
+/// Treats a part of the pane like GDI output. Column headers and the divider
+/// between two panes are drawn as opaque images, but never contain a picture
+/// that has to stay solid. `columns` and `rows` are half-open.
+pub fn clear_alpha(pixels: &mut [u32], width: usize, columns: [usize; 2], rows: [usize; 2]) {
+    let [left, right] = columns.map(|x| x.min(width));
+    if width == 0 || left >= right {
+        return;
+    }
+    for row in pixels.chunks_exact_mut(width).take(rows[1]).skip(rows[0]) {
+        for pixel in &mut row[left..right] {
+            *pixel &= 0xffffff;
+        }
+    }
+}
+
+/// Height of the column headers of a file list, zero in the other views. The
+/// headers are the only opaque content in the top left corner. Files keep a
+/// distance from both edges. `pixels` has to start at that corner.
+pub fn header_rows(pixels: &[u32], width: usize) -> usize {
+    let opaque = |row: &[u32]| {
+        let start = row.iter().take(EDGE).position(|p| p >> 24 == 255);
+        start.is_some_and(|x| {
+            row.len() >= x + CELL && row[x..x + CELL].iter().all(|p| p >> 24 == 255)
+        })
+    };
+    if width == 0 {
+        return 0;
+    }
+    let mut rows = pixels.chunks_exact(width).map(opaque);
+    let Some(top) = rows.by_ref().take(EDGE).position(|found| found) else {
+        return 0;
+    };
+    let height = top + 1 + rows.take(HIGHEST).take_while(|&found| found).count();
+    if height < HIGHEST { height } else { 0 }
+}
+
+const EDGE: usize = 4;
+// Shorter than the space in front of the first name.
+const CELL: usize = 12;
+// Twice the height at 300% scale. Anything higher isn't a header.
+const HIGHEST: usize = 200;
+
 /// Precomputed for one background and tint.
 pub struct Ink {
     bg: u32,
@@ -76,7 +118,12 @@ pub struct Ink {
     fill: u32,
     // Smallest coverage that can turn the background into a given channel.
     cover: [[u8; 256]; 3],
+    // The row being painted, as the control drew it.
+    line: Vec<u32>,
 }
+
+// ClearType spreads one stem over about this many pixels to each side.
+const SPREAD: usize = 2;
 
 impl Ink {
     pub fn new(bg: u32, tint: u8) -> Self {
@@ -98,6 +145,7 @@ impl Ink {
             tint,
             fill: material(bg as u8, tint),
             cover,
+            line: Vec::new(),
         }
     }
 
@@ -107,6 +155,12 @@ impl Ink {
 
     /// Replaces the share of the background in one pixel with the material.
     pub fn blend(&self, pixel: u32) -> u32 {
+        self.blend_on(pixel, 0)
+    }
+
+    /// `below` is the coverage of a selection or picture that GDI text was
+    /// drawn on. GDI resets it to zero wherever a glyph touches it.
+    fn blend_on(&self, pixel: u32, below: u8) -> u32 {
         if pixel == self.bg {
             return self.fill;
         }
@@ -115,6 +169,7 @@ impl Ink {
             self.cover[0][usize::from(b)]
                 .max(self.cover[1][usize::from(g)])
                 .max(self.cover[2][usize::from(r)])
+                .max(below)
         } else {
             a
         };
@@ -132,10 +187,76 @@ impl Ink {
         u32::from_le_bytes([channel(0, b), channel(1, g), channel(2, r), alpha as u8])
     }
 
-    pub fn paint(&self, pixels: &mut [u32]) {
-        for pixel in pixels {
-            *pixel = self.blend(*pixel);
+    /// ClearType covers red, green and blue separately. A window has a single
+    /// alpha per pixel, so without this every stem keeps colored edges that
+    /// only disappear on the original background. Gives the pixel the hue of
+    /// its surroundings and keeps its strength. Evenly colored areas and gray
+    /// antialiasing don't change.
+    fn even(&self, line: &[u32], x: usize) -> u32 {
+        let bg = self.bg.to_le_bytes();
+        let distance = |pixel: u32| {
+            let p = pixel.to_le_bytes();
+            [0, 1, 2].map(|i| i32::from(p[i]) - i32::from(bg[i]))
+        };
+        let own = distance(line[x]);
+        if own[0] == own[1] && own[1] == own[2] {
+            return line[x];
         }
+        let mut around = [0; 3];
+        let end = (x + SPREAD + 1).min(line.len());
+        for &pixel in line[x.saturating_sub(SPREAD)..end]
+            .iter()
+            .filter(|&&p| p >> 24 == 0)
+        {
+            let d = distance(pixel);
+            for i in 0..3 {
+                around[i] += d[i];
+            }
+        }
+        let same_side = around.iter().all(|&d| d >= 0) || around.iter().all(|&d| d <= 0);
+        let total: i32 = around.iter().sum();
+        if !same_side || total == 0 {
+            return line[x];
+        }
+        let strength: i32 = own.iter().sum();
+        let channel = |i: usize| {
+            let d = (around[i] * strength * 2 + total.abs()) / (total * 2);
+            (i32::from(bg[i]) + d).clamp(0, 255) as u8
+        };
+        u32::from_le_bytes([channel(0), channel(1), channel(2), 0])
+    }
+
+    /// Finishes whole rows, `width` pixels each.
+    pub fn paint(&mut self, pixels: &mut [u32], width: usize) {
+        let mut line = std::mem::take(&mut self.line);
+        for row in pixels.chunks_mut(width.max(1)) {
+            line.clear();
+            line.extend_from_slice(row);
+            let mut x = 0;
+            while x < line.len() {
+                if line[x] >> 24 != 0 || line[x] == self.bg {
+                    row[x] = self.blend(line[x]);
+                    x += 1;
+                    continue;
+                }
+                // One run of GDI output, with whatever it is standing on.
+                let start = x;
+                while x < line.len() && line[x] >> 24 == 0 && line[x] != self.bg {
+                    x += 1;
+                }
+                let left = start.checked_sub(1).map_or(0, |i| line[i] >> 24);
+                let right = line.get(x).map_or(0, |p| p >> 24);
+                let below = left.min(right) as u8;
+                for i in start..x {
+                    row[i] = if below == 255 {
+                        line[i] | 0xff000000
+                    } else {
+                        self.blend_on(self.even(&line, i), below)
+                    };
+                }
+            }
+        }
+        self.line = line;
     }
 }
 
@@ -149,21 +270,21 @@ pub fn compose(
     ink: &mut Option<Ink>,
 ) {
     match backdrop {
-        Backdrop::Native(bg) => {
-            if !ink.as_ref().is_some_and(|ink| ink.matches(bg, tint)) {
-                *ink = Some(Ink::new(bg, tint));
-            }
-            if let Some(ink) = ink {
-                ink.paint(pixels);
-            }
-        }
+        Backdrop::Unknown => opaque(pixels),
         Backdrop::Flat(bg) => {
             let mask = Mask::prepare(pixels, width, bg, tint, false, true);
             if mask.and_then(|mask| mask.apply(pixels)).is_none() {
                 opaque(pixels);
             }
         }
-        Backdrop::Unknown => opaque(pixels),
+        Backdrop::Native(bg) => {
+            if !ink.as_ref().is_some_and(|ink| ink.matches(bg, tint)) {
+                *ink = Some(Ink::new(bg, tint));
+            }
+            if let Some(ink) = ink {
+                ink.paint(pixels, width);
+            }
+        }
     }
 }
 
@@ -288,5 +409,133 @@ mod tests {
         compose(&mut row, 10, Backdrop::Native(DARK), 50, &mut ink);
         assert!(row.iter().all(|&p| p == material(25, 50)));
         assert!(ink.is_some_and(|ink| ink.matches(DARK, 50) && !ink.matches(DARK, 20)));
+    }
+
+    // "N" of a column header, read from a screenshot of a real folder window.
+    const CLEARTYPE: [[u8; 3]; 8] = [
+        [255, 255, 219],
+        [172, 139, 163],
+        [159, 178, 212],
+        [212, 243, 255],
+        [255, 238, 224],
+        [212, 194, 181],
+        [102, 164, 209],
+        [249, 252, 213],
+    ];
+
+    fn row(alpha: u32) -> Vec<u32> {
+        let text = CLEARTYPE.map(|[r, g, b]| u32::from_le_bytes([b, g, r, 0]) | alpha << 24);
+        let edge = [LIGHT | alpha << 24; 8];
+        [&edge[..], &text, &edge].concat()
+    }
+
+    // Largest difference between two channels, relative to the background.
+    fn fringe(row: &[u32], behind: u32) -> i32 {
+        row.iter()
+            .map(|&p| {
+                let c = over(p, behind);
+                c.iter().max().unwrap() - c.iter().min().unwrap()
+            })
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn cleartype_loses_its_colored_edges_and_keeps_its_weight() {
+        let mut ink = Ink::new(LIGHT, 0);
+        let behind = 0x00878787;
+        let before: Vec<u32> = row(0).iter().map(|&p| ink.blend(p)).collect();
+        let mut after = row(0);
+        ink.paint(&mut after, 24);
+        let (old, new) = (fringe(&before, behind), fringe(&after, behind));
+        // The text itself is slightly blue, so some difference has to stay.
+        assert!(new * 2 < old, "fringe {old} -> {new}");
+        // Never brighter than the glass around it: that is what a halo is.
+        let glass = over(after[0], behind)[0];
+        assert!(
+            after
+                .iter()
+                .all(|&p| over(p, behind).iter().all(|&c| c <= glass + 1))
+        );
+        // On its original background the row is as dark as it was.
+        let sum = |row: &[u32]| row.iter().flat_map(|&p| over(p, LIGHT)).sum::<i32>();
+        assert!((sum(&before) - sum(&after)).abs() <= row(0).len() as i32 * 3);
+    }
+
+    #[test]
+    fn gray_edges_and_even_colors_are_not_touched_by_the_filter() {
+        for bg in [DARK, LIGHT] {
+            let mut ink = Ink::new(bg, 20);
+            let mut pixels = vec![bg; 32];
+            pixels[3..6].copy_from_slice(&[0x00909090, 0x00555555, 0x00c0c0c0]);
+            pixels[12..24].fill(0x00cce8ff);
+            let expected: Vec<u32> = pixels.iter().map(|&p| ink.blend(p)).collect();
+            ink.paint(&mut pixels, 32);
+            assert_eq!(pixels, expected);
+        }
+    }
+
+    #[test]
+    fn text_on_a_selection_does_not_punch_holes_into_it() {
+        let mut ink = Ink::new(LIGHT, 0);
+        for alpha in [255, 128] {
+            let selected = image([255, 200, 120], alpha, LIGHT);
+            let mut pixels = vec![selected; 16];
+            pixels[5..8].copy_from_slice(&[0x00a0b4c8, 0x00101010, 0x00c0d0e0]);
+            ink.paint(&mut pixels, 16);
+            assert!(
+                pixels.iter().all(|p| p >> 24 >= u32::from(alpha)),
+                "{alpha}"
+            );
+        }
+        // Only touching an icon on one side is ordinary text.
+        let mut pixels = vec![LIGHT; 16];
+        pixels[..4].fill(0xff336699);
+        pixels[4..6].fill(0x00c0c0c0);
+        ink.paint(&mut pixels, 16);
+        assert!(pixels[4] >> 24 < 80);
+    }
+
+    #[test]
+    fn opaque_headers_become_glass_while_pictures_below_stay_solid() {
+        // Four columns of free space, then cells up to half of the width.
+        let mut pixels = vec![LIGHT; 48 * 60];
+        for y in 0..20 {
+            let line = &mut pixels[y * 48..][..24];
+            line.copy_from_slice(&[[0xffffffff; 14].as_slice(), &row(255)[8..18]].concat());
+        }
+        for y in 30..46 {
+            pixels[y * 48 + 6..][..16].fill(0xffffffff);
+        }
+        let known = Backdrop::Unknown.observe(&pixels, true);
+        assert_eq!(known, Backdrop::Native(LIGHT));
+        assert_eq!(header_rows(&pixels, 48), 20);
+        clear_alpha(&mut pixels, 48, [0, 48], [0, 20]);
+        let mut ink = None;
+        compose(&mut pixels, 48, known, 0, &mut ink);
+        assert_eq!(pixels[0], material(255, 0));
+        assert_eq!(pixels[0], pixels[40]);
+        assert!(pixels[14..24].iter().any(|p| p >> 24 > 80));
+        assert!(pixels[..20 * 48].iter().all(|p| p >> 24 < 255));
+        assert_eq!(pixels[30 * 48 + 10], 0xffffffff);
+    }
+
+    #[test]
+    fn only_the_top_left_corner_counts_as_a_header() {
+        // A picture folder scrolled so that a thumbnail crosses the top edge.
+        let mut pixels = vec![LIGHT; 64 * 250];
+        for y in 0..40 {
+            pixels[y * 64 + 10..][..40].fill(0xffffffff);
+        }
+        assert_eq!(header_rows(&pixels, 64), 0);
+        // A pane without any alpha isn't one tall header.
+        pixels.fill(0xffffffff);
+        assert_eq!(header_rows(&pixels, 64), 0);
+        pixels.truncate(64 * 24);
+        assert_eq!(header_rows(&pixels, 64), 24);
+        assert_eq!(header_rows(&pixels[..8], 8), 0);
+        assert_eq!(header_rows(&[], 0), 0);
+        clear_alpha(&mut pixels, 64, [60, 90], [20, 90]);
+        assert_eq!(pixels.iter().filter(|p| **p == LIGHT).count(), 4 * 4);
     }
 }

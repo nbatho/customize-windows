@@ -188,6 +188,102 @@ impl Scene {
         samples
     }
 }
+/// Three points between the last button and Details, just above the panes.
+fn bar_points(frame: HWND) -> Vec<POINT> {
+    let mut client = RECT::default();
+    let mut top = i32::MAX;
+    // SAFETY: Geometry of the disposable frame and its children only.
+    unsafe {
+        GetClientRect(frame, &mut client);
+        for h in panes::children(frame) {
+            if panes::pane(frame, h).is_some() {
+                let mut origin = POINT::default();
+                ClientToScreen(h, &mut origin);
+                top = top.min(origin.y);
+            }
+        }
+        let mut origin = POINT::default();
+        ClientToScreen(frame, &mut origin);
+        [62, 70, 78]
+            .map(|share| POINT {
+                x: origin.x + client.right * share / 100,
+                y: top - 12,
+            })
+            .to_vec()
+    }
+}
+
+/// What is visible on the command bar. Empty if something covers the window.
+pub(super) fn bar_colors(frame: HWND) -> Vec<u32> {
+    let mut colors = Vec::new();
+    for p in bar_points(frame) {
+        // SAFETY: Reads one pixel of the screen where the frame is on top.
+        unsafe {
+            if GetAncestor(WindowFromPoint(p), GA_ROOT) != frame {
+                return Vec::new();
+            }
+            let dc = GetDC(null_mut());
+            colors.push(GetPixel(dc, p.x, p.y));
+            ReleaseDC(null_mut(), dc);
+        }
+    }
+    colors
+}
+
+/// Every window below the first of these points, with its class, place and own
+/// pixel. The pixel includes the alpha that DWM uses.
+pub(super) fn bar_layers(frame: HWND) {
+    let Some(p) = bar_points(frame).first().copied() else {
+        return;
+    };
+    for h in std::iter::once(frame).chain(panes::children(frame)) {
+        let mut r = RECT::default();
+        let mut name = [0u16; 96];
+        let mut pixel = 0u32;
+        // SAFETY: Reads one pixel per window into a local 1 x 1 bitmap.
+        unsafe {
+            if IsWindowVisible(h) == 0
+                || GetWindowRect(h, &mut r) == 0
+                || !(r.left..r.right).contains(&p.x)
+                || !(r.top..r.bottom).contains(&p.y)
+            {
+                continue;
+            }
+            let mut own = p;
+            ScreenToClient(h, &mut own);
+            let dc = GetDCEx(h, null_mut(), DCX_CACHE);
+            let mem = CreateCompatibleDC(dc);
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = 1;
+            info.bmiHeader.biHeight = -1;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if !bitmap.is_null() {
+                let old = SelectObject(mem, bitmap);
+                BitBlt(mem, 0, 0, 1, 1, dc, own.x, own.y, SRCCOPY);
+                GdiFlush();
+                pixel = bits.cast::<u32>().read();
+                SelectObject(mem, old);
+                DeleteObject(bitmap);
+            }
+            DeleteDC(mem);
+            ReleaseDC(h, dc);
+            let n = GetClassNameW(h, name.as_mut_ptr(), 96).max(0) as usize;
+            let mut origin = POINT::default();
+            ClientToScreen(frame, &mut origin);
+            eprintln!(
+                "  {} y={}..{} pixel={pixel:08x}",
+                String::from_utf16_lossy(&name[..n]),
+                r.top - origin.y,
+                r.bottom - origin.y
+            );
+        }
+    }
+}
+
 impl Drop for Scene {
     fn drop(&mut self) {
         // SAFETY: Test owns both windows on this thread.

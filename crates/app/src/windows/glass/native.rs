@@ -10,6 +10,7 @@ use windows_sys::Win32::System::Threading::*;
 
 const ATTACHED: *const u16 = w!("CustomizeWindows.ExplorerGlass.v1");
 const LAB: &str = "CUSTOMIZE_WINDOWS_EXPLORER_GLASS_LAB";
+const LAB_MODE: &str = "CUSTOMIZE_WINDOWS_EXPLORER_GLASS_LAB_MODE";
 
 // Each entry requires GL-15 on the exact build. Until then only a build named
 // in the lab variable is allowed, never by default.
@@ -26,6 +27,11 @@ pub(in crate::windows) fn supported(build: Option<WindowsBuild>) -> bool {
         })
 }
 
+/// Set together with the lab variable after GL-16 has passed on this build.
+pub(in crate::windows) fn lab_bar(build: Option<WindowsBuild>) -> bool {
+    supported(build) && std::env::var(LAB_MODE).as_deref() == Ok("bar")
+}
+
 pub(super) fn attached(frame: HWND) -> bool {
     // SAFETY: A scalar that the DLL keeps on the frame while it is attached.
     !unsafe { GetPropW(frame, ATTACHED) }.is_null()
@@ -38,7 +44,7 @@ fn message() -> u32 {
     unsafe { RegisterWindowMessageW(name.as_ptr()) }
 }
 
-fn send(frame: HWND, command: Command) -> Option<Status> {
+pub(super) fn send(frame: HWND, command: Command) -> Option<Status> {
     let mut answer = 0;
     // SAFETY: Scalars only. A hung Explorer can't hold up the interface.
     let sent = unsafe {
@@ -129,13 +135,13 @@ impl Native {
         }
     }
 
-    pub fn attach(&mut self, frame: HWND, tint: u8) -> Option<Status> {
+    pub fn attach(&mut self, frame: HWND, tint: u8, bar: bool) -> Option<Status> {
         if self.crashed() {
             return None;
         }
         // SAFETY: No parameters.
         let owner = unsafe { GetCurrentProcessId() };
-        let command = Command::Attach { tint, owner };
+        let command = Command::Attach { tint, owner, bar };
         if attached(frame) {
             return send(frame, command);
         }

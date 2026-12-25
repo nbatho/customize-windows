@@ -30,11 +30,17 @@ pub enum ExplorerMode {
     Panes,
     /// Same surfaces as Panes, drawn by our DLL inside Explorer.
     Native,
+    /// Native, and the command bar above the panes.
+    Bar,
 }
 
 impl ExplorerMode {
     pub fn panes(self) -> bool {
-        matches!(self, Self::Panes | Self::Native)
+        self == Self::Panes || self.native()
+    }
+    /// Uses the DLL inside Explorer.
+    pub fn native(self) -> bool {
+        matches!(self, Self::Native | Self::Bar)
     }
 }
 
@@ -102,6 +108,7 @@ impl Preferences {
             1 => ExplorerMode::Frame,
             2 => ExplorerMode::Panes,
             3 => ExplorerMode::Native,
+            4 => ExplorerMode::Bar,
             _ => return None,
         };
         let prefs = Self {
@@ -228,6 +235,7 @@ mod tests {
             ExplorerMode::Frame,
             ExplorerMode::Panes,
             ExplorerMode::Native,
+            ExplorerMode::Bar,
         ] {
             assert_eq!(
                 explorer.panes(),
@@ -266,7 +274,7 @@ mod tests {
         for (index, value) in [
             (0, b'X'),
             (3, b'2'),
-            (4, 4),
+            (4, 5),
             (5, 1),
             (6, 2),
             (7, 100),

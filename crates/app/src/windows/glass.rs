@@ -249,8 +249,9 @@ impl Frames {
             return None;
         }
         if self.mode.panes() && baseline(marker(frame)) == Some(DWMSBT_TABBEDWINDOW) {
-            if self.mode == ExplorerMode::Native {
-                if let Some(status) = self.native.attach(frame, self.tint) {
+            if self.mode.native() {
+                let bar = self.mode == ExplorerMode::Bar;
+                if let Some(status) = self.native.attach(frame, self.tint, bar) {
                     return Some([status.lists, status.trees].map(usize::from));
                 }
                 self.refused = true;
@@ -289,7 +290,7 @@ impl Frames {
         // Exactly one side may draw a frame. Switching the method in place
         // needs Explorer's own pixels in between.
         for frame in frames() {
-            let released = if mode == ExplorerMode::Native {
+            let released = if mode.native() {
                 native::attached(frame) || panes::restore(frame)
             } else {
                 native::detach(frame)
@@ -353,10 +354,16 @@ impl Frames {
             "Sẽ áp dụng khi cửa sổ File Explorer hiện ra.".into()
         } else if self.refused {
             "Không nạp được DLL. Đang vẽ từ bên ngoài như trước.".into()
-        } else if mode == ExplorerMode::Native {
+        } else if mode.native() {
             format!(
-                "Đã nạp DLL cho {complete} khung · {} vùng danh sách · {} thanh bên.",
-                counts[0], counts[1]
+                "Đã nạp DLL cho {complete} khung · {} vùng danh sách · {} thanh bên{}.",
+                counts[0],
+                counts[1],
+                if mode == ExplorerMode::Bar {
+                    " · đang nối thanh lệnh"
+                } else {
+                    ""
+                }
             )
         } else if mode == ExplorerMode::Panes && counts == [0, 0] {
             "Đã đổi khung. Chưa xác nhận được cả hai vùng nền.".into()
@@ -373,7 +380,7 @@ impl Frames {
     /// Explorer crashed with our DLL loaded. The caller stores the change, so
     /// the next start doesn't try it again.
     pub fn retire_native(&mut self) -> bool {
-        if self.mode != ExplorerMode::Native || !self.native.crashed() {
+        if !self.mode.native() || !self.native.crashed() {
             return false;
         }
         self.mode = ExplorerMode::Panes;
@@ -497,9 +504,11 @@ mod tests {
             if material.is_some() {
                 assert!(apply(hwnd, false));
             }
-            let status = native.attach(hwnd, tint).expect("DLL did not attach");
+            let status = native
+                .attach(hwnd, tint, false)
+                .expect("DLL did not attach");
             settle();
-            let status = native.attach(hwnd, tint).unwrap_or(status);
+            let status = native.attach(hwnd, tint, false).unwrap_or(status);
             let during = panes::lab_backgrounds(hwnd);
             eprintln!("Tint {tint}: {status:?}, panes {during:x?}");
             assert!(status.lists > 0 && status.trees > 0);
@@ -527,6 +536,62 @@ mod tests {
             assert_eq!(read(hwnd), material);
         }
         assert!(!native.crashed());
+    }
+    #[test]
+    #[ignore = "GL-16, makes the command bar of the window in CW_GLASS_TEST_HWND clear"]
+    fn glass_command_bar_round_trip() {
+        use customize_windows_core::explorer_glass::Command;
+        let hwnd = std::env::var("CW_GLASS_TEST_HWND")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap() as HWND;
+        assert!(explorer(hwnd) && !native::attached(hwnd) && marker(hwnd) == 0);
+        let material = read(hwnd);
+        let scene = std::env::var_os("CW_VISUAL").map(|_| lab::Scene::new(hwnd));
+        if scene.is_some() {
+            eprintln!("Bar before {:06x?}", lab::bar_colors(hwnd));
+        }
+        let mut native = native::Native::default();
+        assert!(material.is_none() || apply(hwnd, false));
+        let mut status = native.attach(hwnd, 0, true).expect("DLL did not attach");
+        // WinUI connects and reports its elements in the background.
+        let started = std::time::Instant::now();
+        while !status.bar && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            status = native::send(hwnd, Command::Query).expect("DLL stopped answering");
+        }
+        eprintln!("Command bar after {:?}: {status:?}", started.elapsed());
+        let found = status.bar;
+        // The pixels decide, not what the DLL believes to have done.
+        let mut clear = true;
+        if let Some(scene) = &scene {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            scene.show(0);
+            let dark = lab::bar_colors(hwnd);
+            scene.show(1);
+            let light = lab::bar_colors(hwnd);
+            eprintln!("Bar above black {dark:06x?}, above white {light:06x?}");
+            clear = !dark.is_empty()
+                && dark.len() == light.len()
+                && dark
+                    .iter()
+                    .zip(&light)
+                    .all(|(a, b)| (a & 255).abs_diff(b & 255) > 4);
+            if !clear {
+                eprintln!("Layers below the bar:");
+                lab::bar_layers(hwnd);
+            }
+        }
+        let off = native
+            .attach(hwnd, 0, false)
+            .expect("DLL stopped answering");
+        assert!(!off.bar);
+        assert!(native::detach(hwnd));
+        assert!(material.is_none() || restore(hwnd));
+        assert_eq!(read(hwnd), material);
+        assert!(!native.crashed());
+        assert!(found, "no command bar was reported");
+        assert!(clear, "the command bar is still solid");
     }
 
     #[test]

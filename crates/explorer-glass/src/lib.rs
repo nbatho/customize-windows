@@ -3,8 +3,10 @@
 //! Everything afterwards runs on that thread: subclass procedures on the frame
 //! and its panes, and two import table entries that let a paint finish in
 //! memory before it reaches the window. No Explorer code or file is modified.
+//! The command bar is optional and goes through WinUI instead, see `bar`.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
+mod bar;
 mod canvas;
 mod frame;
 mod imports;
@@ -59,10 +61,10 @@ pub unsafe extern "system" fn ExplorerGlassHook(
         let sent = unsafe { &*(lparam as *const CWPSTRUCT) };
         if sent.lParam == MAGIC
             && sent.message == message()
-            && let Some(Command::Attach { tint, owner }) = Command::decode(sent.wParam)
+            && let Some(Command::Attach { tint, owner, bar }) = Command::decode(sent.wParam)
         {
             let target: HWND = sent.hwnd;
-            guard(|| frame::attach(target, tint, owner));
+            guard(|| frame::attach(target, tint, owner, bar));
         }
     }
     // SAFETY: Forward the unchanged parameters. The handle is ignored.
