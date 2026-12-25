@@ -60,6 +60,7 @@ fn host(surface: Surface) -> io::Result<(u32, OwnedHandle)> {
 pub(in crate::windows) struct Session {
     events: Option<Arc<Events>>,
     backing: Option<notifications::Backing>,
+    dispatcher: Option<notifications::blur::Dispatcher>,
     state: State,
     pub note: &'static str,
 }
@@ -80,13 +81,20 @@ impl Session {
             State::Retry => "Thử lại",
         }
     }
-    pub fn toggle(&mut self, owner: HWND, build: Option<WindowsBuild>, surface: Surface, tint: u8) {
+    pub fn toggle(
+        &mut self,
+        owner: HWND,
+        build: Option<WindowsBuild>,
+        surface: Surface,
+        tint: u8,
+        radius: u8,
+    ) {
         if self.active() {
             self.stop();
             return;
         }
 
-        if !glass::supported(build)
+        if !glass::panel_supported(build, surface)
             || !matches!(high_contrast(), Ok(false))
             || !matches!(
                 Settings::new(build).read(Setting::Transparency),
@@ -98,12 +106,24 @@ impl Session {
             return;
         }
         if !surface.uses_xaml() {
-            self.backing = notifications::Backing::start(owner, tint);
+            if !customize_windows_core::glass::NOTIFICATION_RADII.contains(&radius) {
+                self.note = "Bán kính Win+N không hợp lệ.";
+                return;
+            }
+            if radius > 0 && self.dispatcher.is_none() {
+                self.dispatcher = notifications::blur::Dispatcher::new().ok();
+            }
+            self.backing =
+                notifications::Backing::start(owner, tint, radius, self.dispatcher.as_ref());
             if self.backing.is_some() {
                 self.state = State::On;
-                self.note = "Mở Win+N để áp dụng lớp màu riêng phía sau bảng.";
+                self.note = if radius == 0 && tint == 0 {
+                    "Giữ nguyên nền Win+N của Windows."
+                } else {
+                    "Mở Win+N để áp dụng nền riêng."
+                };
             } else {
-                self.note = "Không theo dõi được Win+N.";
+                self.note = "Không bật được nền Win+N. Thử mức Gốc.";
             }
             return;
         }
@@ -126,6 +146,11 @@ impl Session {
                 self.note = "Mở bảng trong 20 giây để nhận diện nền.";
             }
             Err(_) => self.note = "Không khởi tạo được phiên XAML.",
+        }
+    }
+    pub fn environment_changed(&self) {
+        if let Some(backing) = &self.backing {
+            backing.environment_changed();
         }
     }
     pub fn refresh_notifications(&mut self, ready: bool) {
@@ -159,7 +184,7 @@ impl Session {
         let (state, note) = match status {
             APPLIED if self.state == State::Applying => (
                 State::On,
-                "Đã xác minh nền Acrylic. Khôi phục trước khi đổi mức.",
+                "Đã xác minh cọ nền. Khôi phục trước khi đổi mức.",
             ),
             RESTORING => (State::Restoring, "Đang trả nền gốc…"),
             RESTORED => (State::Off, "Đã trả nền gốc."),
@@ -203,15 +228,24 @@ mod tests {
             _ => panic!("unknown surface"),
         };
         let build = crate::windows::reveal::windows_build().unwrap();
-        assert!(glass::supported(Some(build)) && matches!(high_contrast(), Ok(false)));
+        assert!(glass::panel_supported(Some(build), target));
+        assert!(matches!(high_contrast(), Ok(false)));
+        assert!(matches!(
+            Settings::new(Some(build)).read(Setting::Transparency),
+            Ok(Value::On)
+        ));
         let dll = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap())
             .join("x86_64-pc-windows-msvc")
-            .join("debug")
+            .join(if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            })
             .join(DLL);
         assert!(dll.is_file());
         let (pid, process) = host(target).unwrap();
         let events = Events::create().unwrap();
-        let word = target.encode(35);
+        let word = target.encode(0);
         events.levels.word().store(word, Ordering::Release);
         let (path, _guard) = checkpoint(pid, &process, word).unwrap();
         let applied = std::cell::Cell::new(false);

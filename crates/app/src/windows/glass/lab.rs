@@ -6,6 +6,50 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::SystemServices::{SS_BLACKRECT, SS_WHITERECT};
 
+#[test]
+#[ignore = "Read only frame geometry and glass markers on the test desktop"]
+fn inspect_glass_layout() {
+    for frame in frames().into_iter().filter(|h| explorer(*h) && visible(*h)) {
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        // SAFETY: Read scalar geometry of visible Explorer frames only. No
+        // titles, text, pixel data or handles are stored by this probe.
+        unsafe {
+            assert_ne!(GetClientRect(frame, &mut client), 0);
+            assert_ne!(ClientToScreen(frame, &mut origin), 0);
+            eprintln!(
+                "{} x {} backdrop={:?} saved={:?} panes={} focus={}",
+                client.right,
+                client.bottom,
+                read(frame),
+                baseline(marker(frame)),
+                panes::pending(frame),
+                GetForegroundWindow() == frame
+            );
+            for child in panes::children(frame) {
+                let mut bounds = RECT::default();
+                if IsWindowVisible(child) == 0
+                    || GetWindowRect(child, &mut bounds) == 0
+                    || (bounds.right - bounds.left < client.right / 2
+                        && panes::pane(frame, child).is_none())
+                {
+                    continue;
+                }
+                let mut buf = [0; 96];
+                let len = GetClassNameW(child, buf.as_mut_ptr(), 96);
+                eprintln!(
+                    "{} x={} y={} w={} h={}",
+                    String::from_utf16_lossy(&buf[..len.max(0) as usize]),
+                    bounds.left - origin.x,
+                    bounds.top - origin.y,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top
+                );
+            }
+        }
+    }
+}
+
 pub(super) struct Scene {
     windows: [HWND; 2],
     frame: HWND,

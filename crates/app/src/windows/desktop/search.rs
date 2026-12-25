@@ -36,7 +36,7 @@ pub(super) const ENTRIES: &[Entry] = &[
         subtitle: "Chỉ làm mờ nền, giữ nguyên nội dung cửa sổ.",
         page_tag: "Trang chủ  ›  Kính mờ",
         icon: Icon::Sparkles,
-        keywords: "acrylic glass blur win+a win+n thong bao lich cai dat nhanh thanh ben danh sach tep",
+        keywords: "acrylic glass blur win+a win+n thong bao lich ban kinh lam nhoe cai dat nhanh thanh ben danh sach tep",
         action: ActionKind::Navigate(Page::Glass),
     },
     Entry {
@@ -343,6 +343,7 @@ mod tests {
             "Menu Start",
             "Win+A",
             "Win+N",
+            "bán kính làm nhòe",
             "kinh mo nen",
         ] {
             let hits = filter(query);

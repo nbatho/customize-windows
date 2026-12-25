@@ -38,6 +38,16 @@ Trạng thái chữ ký cần là `Valid`, nhà phát hành phải khớp với 
 2. Chọn **Thoát** trong menu khay.
 3. Mở **Settings > Apps > Installed apps**, chọn **CustomizeWindows** rồi chọn **Uninstall**.
 
+### Kính mờ File Explorer và Win+N
+
+Trên Windows 11 26H2 x64 26300.9974 và 26300.10251, vào **Trang chủ → Kính mờ**. Chọn **Bật hiệu ứng** nếu công tắc Windows đang tắt. Công tắc này dùng chung với Taskbar.
+
+- Chọn **Chỉ khung** hoặc chọn **Màu** ở hàng **Danh sách tệp và thanh bên**, rồi **Áp dụng**. Chọn **Kính trong** để thấy nền phía sau rõ nhất. Cửa sổ Explorer mới tự nhận hiệu ứng. Cửa sổ đang thu nhỏ sẽ nhận hiệu ứng khi hiện lại. **Trả nền gốc** hoàn tác cả khung và hai vùng, đồng thời tắt tự áp dụng.
+- Các bảng hỗ trợ cũng có **Kính trong** ở đầu danh sách màu. Windows vẫn quyết định độ trong của nền Acrylic gốc. Với Win+N, chọn thêm bán kính nhòe nếu muốn. Kính trong kết hợp bán kính Gốc giữ nguyên hình ảnh của Windows.
+- Ở **Thông báo và lịch**, chọn **Nhòe** và **Màu**, bấm **Áp dụng** rồi nhấn Win+N. Chọn **Khôi phục** ở hàng này trước khi đổi mức. Mức **Gốc** giữ độ nhòe của Windows.
+
+Ứng dụng tự lưu các mức đã áp dụng cho Explorer và Win+N. Thu về khay để giữ hiệu ứng. Thoát hẳn sẽ trả nền gốc tạm thời. Lần mở ứng dụng tiếp theo tự bật lại hai mục đã lưu nếu hiệu ứng Windows đang bật và tương phản cao đang tắt. Chọn **Khôi phục** ở hàng Win+N hoặc **Trả nền các bảng** để bỏ tự bật Win+N. Với Start và Win+A, chọn mức màu, bấm **Áp dụng** rồi mở bảng trong 20 giây. Hai bảng này chỉ dùng trong phiên trên cả hai bản dựng.
+
 ## Dành cho người phát triển
 
 1. Cài Visual Studio hoặc Visual Studio Build Tools với workload **Desktop development with C++**, bộ công cụ MSVC x64 và Windows SDK.

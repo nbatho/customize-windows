@@ -3316,12 +3316,16 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_SETTINGCHANGE => {
+                desktop.glass.frames.watch.theme_changed();
+                desktop.glass.sessions[2].environment_changed();
                 desktop.refresh_appearance(window);
                 // SAFETY: Defer shell reads until the system broadcast returns.
                 unsafe { PostMessageW(window, REFRESH_SETTINGS, 0, 0) };
                 Some(0)
             }
             WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                desktop.glass.frames.watch.theme_changed();
+                desktop.glass.sessions[2].environment_changed();
                 desktop.refresh_appearance(window);
                 if desktop.page == Page::WindowManager {
                     // SAFETY: Defer border reads until after the system broadcast.
@@ -3338,9 +3342,7 @@ unsafe extern "system" fn window_proc(
                     desktop.glass.refresh();
                     if desktop.glass.contrast {
                         desktop.glass.stop();
-                    }
-                    if desktop.glass.contrast && desktop.glass.frames.pending {
-                        desktop.glass.note = desktop.glass.frames.run(desktop.build, false);
+                        desktop.glass.stop_explorer();
                     }
                 }
                 // SAFETY: Visibility is queried for the current window.
@@ -3507,9 +3509,17 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
+            WM_TIMER if wparam == super::glass::OPEN_TIMER => {
+                desktop.glass.frames.opened(window, desktop.build);
+                Some(0)
+            }
             WM_TIMER if wparam == panes::TIMER => {
-                desktop.glass.frames.watch.dispatch(window);
-                desktop.glass.frames.inspect();
+                if desktop.glass.frames.watch.dispatch(window) {
+                    desktop.glass.frames.inspect();
+                    if desktop.page == Page::Glass {
+                        desktop.layout(window);
+                    }
+                }
                 Some(0)
             }
             taskbar_background::UPDATE => {
@@ -3533,6 +3543,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_ENDSESSION if wparam != 0 => {
                 desktop.glass.stop();
+                desktop.glass.stop_explorer();
                 desktop.apps.stop();
                 desktop.stop_reveal_behaviors();
                 desktop.taskbar_background.stop();
@@ -3650,6 +3661,8 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_DISPLAYCHANGE => {
+                desktop.glass.frames.watch.display_changed();
+                desktop.glass.sessions[2].environment_changed();
                 desktop.fast.reset_contact();
                 desktop.taskbar_background.recheck();
                 desktop.reconcile_advanced(window);
@@ -3812,9 +3825,7 @@ unsafe extern "system" fn window_proc(
                 if desktop.transparency.session.active() {
                     desktop.transparency.session.stop();
                 }
-                if desktop.glass.frames.pending {
-                    desktop.glass.frames.run(desktop.build, false);
-                }
+                desktop.glass.stop_explorer();
                 desktop.window_manager.detach();
                 desktop.tray_icon(window, false);
                 // SAFETY: Release the owned background brush for EDIT controls before exit.
@@ -4200,6 +4211,13 @@ fn run_window() -> io::Result<()> {
         }
         ShowWindow(window, SW_SHOWNORMAL);
         SetActiveWindow(window);
+        // WM_CREATE has loaded the actual Windows settings. Resume once,
+        // after a successful launch, never on a tray reveal or tab change.
+        DESKTOP.with_borrow_mut(|slot| {
+            if let Some(desktop) = slot.as_mut() {
+                desktop.resume_glass(window);
+            }
+        });
         loop {
             let mut message = MSG::default();
             match GetMessageW(&mut message, null_mut(), 0, 0) {

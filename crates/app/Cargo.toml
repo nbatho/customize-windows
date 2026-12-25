@@ -13,6 +13,17 @@ crate-type = ["cdylib"]
 customize-windows-core = { path = "../core" }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows-core = "0.61.2"
+windows-numerics = "0.2"
+windows = { version = "0.61.3", features = [
+    "Foundation",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition_Desktop",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

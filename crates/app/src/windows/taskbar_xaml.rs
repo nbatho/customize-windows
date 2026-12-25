@@ -280,7 +280,7 @@ struct Layer {
 
 impl Layer {
     fn apply(&mut self, levels: Option<[u8; 2]>) -> bool {
-        if let Some(background) = &self.background {
+        if let Some(background) = &mut self.background {
             return background.apply();
         }
         let opacity = levels.map(|pair| pair[usize::from(self.role == Role::Stroke)]);
@@ -288,11 +288,37 @@ impl Layer {
     }
 
     fn restore(&mut self) -> bool {
-        if let Some(background) = &self.background {
+        if let Some(background) = &mut self.background {
             return background.restore();
         }
         Property::restore_all(&mut self.properties)
     }
+}
+
+// Start may add its overlay before the main Border, or keep it alive while
+// replacing the Border. Only clear overlays in this session and apartment
+// after reading back a live main brush. Keep their original local values.
+fn sync_start_overlays(layers: &mut HashMap<u64, Layer>, events: &Arc<Events>) -> bool {
+    let ready = layers.values().any(|layer| {
+        Arc::ptr_eq(&layer.events, events)
+            && layer.role == Role::Glass(Brush::Border)
+            && layer
+                .background
+                .as_ref()
+                .is_some_and(|brush| brush.installed())
+    });
+    layers
+        .values_mut()
+        .filter(|layer| {
+            Arc::ptr_eq(&layer.events, events) && layer.role == Role::Glass(Brush::ClearBorder)
+        })
+        .all(|overlay| {
+            if ready {
+                overlay.apply(None)
+            } else {
+                overlay.restore()
+            }
+        })
 }
 
 thread_local! {
@@ -585,6 +611,11 @@ unsafe extern "system" fn change(
                     if previous.restore() {
                         watcher.mailboxes.count(previous.role).fetch_sub(1, Relaxed);
                         baselines.remove(&element.id);
+                        if matches!(watcher.events.glass, Some((Surface::Start, _)))
+                            && !sync_start_overlays(&mut baselines, &watcher.events)
+                        {
+                            signal(&watcher.events.failed);
+                        }
                     } else {
                         signal(&watcher.events.failed);
                     }
@@ -621,7 +652,8 @@ unsafe extern "system" fn change(
         };
         // An overlay must never be cleared by itself if the platform
         // skipped or rejected the main Acrylic background.
-        if (!brush.acrylic() || name.is("MediaTransportControlsRegion"))
+        if surface != Surface::Start
+            && (!brush.acrylic() || name.is("MediaTransportControlsRegion"))
             && (!signaled(&watcher.events.ready) || watcher.mailboxes.acrylic.load(Relaxed) == 0)
         {
             return S_OK;
@@ -735,7 +767,11 @@ unsafe extern "system" fn change(
             role,
         });
         watcher.mailboxes.count(role).fetch_add(1, Relaxed);
-        if !layer.apply(levels) {
+        let start = matches!(watcher.events.glass, Some((Surface::Start, _)));
+        let deferred = start && role == Role::Glass(Brush::ClearBorder);
+        if (!deferred && !layer.apply(levels))
+            || (start && !sync_start_overlays(&mut baselines, &watcher.events))
+        {
             signal(&watcher.events.failed);
         } else if matches!(role,Role::Glass(kind) if kind.acrylic()) {
             signal(&watcher.events.ready);

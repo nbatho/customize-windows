@@ -100,8 +100,15 @@ pub(super) fn regions(h: HWND) -> Option<Vec<RECT>> {
             }
             child = Reference::query(|out| next(walker.0, item.0, out));
         }
-        (result.len() <= 2).then_some(result)
+        ordered(result)
     }
+}
+fn ordered(mut rects: Vec<RECT>) -> Option<Vec<RECT>> {
+    // UI Automation can report both the old and incoming card during an
+    // animation. Never stack two tints or cover the gap between cards.
+    rects.sort_unstable_by_key(|r| r.top);
+    ((1..=2).contains(&rects.len()) && rects.windows(2).all(|pair| pair[0].bottom <= pair[1].top))
+        .then_some(rects)
 }
 fn inside(frame: &RECT, r: &RECT) -> bool {
     r.left >= frame.left
@@ -129,6 +136,16 @@ mod tests {
             bottom: 1036,
         };
         assert!(inside(&frame, &card));
+        let upper = RECT {
+            top: 12,
+            bottom: 570,
+            ..card
+        };
+        assert!(ordered(vec![]).is_none());
+        assert!(ordered(vec![card, card]).is_none());
+        assert!(ordered(vec![upper, card, card]).is_none());
+        assert_eq!(ordered(vec![card, upper]).unwrap()[0].top, 12);
+        assert!(ordered(vec![upper, RECT { top: 569, ..card }]).is_none());
         assert!(!inside(&frame, &RECT::default()));
         assert!(!inside(
             &frame,

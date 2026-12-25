@@ -1,10 +1,12 @@
 use super::{Action, Desktop, Rect, Setting, Style, Surface, Value, dropdown};
 use crate::windows::{
-    glass::{self, Frames},
+    glass::{self, Frames, preferences},
     registry::high_contrast,
     taskbar_background::shell_glass::Session,
 };
-use customize_windows_core::glass::{Surface as Target, TINTS};
+use customize_windows_core::glass::{
+    ExplorerMode, NOTIFICATION_RADII, Preferences, Surface as Target, TINTS,
+};
 use std::borrow::Cow;
 use windows_sys::Win32::Foundation::HWND;
 
@@ -19,29 +21,61 @@ const TINT: usize = FIRST + 5;
 const LAST_TINT: usize = TINT + 3;
 const TOGGLE: usize = TINT + 4;
 const LAST_PANEL: usize = TOGGLE + 2;
-pub(super) const LAST: usize = TOGGLE + 3;
+const RADIUS: usize = TOGGLE + 3;
+pub(super) const LAST: usize = RADIUS + 1;
 
 pub(super) struct Panel {
     pub frames: Frames,
     pub note: String,
     pub contrast: bool,
     pub sessions: [Session; 3],
+    saved: Preferences,
     tints: [u8; 4],
+    radius: u8,
 }
 
 impl Default for Panel {
     fn default() -> Self {
+        let saved = Preferences::default();
         Self {
             frames: Frames::default(),
             note: String::new(),
             contrast: false,
             sessions: Default::default(),
-            tints: [50, 50, 50, 65],
+            saved,
+            tints: [saved.explorer_tint, 50, 50, saved.notification_tint],
+            radius: saved.radius,
         }
     }
 }
 
 impl Panel {
+    fn commit(&mut self, next: Preferences) {
+        if self.saved == next {
+            return;
+        }
+        if preferences::save(next).is_ok() {
+            self.saved = next;
+        } else {
+            self.note = "Không lưu được kính mờ. Lần mở sau có thể dùng cấu hình cũ.".into();
+        }
+    }
+
+    fn disable_notifications(&mut self) {
+        self.sessions[2].stop();
+        self.note.clear();
+        self.commit(Preferences {
+            notifications: false,
+            ..self.saved
+        });
+    }
+
+    pub fn stop_explorer(&mut self) {
+        if self.frames.pending {
+            self.note = self.frames.disable();
+        }
+    }
+
     pub fn refresh(&mut self) {
         self.contrast = !matches!(high_contrast(), Ok(false));
         self.frames.inspect();
@@ -57,14 +91,51 @@ impl Panel {
 }
 
 impl Desktop {
+    pub(super) fn resume_glass(&mut self, window: HWND) {
+        let Ok(saved) = preferences::load() else {
+            self.glass.note = "Không đọc được cấu hình kính mờ. Chọn Áp dụng để lưu lại.".into();
+            return;
+        };
+        let panel = &mut self.glass;
+        panel.saved = saved;
+        panel.tints[0] = saved.explorer_tint;
+        panel.tints[3] = saved.notification_tint;
+        panel.radius = saved.radius;
+        if !saved.notifications && saved.explorer == ExplorerMode::Off {
+            return;
+        }
+        panel.refresh();
+        if panel.contrast
+            || !self.taskbar.available(Setting::Transparency)
+            || self.taskbar.value(Setting::Transparency) != Some(Value::On)
+            || self.taskbar.changed(Setting::Transparency)
+        {
+            panel.note = "Đã giữ cấu hình. Kiểm tra hiệu ứng Windows và tương phản cao.".into();
+            return;
+        }
+        if saved.explorer != ExplorerMode::Off {
+            panel.note =
+                panel
+                    .frames
+                    .resume(window, self.build, saved.explorer, saved.explorer_tint);
+        }
+        if saved.notifications && !panel.sessions[2].active() {
+            panel.sessions[2].toggle(
+                window,
+                self.build,
+                Target::Notifications,
+                saved.notification_tint,
+                saved.radius,
+            );
+        }
+    }
+
     pub(super) fn reconcile_glass(&mut self) {
         if !self.taskbar.changed(Setting::Transparency)
             && self.taskbar.value(Setting::Transparency) != Some(Value::On)
         {
             self.glass.stop();
-            if self.glass.frames.pending {
-                self.glass.note = self.glass.frames.run(self.build, false);
-            }
+            self.glass.stop_explorer();
         }
     }
     pub(super) fn glass_controls(
@@ -79,7 +150,8 @@ impl Desktop {
         let available =
             !self.busy() && self.taskbar.available(setting) && !self.taskbar.changed(setting);
         let on = self.taskbar.value(setting) == Some(Value::On);
-        let supported = available && on && !self.glass.contrast && glass::supported(self.build);
+        let ready = available && on && !self.glass.contrast;
+        let explorer = ready && glass::explorer_supported(self.build);
         let normal = Style::Outlined(Surface::Card);
         let action = Style::Tonal(Surface::Card);
         add(
@@ -106,21 +178,21 @@ impl Desktop {
             "Chỉ khung".into(),
             Rect(right - 276, 242, 124, 34),
             action,
-            supported && !self.glass.frames.pending,
+            explorer && !self.glass.frames.pending,
         );
         add(
             UNDO_FRAME,
             "Trả nền gốc".into(),
             Rect(right - 142, 242, 122, 34),
             normal,
-            self.glass.frames.pending,
+            self.glass.frames.pending || self.glass.saved.explorer != ExplorerMode::Off,
         );
         add(
             PANES,
             "Áp dụng".into(),
             Rect(right - 142, 303, 122, 34),
             action,
-            supported,
+            explorer,
         );
         for (i, tint) in self.glass.tints.iter().enumerate() {
             let top = if i == 0 {
@@ -129,10 +201,19 @@ impl Desktop {
                 389 + (i as i32 - 1) * 70
             };
 
+            let supported = if i == 0 {
+                explorer
+            } else {
+                ready && glass::panel_supported(self.build, Target::ALL[i - 1])
+            };
             let active = i > 0 && self.glass.sessions[i - 1].active();
             add(
                 TINT + i,
-                format!("Màu  {tint}%   ▾").into(),
+                if *tint == 0 {
+                    "Kính trong  ▾".into()
+                } else {
+                    format!("Màu  {tint}%   ▾").into()
+                },
                 Rect(right - 276, top, 124, 34),
                 normal,
                 supported && !active,
@@ -148,10 +229,28 @@ impl Desktop {
                 );
             }
         }
-        if self.glass.active() {
+        add(
+            RADIUS,
+            if self.glass.radius == 0 {
+                "Nhòe  Gốc   ▾".into()
+            } else {
+                format!("Nhòe  {} DIP   ▾", self.glass.radius).into()
+            },
+            Rect(right - 430, 529, 144, 34),
+            normal,
+            ready
+                && glass::panel_supported(self.build, Target::Notifications)
+                && !self.glass.sessions[2].active(),
+        );
+        if self.glass.active() || self.glass.saved.notifications {
             add(
                 LAST,
-                "Trả nền các bảng".into(),
+                if !self.glass.active() {
+                    "Tắt tự bật Win+N"
+                } else {
+                    "Trả nền các bảng"
+                }
+                .into(),
                 Rect(right - 170, y, 170, 32),
                 Style::Outlined(Surface::Footer),
                 true,
@@ -172,7 +271,7 @@ impl Desktop {
         if self.taskbar.busy() {
             return "Windows đang xử lý…";
         }
-        if !glass::supported(self.build) {
+        if !glass::explorer_supported(self.build) {
             return "Bản dựng này chỉ hỗ trợ công tắc chung của Windows.";
         }
         "Dùng chung với Taskbar. Bật trước khi chỉnh từng vùng bên dưới."
@@ -206,10 +305,34 @@ impl Desktop {
                     .unwrap_or(&self.taskbar.feedback)
                     .clone();
             }
-            FRAME | UNDO_FRAME | PANES => {
-                let panes = (id == PANES).then_some((window, self.glass.tints[0]));
-                self.glass.note = self.glass.frames.set(self.build, id != UNDO_FRAME, panes);
+            UNDO_FRAME => {
+                self.glass.note = self.glass.frames.disable();
+                self.glass.commit(Preferences {
+                    explorer: ExplorerMode::Off,
+                    ..self.glass.saved
+                });
             }
+            FRAME | PANES => {
+                let mode = if id == FRAME {
+                    ExplorerMode::Frame
+                } else {
+                    ExplorerMode::Panes
+                };
+                let tint = self.glass.tints[0];
+                match self.glass.frames.enable(window, self.build, mode, tint) {
+                    Ok(note) => {
+                        self.glass.note = note;
+                        let mut next = self.glass.saved;
+                        next.explorer = mode;
+                        if mode == ExplorerMode::Panes {
+                            next.explorer_tint = tint;
+                        }
+                        self.glass.commit(next);
+                    }
+                    Err(note) => self.glass.note = note.into(),
+                }
+            }
+            LAST_PANEL if self.glass.sessions[2].active() => self.glass.disable_notifications(),
             TOGGLE..=LAST_PANEL => {
                 let i = id - TOGGLE;
 
@@ -218,16 +341,37 @@ impl Desktop {
                     self.build,
                     Target::ALL[i],
                     self.glass.tints[i + 1],
+                    self.glass.radius,
                 );
                 self.glass.note.clear();
+                if Target::ALL[i] == Target::Notifications && self.glass.sessions[i].active() {
+                    self.glass.commit(Preferences {
+                        notifications: true,
+                        notification_tint: self.glass.tints[i + 1],
+                        radius: self.glass.radius,
+                        ..self.glass.saved
+                    });
+                }
             }
-            TINT..=LAST_TINT => {
+            RADIUS | TINT..=LAST_TINT => {
                 let Some(anchor) = self.buttons.iter().find(|b| b.id == id) else {
                     return;
                 };
-                let value = &mut self.glass.tints[id - TINT];
-                let labels = TINTS.map(|n| format!("{n}%"));
-                let checked = TINTS.iter().position(|t| t == value);
+                let (value, choices): (&mut u8, &[u8]) = if id == RADIUS {
+                    (&mut self.glass.radius, &NOTIFICATION_RADII)
+                } else {
+                    (&mut self.glass.tints[id - TINT], &TINTS)
+                };
+                let labels: Vec<String> = choices
+                    .iter()
+                    .map(|&n| match (id, n) {
+                        (RADIUS, 0) => "Gốc Windows".into(),
+                        (RADIUS, _) => format!("+{n} DIP"),
+                        (_, 0) => "Kính trong".into(),
+                        _ => format!("{n}%"),
+                    })
+                    .collect();
+                let checked = choices.iter().position(|t| t == value);
                 if let Some(i) = dropdown::choose(
                     window,
                     anchor.window,
@@ -236,11 +380,15 @@ impl Desktop {
                     self.dark,
                     true,
                 ) {
-                    *value = TINTS[i];
-                    self.glass.note = "Chọn Áp dụng ở hàng tương ứng để dùng mức màu mới.".into();
+                    *value = choices[i];
+                    self.glass.note = "Chọn Áp dụng ở hàng tương ứng để dùng mức mới.".into();
                 }
             }
-            _ => self.glass.stop(),
+            LAST => {
+                self.glass.disable_notifications();
+                self.glass.stop();
+            }
+            _ => return,
         }
         self.layout(window);
     }

@@ -8,15 +8,31 @@ const CONTROL: GUID = GUID::from_u128(0x473b305b_877d_4c35_8fca_46a05f96607a);
 const BRUSH: GUID = GUID::from_u128(0x8806a321_1e06_422c_a1cc_01696559e021);
 const READER: GUID = GUID::from_u128(0x9891c6bd_534f_4955_b85a_8a8dc0dca602);
 
-fn create(kind: Brush, tint: u8) -> Option<Ptr> {
-    let factory = activation_factory("Windows.UI.Xaml.Markup.XamlReader", &READER)?;
-    let markup = if kind.acrylic() {
+fn markup(kind: Brush, tint: u8) -> String {
+    if kind == Brush::Border {
+        // In Start an additional HostBackdrop AcrylicBrush may resolve to
+        // its opaque fallback. Tint the background brush alone, never the
+        // element or its children.
+        format!(
+            r#"<SolidColorBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Color="{{ThemeResource SystemChromeMediumLowColor}}" Opacity="0.{tint:02}" />"#
+        )
+    } else if kind == Brush::Panel {
         format!(
             r#"<AcrylicBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BackgroundSource="HostBackdrop" TintColor="{{ThemeResource SystemChromeMediumLowColor}}" TintOpacity="0.{tint:02}" FallbackColor="{{ThemeResource SystemChromeMediumLowColor}}" />"#
         )
     } else {
         r#"<SolidColorBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Color="Transparent" />"#.into()
-    };
+    }
+}
+
+fn create(kind: Brush, tint: u8) -> Option<Ptr> {
+    let brush = load_markup(&markup(kind, tint))?;
+    brush.query(&BRUSH)?;
+    Some(brush)
+}
+
+fn load_markup(markup: &str) -> Option<Ptr> {
+    let factory = activation_factory("Windows.UI.Xaml.Markup.XamlReader", &READER)?;
     let units: Vec<_> = markup.encode_utf16().collect();
     let mut text = null_mut();
     // SAFETY: IXamlReaderStatics.Load slot 6 consumes a borrowed HSTRING and
@@ -33,10 +49,62 @@ fn create(kind: Brush, tint: u8) -> Option<Ptr> {
             factory.slot(6);
         let instance = com_out(|out| load(factory.raw(), text, out));
         WindowsDeleteString(text);
-        let brush = instance?;
-        brush.query(&BRUSH)?;
-        Some(brush)
+        instance
     }
+}
+
+#[test]
+#[ignore = "Windows 11 private XAML STA, use tools/test-start-glass.ps1 for the test manifest"]
+fn start_brush_on_private_xaml() {
+    use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
+    const MANAGER: GUID = GUID::from_u128(0x28258a12_7d82_505b_b210_712b04a58882);
+    const CLOSABLE: GUID = GUID::from_u128(0x30d5a829_7fa4_4026_83bb_d75bae4ea99e);
+    // SAFETY: This dedicated test thread initializes WinRT, owns all the
+    // XAML objects, and releases them before balancing RoInitialize.
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED).unwrap() };
+    {
+        let factory =
+            activation_factory("Windows.UI.Xaml.Hosting.WindowsXamlManager", &MANAGER).unwrap();
+        // SAFETY: IWindowsXamlManagerStatics slot 6 returns an owned manager.
+        let manager = unsafe {
+            let init: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+                factory.slot(6);
+            com_out(|out| init(factory.raw(), out)).expect("XAML initialization")
+        };
+        for tint in customize_windows_core::glass::TINTS {
+            let border = load_markup(
+                r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"/>"#,
+            )
+            .unwrap();
+            let cover = load_markup(r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="Gray"/>"#).unwrap();
+            let mut overlay = Background::capture(&cover, Brush::ClearBorder, tint).unwrap();
+            assert!(overlay.restore() && !overlay.installed());
+            let mut main = Background::capture(&border, Brush::Border, tint).unwrap();
+            for _ in 0..2 {
+                assert!(main.apply() && main.installed());
+                assert!(overlay.apply() && overlay.installed());
+                assert!(overlay.restore() && main.restore());
+            }
+        }
+        let closable = manager.query(&CLOSABLE).unwrap();
+        // SAFETY: IClosable.Close is slot 6, invoked on the owning STA.
+        unsafe {
+            let close: unsafe extern "system" fn(*mut c_void) -> HRESULT = closable.slot(6);
+            assert!(succeeded(close(closable.raw())));
+        }
+    }
+    // SAFETY: No XAML interface escapes the block above.
+    unsafe { RoUninitialize() };
+}
+
+#[test]
+fn clear_start_has_no_opaque_fallback_and_keeps_quick_settings_acrylic() {
+    let clear = markup(Brush::Border, 0);
+    assert!(clear.contains(r#"Opacity="0.00""#));
+    assert!(!clear.contains("FallbackColor="));
+    assert!(markup(Brush::Panel, 0).contains("AcrylicBrush"));
+    assert!(markup(Brush::Border, 50).contains(r#"Opacity="0.50""#));
+    assert!(markup(Brush::ClearBorder, 50).contains(r#"Color="Transparent""#));
 }
 
 pub(crate) struct Background {
@@ -45,6 +113,7 @@ pub(crate) struct Background {
     original: Ptr,
     unset: Ptr,
     brush: Ptr,
+    attempted: bool,
 }
 
 impl Background {
@@ -79,6 +148,7 @@ impl Background {
             original,
             unset,
             brush: create(kind, tint)?,
+            attempted: false,
         })
     }
 
@@ -92,15 +162,29 @@ impl Background {
         }
     }
 
-    pub(crate) fn apply(&self) -> bool {
-        let local = || read(&self.object, &self.property, true);
-        local().is_some_and(|v| v.same_object(&self.original))
-            && self.set(&self.brush)
-            && local().is_some_and(|v| v.same_object(&self.brush))
+    pub(crate) fn installed(&self) -> bool {
+        self.attempted
+            && read(&self.object, &self.property, true).is_some_and(|v| v.same_object(&self.brush))
             && read(&self.object, &self.property, false).is_some_and(|v| v.same_object(&self.brush))
     }
 
-    pub(crate) fn restore(&self) -> bool {
+    pub(crate) fn apply(&mut self) -> bool {
+        if self.attempted {
+            return self.installed();
+        }
+        if !read(&self.object, &self.property, true).is_some_and(|v| v.same_object(&self.original))
+        {
+            return false;
+        }
+        // Even a failed SetValue may require rollback.
+        self.attempted = true;
+        self.set(&self.brush) && self.installed()
+    }
+
+    pub(crate) fn restore(&mut self) -> bool {
+        if !self.attempted {
+            return true;
+        }
         let local = || read(&self.object, &self.property, true);
         let Some(current) = local() else { return false };
         if !current.same_object(&self.brush) {
@@ -116,7 +200,11 @@ impl Background {
         } else {
             self.set(&self.original)
         };
-        success && local().is_some_and(|v| v.same_object(&self.original))
+        let restored = success && local().is_some_and(|v| v.same_object(&self.original));
+        if restored {
+            self.attempted = false;
+        }
+        restored
     }
 }
 

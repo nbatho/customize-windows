@@ -974,6 +974,71 @@ Trên từng bản dựng công bố hỗ trợ Hiện nhanh, bật **Hiện nha
 
 ## Kính mờ nền Windows
 
+**Sửa mất nền, màu và biểu tượng · Windows 11 26H2 x64 26300.9974.** Dùng Rust 1.100.1, `CARGO_TARGET_DIR=target/glass-fixes`. Các lệnh sau đạt, 159 ca mặc định mỗi cấu hình, 12 ca tách riêng. EXE 1.697.280 byte và DLL 208.896 byte, tăng 11.264 và 1.024 byte so với `target/glass-radius`. Bản thử chưa ký. Chưa đo lại PF-01 và PF-02.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --target x86_64-pc-windows-msvc
+cargo test --profile dev --workspace --locked --target x86_64-pc-windows-msvc
+cargo test --profile release --workspace --locked --target x86_64-pc-windows-msvc
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+.\tools\test-start-glass.ps1
+cargo test --release -p customize-windows --bin customize-windows --locked --target x86_64-pc-windows-msvc notifications::blur::tests -- --ignored --nocapture --test-threads=1
+```
+
+- **GL-02, GL-05, GL-12, phần vẽ lại GL-13.** Chạy `glass_live_explorer_round_trip` theo lệnh bên dưới trên một cửa sổ Explorer riêng. Từng lượt yêu cầu Explorer vẽ lại cả hai vùng rồi cập nhật kính. Bốn lượt xen kẽ 50% và Kính trong đều trả DWM 4 → 3 → 4, gỡ mốc và giữ nguyên 64/64 điểm nội dung mỗi vùng trước và sau khi vẽ lại. Chênh lệch độ sáng trên nền đen và trắng lần lượt 46 và 92. Mẫu này chưa bao quát mọi biểu tượng, cuộn nhanh, chuyển tab hoặc nhiều màn hình.
+- **GL-06, kiểm tra cọ riêng.** Script dùng `mt.exe` của Windows SDK để thêm khai báo phiên bản Windows cho bản sao tệp kiểm thử. Trên hai Border XAML riêng, cả sáu mức qua hai chu kỳ áp dụng và khôi phục giá trị cục bộ và kế thừa. Chưa thử lại vòng đời bảng Start thật do phiên hiện có đang sử dụng bảng.
+- **GL-07, GL-08, kiểm tra riêng.** Kiểm tra hình học từ chối cặp bảng chồng nhau. Ở 96 DPI trên mẫu đen và trắng, lớp màu 20% trả 0 và 204 với màu đen, 51 và 255 với màu trắng. Độ tương phản cạnh giảm từ 12 đến 48 DIP. Chưa thử trực tiếp khi mở lại Win+N, đổi chủ đề hay thu gọn lịch trong phiên đang chạy. Không đọc nội dung thông báo.
+
+**Kính trong, tự lưu và cửa sổ mới trên Windows 11 Pro 26H2 x64 26300.9974.** Một màn hình 1920 × 1080, 96 DPI, hiệu ứng Windows bật, tương phản cao tắt. Đã chạy lại các lệnh fmt, Clippy, test workspace Debug và Release, build Release trong khối bên dưới với `CARGO_TARGET_DIR=target/glass-radius`. Đạt 157 ca mặc định mỗi cấu hình, 11 ca tương tác tách riêng. EXE 1.686.016 byte, DLL 207.872 byte, chưa ký hoặc đóng gói. Không thêm phụ thuộc cho tự lưu và Kính trong.
+
+- **GL-02, GL-05 và GL-12.** Chạy `glass_live_explorer_round_trip` như bên dưới. Xen kẽ 50% và Kính trong hai lần trên cùng khung. Bốn lượt DWM 4 → 3 → 4, không WS_EX_LAYERED, gỡ sạch mốc và trở về #FFFFFF. Cả danh sách và thanh bên đọc BGRA 0x7F7F7F7F ở 50% và 0x01010101 ở Kính trong. Sau tổng hợp, đổi nền đen sang trắng cho #C3C3C3 → #F1F1F1 ở 50% và #878787 → #E3E3E3 ở Kính trong. Chênh lệch mức sáng tăng từ 46 lên 92 trên thang 255. Mỗi vùng giữ nguyên 64/64 mẫu nội dung mỗi lượt trong bộ đệm và trên màn hình. Không so sánh trực tiếp với phần mềm khác.
+- **GL-06.** Dùng LOCALAPPDATA thử riêng, mở từng bảng. Chạy lệnh dưới đây lần lượt với CW_GLASS_LAB bằng Start và Quick. Cả hai xác nhận cọ nền Kính trong, chuyển sang khôi phục và trả cọ thành công (1 → 2 → 3). Không còn mốc dở dang. Sau khi mở hỗ trợ 26300.9974, trên giao diện Release cả hai cùng báo Khôi phục khi Win+N và Explorer cũng đang bật. Chưa đo điểm màu nội dung trên hai bảng XAML.
+
+```powershell
+cargo test --release -p customize-windows --bin customize-windows --locked --target x86_64-pc-windows-msvc shell_glass_live_round_trip -- --ignored --nocapture
+```
+
+- **GL-07 và GL-08.** Chạy lại `notification_live_round_trip` như bên dưới. Gốc 65%, 24 DIP 65% và 24 DIP Kính trong đều xác nhận hai lớp 336 × 900 và 336 × 100 sau bảng, không nhận chuột, giữ tiêu điểm và kiểu. Mức Kính trong 24 DIP có alpha cọ 0, alpha cửa sổ phụ 255. Còn 0 lớp sau từng lượt. Khi mở lại ứng dụng cũng có hai lớp và còn 0 sau khi đóng bảng. Không đọc nội dung thông báo.
+- **GL-10.** Trên giao diện Release đã thử lưu Explorer 50% và Win+N 24 DIP 65%, tắt riêng từng mục, mở lại khi cả hai đã tắt, sau đó lưu cả hai ở Kính trong với Win+N 24 DIP. Thoát hẳn trả DWM 4 và không còn mốc trên hai khung, giữ nguyên 10 byte cấu hình. Mở lại tự bật đúng hai mục, khung hiện có DWM 3 và hai vùng, khung thu nhỏ chờ hiện. Mốc Taskbar không đổi. Tệp thiếu, hỏng và mức không hợp lệ đã kiểm tra tự động.
+- **GL-09 và GL-11, đạt một phần.** Trước khi sửa có lần mất hai vùng sau thu nhỏ. Sau khi bỏ dữ liệu nền cũ lúc hiện lại, khung mới với 85 tệp mẫu tự nhận DWM 3 và hai vùng, giữ đủ mốc sau khi gửi 40 sự kiện con lăn, chuyển thư mục con và trở về, thu nhỏ và hiện lại 5/5 lần. Đã đóng khung thử. Chưa đo chuyển động từng khung hình, tải dài hạn, nhiều màn hình, nhiều PID hoặc khởi động lại Explorer. Chưa thử trực tiếp lỗi ghi, thay đổi tương phản cao hoặc khởi động không có cửa sổ.
+
+**Bán kính Win+N và tối ưu Explorer trên Windows 11 26H2 x64 26300.9974.** Rust 1.100.1, thư mục build `target/glass-radius`. Đã chạy các lệnh sau, với `CARGO_TARGET_DIR` trỏ tới thư mục build này.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --target x86_64-pc-windows-msvc
+cargo test --release --workspace --locked --target x86_64-pc-windows-msvc
+cargo test -p customize-windows --bin customize-windows --locked --target x86_64-pc-windows-msvc notifications::blur::tests -- --ignored --nocapture --test-threads=1
+cargo test --release -p customize-windows --bin customize-windows --locked --target x86_64-pc-windows-msvc notifications::blur::tests -- --ignored --nocapture --test-threads=1
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+```
+
+Định dạng, Clippy và build đạt. Sau khi tách điều kiện hỗ trợ, mỗi cấu hình Debug và Release đạt 151 ca mặc định, 11 ca tách riêng. EXE 1.675.264 byte và DLL 207.872 byte. Chưa ký hay đóng gói.
+
+**Thử trực tiếp trước khi mở hỗ trợ 26300.9974.** Một màn hình 1920 × 1080, 96 DPI. Tương phản cao tắt, hiệu ứng trong suốt bật sẵn. Dùng cửa sổ Explorer mới có 5 tệp mẫu và một thư mục con. Chỉ truyền HWND vừa tạo, đóng cửa sổ thử sau khi xác nhận khôi phục. Thử Win+N khi chưa có phiên hiệu ứng khác trên bảng, không đọc nội dung hay lưu ảnh.
+
+```powershell
+# CW_GLASS_TEST_HWND là HWND thập phân của cửa sổ Explorer thử riêng.
+$env:CW_VISUAL = "1"
+$env:CW_REQUIRE_PANES = "1"
+cargo test --release -p customize-windows --bin customize-windows --locked --target x86_64-pc-windows-msvc glass_live_explorer_round_trip -- --ignored --nocapture
+$env:CW_GLASS_LAB = "Notifications"
+cargo test --release -p customize-windows --bin customize-windows --locked --target x86_64-pc-windows-msvc notification_live_round_trip -- --ignored --nocapture
+```
+
+- **GL-02 và GL-05 đạt trên cửa sổ thử.** Hai lượt 4 → 3 → 4, không có WS_EX_LAYERED, gỡ sạch mốc. DirectUIHWND 804 × 452 và SysTreeView32 154 × 452 ở 50% đọc lại BGRA 0x7F7F7F7F. Màu nền ở cả hai vùng lần lượt #FFFFFF → #C3C3C3 → #F1F1F1 → #FFFFFF khi thử nền đen, trắng và khôi phục. Mỗi vùng mỗi lượt giữ nguyên 64/64 mẫu nội dung trong bộ đệm và trên màn hình.
+- **GL-07 và phần tích hợp GL-08 đạt ở mức Gốc và 24 DIP, màu 65%.** Lần đầu đo sớm khi bảng còn trượt, chiều rộng chỉ 232 px. Sau khi giữ đủ thời gian chờ 550 ms, hai lớp 336 × 900 và 336 × 100 khớp ở cả hai mức, ở sau bảng, không nhận chuột, giữ tiêu điểm và kiểu mở rộng của bảng. Mức Gốc đọc alpha 165. Mức 24 DIP dùng alpha cửa sổ 255 và alpha cọ màu 165. Còn 0 lớp sau khi dừng phiên Gốc và đóng Win+N ở mức 24 DIP.
+- **Xác nhận trên giao diện Release sau khi mở hỗ trợ.** Hai lớp Win+N thật xuất hiện rồi tự gỡ khi đóng. Trả nền gốc Explorer xác nhận vật liệu 4 và không còn mốc. Áp dụng lại 50% trên hai cửa sổ đọc vật liệu 3 cùng hai mốc vùng mỗi cửa sổ. Một cửa sổ được thu nhỏ trở lại. Công tắc Windows vẫn bật và mốc Taskbar giữ nguyên. Start và Win+A vẫn bị khóa trên 26300.9974.
+
+- **GL-08, đạt phần đo lớp nền.** Dùng hai cửa sổ ẩn trong mỗi lần khởi tạo WinRT, lặp lại ba lần trước khi đo trong cùng tiến trình. Trước khi sửa, lần khởi tạo lại bộ tổng hợp gặp lỗi truy cập bộ nhớ. Sau khi tạo mới bộ tổng hợp qua RoActivateInstance và xử lý hết thông điệp đóng hàng đợi, cả hai cấu hình đều đạt.
+- Cửa sổ thử 320 × 240 ở 96 DPI dùng cọ đen và trắng cố định. Kiểm tra sáu điểm trước và sau gỡ lớp đều cho 0, 0, 0, 255, 255, 255. Khi đặt màu đen 20%, hai điểm cách cạnh 100 px giữ giá trị 0 và 204. Tổng chênh lệch kênh đỏ của hai cặp điểm cách cạnh 8 và 20 px giảm lần lượt **142, 140, 134, 128** tại **12, 24, 36, 48 DIP** trên cả Debug và Release. Số nhỏ hơn tương ứng chuyển sắc mềm hơn. Chưa đo trực tiếp trên bảng Win+N, ở 144 DPI hoặc khi dùng pin.
+- **GL-09, đạt phần mô phỏng.** Kiểm tra hạn vẽ riêng của từng khung, gộp sự kiện cuộn, giới hạn thử lại, bỏ lượt ghi khi nội dung đổi và giữ RGB của nội dung mới nhất. Đã kiểm tra hai khung thật và thu nhỏ trên một màn hình. Chưa nghiệm thu cuộn nhanh, chuyển thư mục, nhiều màn hình hay tải dài hạn.
+
+**Bằng chứng trước khi thêm bán kính Win+N và tối ưu Explorer.** Các kết quả GL-05 và GL-07 dưới đây chưa xác nhận GL-08 hoặc GL-09.
+
 Windows 11 26H2 x64 **26300.10251**, target x86_64-pc-windows-msvc. Bản nội bộ đã chạy `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`, `cargo test --workspace --locked --target x86_64-pc-windows-msvc` (145 đạt, 8 ca tách riêng) và `cargo build --release --workspace --locked --target x86_64-pc-windows-msvc` trong target/live-glass. EXE 1.602.560 byte, giảm 512 byte so với target/glass-x64. DLL vẫn 208.896 byte. Vẫn có cảnh báo LNK4104 trên hai export COM. Chưa nghiệm thu PF-01, PF-02.
 
 - GL-01 và GL-03 đạt phần giao dịch giả lập, tìm kiếm và chặn quy tắc .exe. Công tắc Windows đã bật sẵn trên máy thử, không đổi giá trị thật.
@@ -992,6 +1057,12 @@ Windows 11 26H2 x64 **26300.10251**, target x86_64-pc-windows-msvc. Bản nội 
 | GL-05 | Trên khung thử có tệp và hình thu nhỏ, áp dụng cho danh sách và thanh bên, thử chọn, cuộn, đổi tab, di chuyển màn hình, đóng ứng dụng và khôi phục sau gián đoạn. | Ghi riêng số vùng, màu nền và mẫu nội dung trước/sau. Ghi rõ nguồn nền, hiện tượng nháy hoặc vẽ đè. Không tô lên chữ, hình, vùng chọn. Trả nền gốc gỡ mốc cả hai vùng và khung. |
 | GL-06 | Chọn áp dụng, mở Start và Win+A trong 20 giây. Thử nhiều phiên, hủy, xung đột, thay chủ đề, tắt hiệu ứng và thoát ứng dụng. | Chỉ xác nhận khi đọc lại đúng cọ chính. Ghi riêng kết quả từng bảng, quan sát chữ và biểu tượng. Trả cọ cũ hoặc giá trị kế thừa. Không xóa mốc phiên còn dở. |
 | GL-07 | Chọn màu riêng và áp dụng Win+N. Mở bảng, thu gọn lịch, chuyển tiêu điểm, đóng mở và khôi phục. Lặp lại các mức và DPI. | Lớp màu đúng thứ tự, không che nội dung hoặc nhận chuột. Xác minh alpha, hình học, tự gỡ, trạng thái sau thoát. Không nạp DLL vào ShellExperienceHost hoặc thay công tắc chung. |
+| GL-08 | Chọn Nhòe Gốc, 12, 24, 36 và 48 DIP với cùng mức màu trên nền thử có cạnh tương phản. Mở Win+N, so ở 96 và 144 DPI, đổi màu, đóng mở, mất tiêu điểm, thử lỗi tạo lớp thứ hai và thoát. | So độ rộng chuyển sắc sau bảng, giữ nguyên chữ, biểu tượng, khe giữa hai bảng, Start và Win+A. Gốc giữ alpha cũ. Với nhòe thêm, xác minh nguồn cọ, alpha lớp màu và thứ tự. Không lấy ảnh thông báo. Gỡ cả hai lớp khi dừng hoặc lỗi. Đo RAM, CPU và GPU DWM. |
+| GL-09 | Trên bản dựng đạt GL-05, mở hai khung ở hai màn hình khác DPI, gồm màn hình có tọa độ âm. Cuộn nhanh liên tục ở khung không có tiêu điểm, đổi thư mục và tab khi tải hình thu nhỏ, kéo qua lại, ngắt màn hình, thu nhỏ và khôi phục. Thử ẩn thanh bên và đổi nền từ ngoài. | Mỗi khung tự cập nhật. Ghi độ trễ trong và sau cuộn, hiện tượng nháy, tải CPU, RAM, số handle. Đối chiếu màu chữ, biểu tượng, vùng chọn và lỗ kín như GL-05. Không lưu nội dung cũ, không trễ vô hạn do sự kiện mới. Thiếu vùng kéo dài thì trả cả hai, giữ thay đổi ngoài. Trả nền gốc phải gỡ mốc và dừng hẹn giờ. |
+| GL-10 | Bật Win+N 24 DIP màu 65%, Explorer 50%. Chọn mức khác nhưng chưa áp dụng. Thoát hẳn và mở lại. Thử tắt từng mục, Trả nền các bảng, chế độ Chỉ khung, tệp thiếu hoặc lỗi, tương phản cao, tắt trong suốt Windows và bản dựng lạ. | Thoát trả nền và gỡ hook, không xóa lựa chọn đã áp dụng. Khi mở lại chỉ bật mục đủ điều kiện. Khôi phục tắt tự bật đúng mục. Không thay đổi CWT2, Start hay Win+A. Tệp lỗi không bật hiệu ứng, lỗi ghi có cảnh báo. |
+| GL-11 | Khi đã bật Explorer, mở cửa sổ mới với tệp mẫu, thu nhỏ và hiện lại, đóng ngay lúc đang chờ. Thử khởi động không có Explorer, nhiều tiến trình, khởi động lại Explorer và tắt hiệu ứng trong khi đang chờ. | Mỗi khung đủ điều kiện tự nhận đúng mức, mốc và hai vùng khi có. Đối chiếu RGB chữ và biểu tượng theo GL-05. Không tạo nền đục cho cửa sổ khác hoặc chạm vật liệu ngoài. Hoàn tác gỡ mốc và hủy các lượt đang chờ. Không còn bộ hẹn giờ khi rảnh. |
+| GL-12 | So sánh Kính trong với 50% trên cùng khung Explorer theo GL-05 hai lần, đổi nền đen và trắng. Thử cuộn với chữ đen, áp dụng lại khi mở ứng dụng, thử Start, Win+A và Win+N theo GL-06 đến GL-08. | Chênh lệch mức sáng sau tổng hợp phải tăng ở cả hai vùng Explorer. Mẫu nội dung không đổi. Không ghi đè nền ngoài, không giảm alpha của cửa sổ hệ thống. Tắt từng mục phải trả nền. |
+| GL-13 | Đổi sáng và tối riêng cho ứng dụng và hệ thống. Buộc Explorer vẽ lại, đổi tab khi tải biểu tượng, ẩn rồi hiện thanh bên sau 2 giây. Mở lại Start nhiều lần. Thu gọn lịch, đổi DPI khi Win+N đang mở, thử Kính trong với Nhòe Gốc. | Không có khối đen do vùng chưa vẽ, giữ RGB nội dung, nhận lại cặp vùng khi có đủ. Start chỉ xóa màu phủ khi cọ chính đã áp dụng. Win+N giữ lớp đúng vị trí khi đo lại, không nhân đôi màu. Kính trong với Nhòe Gốc không lập hook hay cửa sổ Win+N. Tắt từng mục phải hoàn tác và dừng hẹn giờ. |
 
 ## Trong suốt cửa sổ
 

@@ -2,12 +2,13 @@
 //! into another window. Redraw by the original control restores its own pixels.
 use super::*;
 use customize_windows_core::glass_mask;
-use std::cell::Cell;
+mod watch;
 use std::ptr::null;
+pub(in crate::windows) use watch::Watch;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 const PANE_KEY: *const u16 = w!("CustomizeWindows.PaneBackground.v1");
 const MARK: usize = 0x43575001;
@@ -92,59 +93,98 @@ fn reset(hwnd: HWND) -> bool {
 }
 
 const GLASS_KEY: *const u16 = w!("CustomizeWindows.PaneGlass.v1");
-fn active(frame: HWND) -> bool {
-    // SAFETY: Scalar marker tied to this top-level HWND's lifetime.
-    unsafe { GetPropW(frame, GLASS_KEY) as usize == MARK }
+const HEADER_MARK: usize = 0x43580000;
+fn saved_header(raw: usize) -> Option<i32> {
+    let height = raw.checked_sub(HEADER_MARK)?;
+    (1..=0xffff).contains(&height).then_some(height as i32)
 }
-fn composition(frame: HWND, enable: bool) -> bool {
+fn frame_mark(frame: HWND) -> usize {
+    // SAFETY: The HWND owns this integer property, never a pointer.
+    unsafe { GetPropW(frame, GLASS_KEY) as usize }
+}
+fn active(frame: HWND) -> bool {
+    let raw = frame_mark(frame);
+    raw == MARK || saved_header(raw).is_some()
+}
+fn mark_frame(frame: HWND, top: i32) -> bool {
+    let raw = HEADER_MARK + top as usize;
+    if saved_header(raw) != Some(top) {
+        return false;
+    }
+    // SAFETY: Verify the scalar mark on this HWND before either pane
+    // changes or DWM receives the client margin.
+    unsafe {
+        frame_mark(frame) == raw
+            || ((active(frame) || frame_mark(frame) == 0)
+                && SetPropW(frame, GLASS_KEY, raw as _) != 0
+                && frame_mark(frame) == raw)
+    }
+}
+
+// DwmExtendFrameIntoClientArea replaces *all* four edges. Explorer's XAML
+// title and address bars already need the top edge, even after we disable
+// the pane effect. Use the actual tab boundary, independent of scale.
+fn header_height(frame: HWND) -> Option<i32> {
+    // SAFETY: Only read the geometry of a visible child of this frame.
+    // No cross-process pointers or titles are involved.
+    unsafe {
+        let mut client = RECT::default();
+        if IsIconic(frame) != 0 || GetClientRect(frame, &mut client) == 0 {
+            return None;
+        }
+        let mut tab = null_mut();
+        loop {
+            tab = FindWindowExW(frame, tab, w!("ShellTabWindowClass"), null());
+            if tab.is_null() {
+                return None;
+            }
+            let mut point = windows_sys::Win32::Foundation::POINT::default();
+            if IsWindowVisible(tab) != 0
+                && ClientToScreen(tab, &mut point) != 0
+                && ScreenToClient(frame, &mut point) != 0
+                && (1..client.bottom).contains(&point.y)
+            {
+                return Some(point.y);
+            }
+        }
+    }
+}
+
+fn composition(frame: HWND, height: i32) -> bool {
+    let enable = height > 0;
     if !enable && !active(frame) {
         return true;
     }
     // SAFETY: Mark before changing composition. DWM copies the typed
     // structure synchronously. No style, global alpha or input region changes.
     unsafe {
-        if enable
-            && !active(frame)
-            && (!GetPropW(frame, GLASS_KEY).is_null()
-                || SetPropW(frame, GLASS_KEY, MARK as _) == 0
-                || !active(frame))
-        {
+        if enable && !active(frame) {
             return false;
         }
-        // Native Tabbed Explorer on the verified build restores with no
-        // additional client margins. Extend only below the command bar.
-        let mut margins = windows_sys::Win32::UI::Controls::MARGINS::default();
-        if enable {
-            let mut client = RECT::default();
-            if GetClientRect(frame, &mut client) == 0 {
-                return false;
-            }
-            for child in children(frame) {
-                if pane(frame, child).is_some() {
-                    let mut top = windows_sys::Win32::Foundation::POINT::default();
-                    if ClientToScreen(child, &mut top) == 0 || ScreenToClient(frame, &mut top) == 0
-                    {
-                        return false;
-                    }
-                    margins.cyBottomHeight = margins.cyBottomHeight.max(client.bottom - top.y);
-                }
-            }
-            if margins.cyBottomHeight <= 0 || margins.cyBottomHeight > client.bottom {
-                return false;
-            }
-        }
+        let raw = frame_mark(frame);
+        let Some(top) = header_height(frame).or_else(|| saved_header(raw)) else {
+            return false;
+        };
+        let margins = windows_sys::Win32::UI::Controls::MARGINS {
+            cyTopHeight: top,
+            cyBottomHeight: height,
+            ..Default::default()
+        };
         let result = DwmExtendFrameIntoClientArea(frame, &margins);
         #[cfg(test)]
         eprintln!("composition {enable}: {result:#x}");
         if result != 0 {
             return false;
         }
-        enable || (RemovePropW(frame, GLASS_KEY) as usize == MARK && !active(frame))
+        enable
+            || (frame_mark(frame) == raw
+                && RemovePropW(frame, GLASS_KEY) as usize == raw
+                && frame_mark(frame) == 0)
     }
 }
 
 pub(super) fn restore(frame: HWND) -> bool {
-    let mut ok = composition(frame, false);
+    let mut ok = composition(frame, 0);
     for child in children(frame) {
         ok &= reset(child);
     }
@@ -180,19 +220,30 @@ pub(super) fn pending(frame: HWND) -> bool {
     active(frame) || children(frame).into_iter().any(marked)
 }
 
-fn paint(hwnd: HWND, tint: u8) -> bool {
+#[derive(Clone)]
+struct Pane {
+    hwnd: HWND,
+    kind: usize,
+    size: (i32, i32),
+    background: Option<u32>,
+}
+
+fn dimensions(hwnd: HWND) -> Option<(i32, i32)> {
     let mut rect = RECT::default();
-    // SAFETY: Use a bounded top-down 32-bit DIB and a private memory DC.
-    // Flush GDI before accessing the slice, restore selection before deletion
-    // and release the borrowed client DC on this thread. Never read the screen.
+    // SAFETY: GetClientRect fills the local RECT synchronously.
+    if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+        return None;
+    }
+    let (w, h) = (rect.right, rect.bottom);
+    (w >= 90 && h >= 100 && i64::from(w) * i64::from(h) <= 9_000_000).then_some((w, h))
+}
+
+fn paint(frame: HWND, region: &mut Pane, tint: u8) -> bool {
+    let hwnd = region.hwnd;
+    let (w, h) = region.size;
+    // SAFETY: dimensions bounds a top-down 32-bit DIB. Flush before CPU
+    // access, deselect before deletion, release both DCs on this UI thread.
     unsafe {
-        if GetClientRect(hwnd, &mut rect) == 0 {
-            return false;
-        }
-        let (w, h) = (rect.right, rect.bottom);
-        if w < 90 || h < 100 || i64::from(w) * i64::from(h) > 9_000_000 {
-            return false;
-        }
         let dc = GetDC(hwnd);
         if dc.is_null() {
             return false;
@@ -211,35 +262,51 @@ fn paint(hwnd: HWND, tint: u8) -> bool {
             let prev = SelectObject(mem, bitmap);
             if !prev.is_null() && BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY) != 0 && GdiFlush() != 0
             {
-                let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-                if let Some(bg) = glass_mask::background(pixels) {
-                    #[cfg(test)]
-                    let samples: Vec<_> = pixels
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .step_by(17)
-                        .filter(|(_, c)| *c != bg)
-                        .take(64)
-                        .collect();
-                    let sample = pixels.len() * 3 / 4 + w as usize / 2;
+                let len = (w * h) as usize;
+                let pixels = std::slice::from_raw_parts(bits.cast::<u32>(), len);
+                let previous = region.background.filter(|_| marked(hwnd));
+                if let Some(bg) = previous
+                    && glass_mask::intact(pixels, bg, glass_mask::material(bg as u8, tint))
+                {
+                    ok = true;
+                } else if let Some(bg) = previous.or_else(|| glass_mask::background(pixels))
+                    && let Some(mask) =
+                        glass_mask::Mask::prepare(pixels, w as usize, bg, tint, previous.is_some())
+                {
                     let fill = glass_mask::material(bg as u8, tint);
-                    let count = glass_mask::mask(pixels, w as usize, bg, |_, _| fill);
-                    let check = pixels
-                        .iter()
-                        .enumerate()
-                        .skip(sample)
-                        .find_map(|(i, &p)| (p == fill).then_some(i));
-                    if count > pixels.len() / 3
-                        && let Some(i) = check
+                    let i = mask.sample;
+                    let (x, y) = (i as i32 % w, i as i32 / w);
+                    let expected = fill.swap_bytes() >> 8;
+                    if mask.unchanged {
+                        ok = marked(hwnd) && GetPixel(dc, x, y) == expected;
+                    } else if dimensions(hwnd) == Some(region.size)
+                        && pane(frame, hwnd) == Some(region.kind)
+                        && active(frame)
+                        && (marked(hwnd)
+                            || (GetPropW(hwnd, PANE_KEY).is_null()
+                                && SetPropW(hwnd, PANE_KEY, MARK as _) != 0 && marked(hwnd)))
+                        // Reuse the DIB. No slice of the first read survives
+                        // the GDI call and no window pixels persist in Watch.
+                        && BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY) != 0 && GdiFlush() != 0
                     {
-                        let (x, y) = (i as i32 % w, i as i32 / w);
-                        let expected = pixels[i].swap_bytes() >> 8;
-                        if GetPixel(dc, x, y) == bg & 0xffffff
-                            && (marked(hwnd)
-                                || (GetPropW(hwnd, PANE_KEY).is_null()
-                                    && SetPropW(hwnd, PANE_KEY, MARK as _) != 0
-                                    && marked(hwnd)))
+                        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
+                        #[cfg(test)]
+                        let samples: Vec<_> = pixels
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .step_by(17)
+                            .filter(|(_, c)| *c != bg && *c != fill)
+                            .take(64)
+                            .collect();
+                        if mask.apply(pixels)
+                            && marked(hwnd)
+                            && dimensions(hwnd) == Some(region.size)
+                            && pane(frame, hwnd) == Some(region.kind)
+                            && visible(frame)
+                            && active(frame)
+                            && read(frame) == Some(ACRYLIC)
+                            && GetUpdateRect(hwnd, null_mut(), 0) == 0
                         {
                             // The RGB value alone cannot distinguish an opaque
                             // dark fill from a real premultiplied DWM pixel.
@@ -297,12 +364,15 @@ fn paint(hwnd: HWND, tint: u8) -> bool {
                             }
                             #[cfg(test)]
                             eprintln!(
-                                "{} {}x{} bg={bg:08x} material={fill:08x} changed={count} ok={ok}",
+                                "{} {}x{} bg={bg:08x} material={fill:08x} ok={ok}",
                                 class(hwnd),
                                 w,
                                 h
                             );
                         }
+                    }
+                    if ok {
+                        region.background = Some(bg);
                     }
                 }
             }
@@ -317,146 +387,136 @@ fn paint(hwnd: HWND, tint: u8) -> bool {
             DeleteDC(mem);
         }
         ReleaseDC(hwnd, dc);
-        if !ok {
-            reset(hwnd);
-        }
         ok
     }
 }
 
-pub(super) fn draw(frame: HWND, tint: u8) -> [usize; 2] {
-    let mut counts = [0; 2];
-    if !explorer(frame) || read(frame) != Some(ACRYLIC) {
-        return counts;
-    }
-    if baseline(marker(frame)) != Some(DWMSBT_TABBEDWINDOW) {
-        return counts;
-    }
-    if !composition(frame, true) {
-        restore(frame);
-        return counts;
-    }
-    for child in children(frame) {
-        // Both descendants must belong to this frame's Explorer process.
-        if let Some(kind) = pane(frame, child)
-            && reset(child)
-            && paint(child, tint)
-        {
-            counts[kind] += 1;
+#[derive(Clone, Default)]
+pub(super) struct Layout {
+    panes: Vec<Pane>,
+    dpi: u32,
+    margin: i32,
+}
+
+impl Layout {
+    pub(super) fn counts(&self) -> [usize; 2] {
+        let mut counts = [0; 2];
+        for region in &self.panes {
+            counts[region.kind] += 1;
         }
+        counts
     }
-    if counts.contains(&0) {
-        restore(frame);
-        return [0, 0];
-    }
-    counts
-}
 
-thread_local! {
-    static OWNER:Cell<HWND>=const{Cell::new(null_mut())};
-}
-
-unsafe extern "system" fn changed(
-    _: HWINEVENTHOOK,
-    event: u32,
-    h: HWND,
-    object: i32,
-    _: i32,
-    _: u32,
-    _: u32,
-) {
-    let owner = OWNER.get();
-    if h.is_null() || owner.is_null() {
-        return;
-    }
-    // SAFETY: Callback runs on the owner thread. Only schedule one repaint
-    // after Explorer has settled. Do not read or forward accessibility data.
-    unsafe {
-        if event == EVENT_OBJECT_DESTROY {
-            if object == 0 && GetForegroundWindow() != h {
-                SetTimer(owner, TIMER, 125, None);
-            }
-            return;
-        }
-        let root = GetAncestor(h, GA_ROOT);
-        if root == GetForegroundWindow() && class(root) == "CabinetWClass" {
-            SetTimer(owner, TIMER, 125, None);
-        }
-    }
-}
-
-#[derive(Default)]
-pub(in crate::windows) struct Watch {
-    hooks: Vec<HWINEVENTHOOK>,
-    tint: u8,
-}
-
-impl Watch {
-    pub fn start(&mut self, owner: HWND, tint: u8) -> bool {
-        self.tint = tint;
-        // SAFETY: Only subscribe out of context to the shell PID. No remote
-        // callback or data pointer. Hooks and timer belong to the UI thread.
+    fn discover(frame: HWND) -> Option<Self> {
+        let mut layout = Self::default();
+        let mut client = RECT::default();
+        // SAFETY: Convert each visible child's origin to this frame's client
+        // coordinates, including negative monitor origins. No HWND is owned.
         unsafe {
-            let mut pid = 0;
-            GetWindowThreadProcessId(GetShellWindow(), &mut pid);
-            if pid == 0 {
-                return false;
+            layout.dpi = GetDpiForWindow(frame);
+            if layout.dpi == 0 || GetClientRect(frame, &mut client) == 0 {
+                return None;
             }
-            OWNER.set(owner);
-            for (first, last) in [
-                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY),
-                (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
-                (EVENT_SYSTEM_SCROLLINGEND, EVENT_SYSTEM_SCROLLINGEND),
-                (EVENT_OBJECT_REORDER, EVENT_OBJECT_SELECTIONWITHIN),
-                (EVENT_OBJECT_VALUECHANGE, EVENT_OBJECT_VALUECHANGE),
-                (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
-            ] {
-                let hook = SetWinEventHook(
-                    first,
-                    last,
-                    null_mut(),
-                    Some(changed),
-                    pid,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                );
-                if hook.is_null() {
-                    self.stop();
-                    return false;
+            for hwnd in children(frame) {
+                let Some(kind) = pane(frame, hwnd) else {
+                    // Hidden tabs may return later. Don't leave a mark or
+                    // old material on a superseded control.
+                    if marked(hwnd) && !reset(hwnd) {
+                        return None;
+                    }
+                    continue;
+                };
+                let mut origin = windows_sys::Win32::Foundation::POINT::default();
+                if ClientToScreen(hwnd, &mut origin) == 0
+                    || ScreenToClient(frame, &mut origin) == 0
+                    || !(0..client.bottom).contains(&origin.y)
+                {
+                    return None;
                 }
-                self.hooks.push(hook);
+                layout.margin = layout.margin.max(client.bottom - origin.y);
+                layout.panes.push(Pane {
+                    hwnd,
+                    kind,
+                    size: dimensions(hwnd)?,
+                    background: None,
+                });
             }
         }
-        true
-    }
-
-    pub fn stop(&mut self) {
-        // SAFETY: Release only the handles registered by start on this thread.
-        unsafe {
-            for hook in self.hooks.drain(..) {
-                UnhookWinEvent(hook);
-            }
-            let owner = OWNER.replace(null_mut());
-            if !owner.is_null() {
-                KillTimer(owner, TIMER);
-            }
-        }
-    }
-
-    pub fn dispatch(&self, window: HWND) {
-        // SAFETY: One-shot owner timer. Borrow the current foreground HWND.
-        let frame = unsafe {
-            KillTimer(window, TIMER);
-            GetForegroundWindow()
-        };
-        if !frame.is_null() && !self.hooks.is_empty() && explorer(frame) && active(frame) {
-            draw(frame, self.tint);
-        }
+        (!layout.counts().contains(&0)).then_some(layout)
     }
 }
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop();
+
+// A missing pane during navigation is transient. The watcher owns the
+// bounded retries and restores both regions if a complete pair never returns.
+fn refresh(frame: HWND, tint: u8, old: &Layout, dirty: Option<HWND>) -> Option<Layout> {
+    // A new theme, restore from minimized, or a change of tint invalidates
+    // all previously painted colors. Remove the old extension before asking
+    // Explorer to draw its native (often zero-alpha) pixels again.
+    if old.panes.is_empty() && active(frame) && !restore(frame) {
+        return None;
     }
+    let mut layout = Layout::discover(frame)?;
+    let moved = old.margin != layout.margin || old.dpi != layout.dpi;
+    // A fresh DWM margin exposes zero-alpha GDI content. First mark and
+    // repaint both controls while the native frame still protects them.
+    let extend = moved || !active(frame);
+    if !mark_frame(frame, header_height(frame)?) {
+        return None;
+    }
+    for region in &mut layout.panes {
+        let previous = old
+            .panes
+            .iter()
+            .find(|p| p.hwnd == region.hwnd && p.kind == region.kind);
+        if let Some(p) = previous.filter(|_| marked(region.hwnd)) {
+            region.background = p.background;
+            if !moved && p.size == region.size && dirty.is_some_and(|h| h != region.hwnd) {
+                continue;
+            }
+        } else if !reset(region.hwnd) {
+            return None;
+        }
+        if !paint(frame, region, tint) {
+            return None;
+        }
+    }
+    if extend && !composition(frame, layout.margin) {
+        return None;
+    }
+    Some(layout)
+}
+
+pub(super) fn draw(frame: HWND, tint: u8) -> Option<Layout> {
+    if !explorer(frame)
+        || read(frame) != Some(ACRYLIC)
+        || baseline(marker(frame)) != Some(DWMSBT_TABBEDWINDOW)
+    {
+        return None;
+    }
+    let result = refresh(frame, tint, &Layout::default(), None);
+    if result.is_none() {
+        restore(frame);
+    }
+    result
+}
+
+#[cfg(test)]
+pub(super) fn lab_repaint(frame: HWND, tint: u8, layout: Layout) -> Option<Layout> {
+    for region in &layout.panes {
+        // SAFETY: Force a native redraw only on marked panes of the supplied
+        // disposable frame. No timing or pixel data is retained across runs.
+        if !marked(region.hwnd)
+            || unsafe {
+                RedrawWindow(
+                    region.hwnd,
+                    null(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW,
+                )
+            } == 0
+        {
+            return None;
+        }
+    }
+    refresh(frame, tint, &layout, None)
 }

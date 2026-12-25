@@ -2008,13 +2008,13 @@ impl Canvas {
             600,
             p.ink,
         );
-        let row = |y, icon, title: &str, note: &str| {
+        let row = |y, icon, title: &str, note: &str, reserved| {
             self.draw_row_with_icon(
                 Rect(x, y, width, 62),
                 icon,
                 title,
                 Some(note),
-                290,
+                reserved,
                 (true, false),
             );
         };
@@ -2024,20 +2024,23 @@ impl Canvas {
             Icon::Sparkles,
             "Hiệu ứng trong suốt Windows",
             desktop.glass_state(),
+            290,
         );
         self.surface_card(Rect(x, 228, width, 123));
         row(
             228,
             Icon::Monitor,
             "File Explorer · Acrylic",
-            "Đổi khung cửa sổ đang mở. Trả nền gốc để hoàn tác cả hai hàng.",
+            "Áp dụng cả cửa sổ mới. Trả nền gốc để tắt tự áp dụng.",
+            290,
         );
         self.fill_rgb(Rect(x + 16, 289, width - 32, 1), p.outline_variant);
         row(
             289,
             Icon::Palette,
             "Danh sách tệp và thanh bên",
-            "Dùng nền Acrylic phía sau hai vùng. Giữ nguyên chữ và biểu tượng.",
+            "Chọn Kính trong để thấy nền rõ nhất. Giữ nguyên chữ và biểu tượng.",
+            290,
         );
         for (i, (title, note)) in [
             ("Start Menu", "Nhấn phím Windows sau khi chọn Áp dụng."),
@@ -2045,27 +2048,35 @@ impl Canvas {
                 "Cài đặt nhanh",
                 "Nhấn Win+A sau khi chọn Áp dụng để mở bảng.",
             ),
-            (
-                "Thông báo và lịch",
-                "Đặt độ đậm riêng phía sau Win+N. Windows điều khiển độ nhòe.",
-            ),
+            ("Thông báo và lịch", "Chỉnh bán kính nhòe thêm sau Win+N."),
         ]
         .into_iter()
         .enumerate()
         {
             let top = 375 + i as i32 * 70;
             let status = desktop.glass.sessions[i].note;
+            let supported = crate::windows::glass::panel_supported(
+                desktop.build,
+                customize_windows_core::glass::Surface::ALL[i],
+            );
             self.surface_card(Rect(x, top, width, 62));
             row(
                 top,
                 Icon::Sparkles,
                 title,
-                if status.is_empty() { note } else { status },
+                if !supported {
+                    "Chưa xác nhận trên bản dựng này."
+                } else if status.is_empty() {
+                    note
+                } else {
+                    status
+                },
+                if i == 2 { 444 } else { 290 },
             );
         }
         self.label(
             Rect(x, 584, width, 28),
-            "Mức màu thấp làm nền phía sau hiện rõ hơn. Chữ và biểu tượng giữ nguyên.",
+            "File Explorer và Win+N tự bật lại khi mở ứng dụng. Khôi phục để tắt tự bật.",
             13,
             400,
             p.quiet,
@@ -3124,7 +3135,7 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
                 )
             }
         }
-        Page::Glass => (Icon::Shield, if desktop.glass.note.is_empty() {"Hiệu ứng Windows lưu theo tài khoản. Khung Explorer được trả lại khi thoát.".into()} else {desktop.glass.note.clone()},false),
+        Page::Glass => (Icon::Shield, if desktop.glass.note.is_empty() {"Chỉ lưu mức đã áp dụng. Thoát ứng dụng sẽ trả nền gốc.".into()} else {desktop.glass.note.clone()},false),
         Page::Transparency => (Icon::Opacity, desktop.transparency.status(desktop.build), desktop.transparency.session.failed),
         Page::WindowManager => {
             if desktop.window_manager.failed && !desktop.window_manager.message.is_empty() {

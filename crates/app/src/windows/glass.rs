@@ -2,8 +2,12 @@
 //! layered style or whole-window alpha changes.
 use std::mem::size_of;
 use std::ptr::null_mut;
+mod openings;
 pub(super) mod panes;
+pub(super) mod preferences;
+pub(super) use openings::TIMER as OPEN_TIMER;
 
+use customize_windows_core::glass::{ExplorerMode, Surface};
 use customize_windows_core::taskbar::WindowsBuild;
 use customize_windows_core::taskbar_settings::{Setting, Value};
 use windows_sys::Win32::Foundation::HWND;
@@ -23,14 +27,30 @@ const BASE: usize = 0x43574000;
 const SIZE: u32 = size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32;
 const ACRYLIC: i32 = DWMSBT_TRANSIENTWINDOW;
 
-pub(super) fn supported(build: Option<WindowsBuild>) -> bool {
-    // Exact revisions with a verified Explorer round trip only.
-    // GL-02: two independent 4 → 3 → 4 cycles on a disposable CabinetWClass.
-    const VERIFIED: &[WindowsBuild] = &[WindowsBuild {
+pub(super) fn explorer_supported(build: Option<WindowsBuild>) -> bool {
+    // GL-02/05: two 4 → 3 → 4 cycles, both panes and foreground verified.
+    matches!(
+        build,
+        Some(WindowsBuild {
+            build: 26300,
+            revision: 9974 | 10251
+        })
+    )
+}
+
+pub(super) fn panel_supported(build: Option<WindowsBuild>, surface: Surface) -> bool {
+    let Some(WindowsBuild {
         build: 26300,
-        revision: 10251,
-    }];
-    build.is_some_and(|version| VERIFIED.contains(&version))
+        revision,
+    }) = build
+    else {
+        return false;
+    };
+    // GL-06 verifies each XAML host independently of GL-07/08 and Explorer.
+    match surface {
+        Surface::Start | Surface::Quick => matches!(revision, 9974 | 10251),
+        Surface::Notifications => matches!(revision, 9974 | 10251),
+    }
 }
 
 fn read(hwnd: HWND) -> Option<i32> {
@@ -91,11 +111,14 @@ fn restore(hwnd: HWND) -> bool {
     (now == old || (marker(hwnd) == raw && write(hwnd, old))) && forget(hwnd, raw)
 }
 
-fn apply(hwnd: HWND) -> bool {
+fn apply(hwnd: HWND, automatic: bool) -> bool {
     let Some(old) = read(hwnd) else { return false };
     let existing = marker(hwnd);
     if existing != 0 {
         return baseline(existing).is_some() && old == ACRYLIC;
+    }
+    if automatic && old != DWMSBT_TABBEDWINDOW {
+        return false;
     }
     if old == ACRYLIC {
         return true;
@@ -113,7 +136,7 @@ fn apply(hwnd: HWND) -> bool {
     false
 }
 
-fn explorer(hwnd: HWND) -> bool {
+fn cabinet(hwnd: HWND) -> bool {
     let mut class = [0u16; 64];
     // SAFETY: Class buffer has the given UTF-16 capacity, no pointer retained.
     let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
@@ -122,7 +145,10 @@ fn explorer(hwnd: HWND) -> bool {
             .iter()
             .copied()
             .eq("CabinetWClass".encode_utf16())
-        && process_basename(hwnd).eq_ignore_ascii_case("explorer.exe")
+}
+
+fn explorer(hwnd: HWND) -> bool {
+    cabinet(hwnd) && process_basename(hwnd).eq_ignore_ascii_case("explorer.exe")
 }
 
 fn frames() -> Vec<HWND> {
@@ -144,108 +170,203 @@ fn frames() -> Vec<HWND> {
 
 #[derive(Default)]
 pub(super) struct Frames {
+    // Includes an armed session with no open windows, so the user can stop it.
     pub pending: bool,
     pub watch: panes::Watch,
+    openings: openings::Openings,
+    mode: ExplorerMode,
+    tint: u8,
+}
+
+fn available(build: Option<WindowsBuild>) -> bool {
+    explorer_supported(build)
+        && matches!(high_contrast(), Ok(false))
+        && matches!(
+            Settings::new(build).read(Setting::Transparency),
+            Ok(Value::On)
+        )
+}
+
+fn visible(frame: HWND) -> bool {
+    // SAFETY: Scalar checks on a borrowed top-level window, repeated on restore.
+    unsafe { IsWindowVisible(frame) != 0 && IsIconic(frame) == 0 }
 }
 
 impl Frames {
     pub fn inspect(&mut self) {
-        self.pending = frames()
-            .into_iter()
-            .any(|hwnd| baseline(marker(hwnd)).is_some() || panes::pending(hwnd));
-        if !self.pending {
-            self.watch.stop();
+        self.pending = self.mode != ExplorerMode::Off
+            || frames()
+                .into_iter()
+                .any(|hwnd| baseline(marker(hwnd)).is_some() || panes::pending(hwnd));
+    }
+
+    pub fn disable(&mut self) -> String {
+        self.openings.stop();
+        self.watch.stop();
+        self.mode = ExplorerMode::Off;
+        let mut complete = 0;
+        let mut failed = false;
+        for hwnd in frames().into_iter().filter(|h| explorer(*h)) {
+            if !panes::restore(hwnd) {
+                failed = true;
+            }
+            if marker(hwnd) != 0 {
+                if restore(hwnd) {
+                    complete += 1;
+                } else {
+                    failed = true;
+                }
+            }
+        }
+        self.inspect();
+        if failed || self.pending {
+            "Có lỗi hoặc xung đột khi trả nền. Hãy kiểm tra lại File Explorer.".into()
+        } else {
+            format!("Đã tắt tự áp dụng và khôi phục {complete} khung File Explorer.")
         }
     }
 
-    pub fn run(&mut self, build: Option<WindowsBuild>, enable: bool) -> String {
-        self.set(build, enable, None)
-    }
-
-    pub fn set(
-        &mut self,
-        build: Option<WindowsBuild>,
-        enable: bool,
-        panes_target: Option<(HWND, u8)>,
-    ) -> String {
-        if enable
-            && (!supported(build)
-                || !matches!(high_contrast(), Ok(false))
-                || !matches!(
-                    Settings::new(build).read(Setting::Transparency),
-                    Ok(Value::On)
-                ))
+    // Some([0,0]) is a verified frame with no suitable pane pair yet.
+    fn apply_one(&mut self, owner: HWND, frame: HWND, automatic: bool) -> Option<[usize; 2]> {
+        // SAFETY: Never replace a layered window or change its whole-window alpha.
+        if unsafe { GetWindowLongW(frame, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0 }
+            || !apply(frame, automatic)
         {
-            return "Cần bật hiệu ứng Windows, tắt tương phản cao và dùng bản dựng đã xác nhận."
-                .into();
+            return None;
         }
+        if self.mode == ExplorerMode::Panes && baseline(marker(frame)) == Some(DWMSBT_TABBEDWINDOW)
+        {
+            let layout = panes::draw(frame, self.tint).unwrap_or_default();
+            let counts = layout.counts();
+            if self.watch.track(owner, self.tint, frame, layout) {
+                return Some(counts);
+            }
+            panes::restore(frame);
+            return None;
+        }
+        Some([0, 0])
+    }
+
+    fn start(
+        &mut self,
+        owner: HWND,
+        build: Option<WindowsBuild>,
+        mode: ExplorerMode,
+        tint: u8,
+    ) -> Result<(), &'static str> {
+        if mode == ExplorerMode::Off
+            || !available(build)
+            || !customize_windows_core::glass::TINTS.contains(&tint)
+        {
+            return Err(
+                "Cần bật hiệu ứng Windows, tắt tương phản cao và dùng bản dựng đã xác nhận.",
+            );
+        }
+        // Subscribe before enumerating. A window can open during the initial paint.
+        if !self.openings.start(owner) {
+            return Err("Không thể theo dõi cửa sổ File Explorer mới.");
+        }
+        self.watch.stop();
+        self.mode = mode;
+        self.pending = true;
+        self.tint = tint;
+        Ok(())
+    }
+
+    pub fn resume(
+        &mut self,
+        owner: HWND,
+        build: Option<WindowsBuild>,
+        mode: ExplorerMode,
+        tint: u8,
+    ) -> String {
+        if let Err(note) = self.start(owner, build, mode, tint) {
+            return note.into();
+        }
+        // Defer expensive drawing until the main window is ready. Use the
+        // same eligibility checks for startup and subsequently opened frames.
+        for frame in frames().into_iter().filter(|h| visible(*h)) {
+            openings::schedule(frame);
+        }
+        "Tự áp dụng cho các cửa sổ File Explorer đủ điều kiện.".into()
+    }
+
+    pub fn enable(
+        &mut self,
+        owner: HWND,
+        build: Option<WindowsBuild>,
+        mode: ExplorerMode,
+        tint: u8,
+    ) -> Result<String, &'static str> {
+        self.start(owner, build, mode, tint)?;
         let mut complete = 0;
         let mut failed = 0;
         let mut counts = [0; 2];
-        if !enable || panes_target.is_some() {
-            self.watch.stop();
-        }
-
         for hwnd in frames() {
-            if !explorer(hwnd) {
+            if !explorer(hwnd) || !visible(hwnd) {
                 continue;
             }
-            if enable {
-                // SAFETY: Read scalar state only on this confirmed Explorer frame.
-                if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
-                    continue;
+            match self.apply_one(owner, hwnd, false) {
+                Some([files, tree]) => {
+                    complete += 1;
+                    counts[0] += files;
+                    counts[1] += tree;
                 }
-                if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0 } {
-                    failed += 1;
-                    continue;
-                }
-            } else {
-                if !panes::restore(hwnd) {
-                    failed += 1;
-                }
-                if marker(hwnd) == 0 {
-                    continue;
-                }
+                None => failed += 1,
             }
-            let verified = if enable { apply(hwnd) } else { restore(hwnd) };
-            if verified
-                && enable
-                && let Some((_, tint)) = panes_target
-            {
-                let [files, tree] = panes::draw(hwnd, tint);
-                counts[0] += files;
-                counts[1] += tree;
-            }
-            if verified { complete += 1 } else { failed += 1 }
         }
-        self.inspect();
-        if let Some((owner, tint)) = panes_target
-            && counts != [0, 0]
-            && !self.watch.start(owner, tint)
-        {
-            self.watch.stop();
-            return "Đã vẽ nền nhưng không theo dõi được thay đổi. Hãy trả nền gốc.".into();
-        }
-        if counts == [0, 0] && panes_target.is_some() {
-            self.watch.stop();
-        }
-        if failed > 0 || (!enable && self.pending) {
-            format!("Đã xử lý {complete} cửa sổ. Có lỗi hoặc xung đột, hãy kiểm tra và khôi phục.")
-        } else if enable && complete == 0 {
-            "Hãy mở một cửa sổ File Explorer và thử lại.".into()
-        } else if enable && panes_target.is_some() && counts == [0, 0] {
-            "Chỉ đổi được khung. Không xác nhận được cả hai vùng nền.".into()
-        } else if enable && panes_target.is_some() {
+        Ok(if failed > 0 {
+            format!("Đã xử lý {complete} cửa sổ. Có {failed} lỗi hoặc xung đột, hãy kiểm tra lại.")
+        } else if complete == 0 {
+            "Sẽ áp dụng khi cửa sổ File Explorer hiện ra.".into()
+        } else if mode == ExplorerMode::Panes && counts == [0, 0] {
+            "Đã đổi khung. Chưa xác nhận được cả hai vùng nền.".into()
+        } else if mode == ExplorerMode::Panes {
             format!(
                 "Đã đổi {complete} khung · {} vùng danh sách · {} thanh bên.",
                 counts[0], counts[1]
             )
-        } else if enable {
-            format!(
-                "DWM xác nhận Acrylic trên {complete} khung. Vùng tự vẽ nền đục có thể che hiệu ứng."
-            )
         } else {
-            format!("Đã khôi phục {complete} khung File Explorer.")
+            format!("Đã bật Acrylic cho {complete} khung và cửa sổ mới.")
+        })
+    }
+
+    pub fn opened(&mut self, owner: HWND, build: Option<WindowsBuild>) {
+        let Some(item) = self.openings.next(owner) else {
+            return;
+        };
+        let frame = item.hwnd;
+        if self.mode == ExplorerMode::Off
+            || self.watch.tracks(frame)
+            || !item.current()
+            || !visible(frame)
+        {
+            return;
+        }
+        let raw = marker(frame);
+        if raw != 0
+            && (self.mode == ExplorerMode::Frame || baseline(raw) != Some(DWMSBT_TABBEDWINDOW))
+        {
+            return;
+        }
+        if !available(build) {
+            return;
+        }
+        // Explorer may still be creating the client and selecting its native
+        // material. Only auto-claim a fresh Tabbed frame or our own Acrylic.
+        match (raw, read(frame)) {
+            (0, Some(DWMSBT_TABBEDWINDOW)) => {}
+            (0, Some(DWMSBT_AUTO) | None) => {
+                item.retry();
+                return;
+            }
+            (saved, Some(ACRYLIC)) if saved != 0 => {}
+            _ => return,
+        }
+        // Once the frame is claimed, Watch owns the pane retries, including
+        // when neither control is ready during the initial discovery.
+        if self.apply_one(owner, frame, true).is_none() {
+            item.retry();
         }
     }
 }
@@ -264,11 +385,35 @@ mod tests {
         for i in [0, 1, 2, 4] {
             assert_eq!(baseline(BASE + i), Some(i as i32));
         }
-        assert!(!supported(None));
-        assert!(!supported(Some(WindowsBuild {
-            build: 26300,
-            revision: 0
-        })));
+    }
+
+    #[test]
+    fn glass_support_requires_verified_revisions_for_each_host() {
+        let version = |revision| {
+            Some(WindowsBuild {
+                build: 26300,
+                revision,
+            })
+        };
+        for build in [
+            None,
+            version(0),
+            version(9973),
+            version(9975),
+            version(10250),
+            Some(WindowsBuild {
+                build: 26200,
+                revision: 9974,
+            }),
+        ] {
+            assert!(!explorer_supported(build));
+            assert!(Surface::ALL.into_iter().all(|s| !panel_supported(build, s)));
+        }
+        assert!(explorer_supported(version(9974)) && explorer_supported(version(10251)));
+        for surface in Surface::ALL {
+            assert!(panel_supported(version(9974), surface));
+            assert!(panel_supported(version(10251), surface));
+        }
     }
 
     #[test]
@@ -289,20 +434,24 @@ mod tests {
         let old = read(hwnd).expect("No readable DWM backdrop");
         assert_ne!(old, ACRYLIC);
         let scene = std::env::var_os("CW_VISUAL").map(|_| lab::Scene::new(hwnd));
-        for _ in 0..2 {
+        let mut reference = [0; 2];
+        for tint in [50, 0, 50, 0] {
             let base = scene.as_ref().map(|s| {
                 s.show(0);
                 s.read()
             });
-            let ok = apply(hwnd);
+            let ok = apply(hwnd, false);
             std::thread::sleep(std::time::Duration::from_millis(350));
             let actual = read(hwnd);
             let saved = baseline(marker(hwnd));
             let style = ex();
             let original = panes::lab_backgrounds(hwnd);
 
-            let counts = panes::draw(hwnd, 50);
-            eprintln!("List/sidebar {counts:?}");
+            let counts = panes::draw(hwnd, tint)
+                .and_then(|layout| panes::lab_repaint(hwnd, tint, layout))
+                .map(|l| l.counts())
+                .unwrap_or_default();
+            eprintln!("Tint {tint}, list/sidebar {counts:?}");
             std::thread::sleep(std::time::Duration::from_millis(450));
             let pair = scene.as_ref().map(|s| {
                 let dark = s.read();
@@ -344,10 +493,13 @@ mod tests {
                     assert_ne!(base[k], u32::MAX);
                     assert_ne!(dark[k], u32::MAX);
                     assert_ne!(light[k], u32::MAX);
-                    assert!(
-                        (dark[k] & 255).abs_diff(light[k] & 255) > 4,
-                        "pane {k} did not reveal the switch"
-                    );
+                    let delta = (dark[k] & 255).abs_diff(light[k] & 255);
+                    assert!(delta > 4, "pane {k} did not reveal the switch");
+                    if tint == 50 {
+                        reference[k] = delta;
+                    } else {
+                        assert!(delta > reference[k], "clear glass did not improve pane {k}");
+                    }
                 }
             }
         }

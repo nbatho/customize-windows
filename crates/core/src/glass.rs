@@ -16,7 +16,106 @@ pub fn background_only(exe: &str) -> bool {
     .any(|name| exe.eq_ignore_ascii_case(name))
 }
 
-pub const TINTS: [u8; 5] = [20, 35, 50, 65, 80];
+/// Zero selects clear glass over the native backdrop.
+pub const TINTS: [u8; 6] = [0, 20, 35, 50, 65, 80];
+/// Additional Gaussian kernel radius in DIPs. Zero keeps the native material.
+pub const NOTIFICATION_RADII: [u8; 5] = [0, 12, 24, 36, 48];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ExplorerMode {
+    #[default]
+    Off,
+    Frame,
+    Panes,
+}
+
+/// Only committed user choices. Never persist HWNDs or recovery markers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    pub explorer: ExplorerMode,
+    pub explorer_tint: u8,
+    pub notifications: bool,
+    pub notification_tint: u8,
+    pub radius: u8,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            explorer: ExplorerMode::Off,
+            explorer_tint: 50,
+            notifications: false,
+            notification_tint: 65,
+            radius: 0,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn encode(self) -> [u8; 10] {
+        let mut data = [
+            b'C',
+            b'W',
+            b'G',
+            b'1',
+            self.explorer as u8,
+            self.explorer_tint,
+            self.notifications as u8,
+            self.notification_tint,
+            self.radius,
+            0,
+        ];
+        // Detect accidental damage, including a flipped enable bit.
+        data[9] = data[..9]
+            .iter()
+            .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+        data
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let [
+            _,
+            _,
+            _,
+            _,
+            mode,
+            explorer_tint,
+            enabled,
+            notification_tint,
+            radius,
+            _,
+        ] = *bytes
+        else {
+            return None;
+        };
+        let explorer = match mode {
+            0 => ExplorerMode::Off,
+            1 => ExplorerMode::Frame,
+            2 => ExplorerMode::Panes,
+            _ => return None,
+        };
+        let prefs = Self {
+            explorer,
+            explorer_tint,
+            notifications: enabled == 1,
+            notification_tint,
+            radius,
+        };
+        (TINTS.contains(&explorer_tint)
+            && TINTS.contains(&notification_tint)
+            && NOTIFICATION_RADII.contains(&radius)
+            && prefs.encode() == bytes)
+            .then_some(prefs)
+    }
+}
+
+pub fn notification_sigma(radius: u8, dpi: u32) -> Option<f32> {
+    // Desktop composition visuals are sized in physical pixels. Direct2D's
+    // Gaussian kernel extends three standard deviations on each side.
+    (radius != 0 && NOTIFICATION_RADII.contains(&radius) && dpi != 0)
+        .then(|| f32::from(radius) * dpi as f32 / (3.0 * 96.0))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -99,6 +198,68 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_preferences_round_trip_modes_and_independent_levels() {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.explorer, ExplorerMode::Off);
+        assert!(!defaults.notifications);
+        for explorer in [ExplorerMode::Off, ExplorerMode::Frame, ExplorerMode::Panes] {
+            for notifications in [false, true] {
+                for explorer_tint in TINTS {
+                    for notification_tint in TINTS {
+                        for radius in NOTIFICATION_RADII {
+                            let prefs = Preferences {
+                                explorer,
+                                explorer_tint,
+                                notifications,
+                                notification_tint,
+                                radius,
+                            };
+                            assert_eq!(Preferences::decode(&prefs.encode()), Some(prefs));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_preferences_reject_bad_modes_levels_and_damaged_records() {
+        let defaults = Preferences::default();
+        let record = defaults.encode();
+        for n in 0..record.len() {
+            let mut corrupt = record;
+            corrupt[n] ^= 1;
+            assert!(Preferences::decode(&corrupt).is_none());
+            assert!(Preferences::decode(&record[..n]).is_none());
+        }
+        assert!(Preferences::decode(&[record.as_slice(), &[0]].concat()).is_none());
+        for (index, value) in [
+            (0, b'X'),
+            (3, b'2'),
+            (4, 3),
+            (5, 1),
+            (6, 2),
+            (7, 100),
+            (8, 35),
+        ] {
+            let mut invalid = record;
+            invalid[9] = invalid[9].wrapping_sub(invalid[index]).wrapping_add(value);
+            invalid[index] = value;
+            assert!(Preferences::decode(&invalid).is_none());
+        }
+    }
+    #[test]
+    fn notification_blur_has_a_native_default_and_scales_with_dpi() {
+        assert_eq!(notification_sigma(0, 96), None);
+        assert_eq!(notification_sigma(35, 96), None);
+        assert_eq!(notification_sigma(12, 0), None);
+        for r in NOTIFICATION_RADII.into_iter().skip(1) {
+            assert_eq!(notification_sigma(r, 96), Some(f32::from(r) / 3.0));
+            assert_eq!(notification_sigma(r, 144), Some(f32::from(r) / 2.0));
+        }
+    }
     #[test]
     fn only_requested_panel_backgrounds_match() {
         assert!(!Surface::Notifications.uses_xaml());
@@ -157,7 +318,7 @@ mod tests {
                 target.brush("Windows.UI.Xaml.Controls.Grid", "LayoutRoot"),
                 None
             );
-            assert_eq!(Surface::decode(target.encode(0)), None);
+            assert_eq!(Surface::decode(target.encode(1)), None);
         }
         assert!(background_only("Explorer.EXE"));
         assert!(!background_only("myexplorer.exe"));
