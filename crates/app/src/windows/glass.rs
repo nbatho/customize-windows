@@ -594,6 +594,49 @@ mod tests {
         assert!(clear, "the command bar is still solid");
     }
 
+    // GL-17. The test script has opened Home or Gallery in this window.
+    #[test]
+    #[ignore = "requires a disposable Explorer window and CW_GLASS_TEST_HWND"]
+    fn glass_page_round_trip() {
+        use customize_windows_core::explorer_glass::Command;
+        let hwnd = std::env::var("CW_GLASS_TEST_HWND")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap() as HWND;
+        assert!(explorer(hwnd) && !native::attached(hwnd) && marker(hwnd) == 0);
+        let material = read(hwnd);
+        let scene = lab::Scene::new(hwnd);
+        let mut native = native::Native::default();
+        assert!(material.is_none() || apply(hwnd, false));
+        let mut status = native.attach(hwnd, 0, true).expect("DLL did not attach");
+        let started = std::time::Instant::now();
+        while !status.page && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            status = native::send(hwnd, Command::Query).expect("DLL stopped answering");
+        }
+        eprintln!("Page after {:?}: {status:?}", started.elapsed());
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        scene.show(0);
+        let dark = lab::page_colors(hwnd);
+        scene.show(1);
+        let light = lab::page_colors(hwnd);
+        let changes = |i: usize| (dark[i] & 255).abs_diff(light[i] & 255) > 4;
+        let total = dark.len().min(light.len());
+        let clear = (0..total).filter(|&i| changes(i)).count();
+        eprintln!("{clear} of {total} points follow the background");
+        if let Some(solid) = (0..total).find(|&i| !changes(i)) {
+            eprintln!("Point {solid} is {:06x}, layers below:", dark[solid]);
+            lab::page_layers(hwnd, solid);
+        }
+        assert!(native::detach(hwnd));
+        assert!(material.is_none() || restore(hwnd));
+        assert_eq!(read(hwnd), material);
+        assert!(!native.crashed());
+        assert!(status.page, "no background of this page was reported");
+        // Cards, pictures and text may stay solid, not the space around them.
+        assert!(clear * 3 > total && total > 0, "the page is still solid");
+    }
+
     #[test]
     #[ignore = "requires a disposable Explorer window and CW_GLASS_TEST_HWND"]
     fn glass_live_explorer_round_trip() {

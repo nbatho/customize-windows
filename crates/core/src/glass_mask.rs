@@ -3,8 +3,17 @@
 pub fn material(gray: u8, tint: u8) -> u32 {
     // GDI also supplies black glyphs as 0x00000000. Keep a one-step alpha
     // tag on clear glass so a subsequent scroll cannot erase those pixels.
-    let a = (u32::from(tint.min(100)) * 255 / 100).max(1);
+    let a = (strength(gray, tint) * 255 / 100).max(1);
     (a << 24) | ((u32::from(gray) * a / 255) * 0x010101)
+}
+
+/// Share of a pane's own color in its glass, in percent. The dark material of
+/// DWM lets a bright desktop shine through until it is a middle gray, on which
+/// white names and gray dates can't be read. The dark levels start higher and
+/// end at the same 80. Light panes are readable at every level.
+pub fn strength(gray: u8, tint: u8) -> u32 {
+    let tint = u32::from(tint.min(100));
+    if gray < LIGHT { 64 + tint / 5 } else { tint }
 }
 
 // GDI leaves alpha at zero while buffered paints write 255, so a dark pane can
@@ -377,7 +386,7 @@ mod tests {
     fn clear_glass_keeps_black_glyphs_during_partial_redraw() {
         for bg in [0x00191919, 0x00ffffff] {
             let fill = material(bg as u8, 0);
-            assert_eq!(fill >> 24, 1);
+            assert_eq!(fill >> 24, if bg == 0x00ffffff { 1 } else { 163 });
             let mut pixels = vec![fill; 100];
             pixels[50..].fill(bg);
             pixels[48..52].fill(0);
@@ -385,6 +394,42 @@ mod tests {
             assert!(mask.apply(&mut pixels).is_some());
             assert_eq!(&pixels[48..52], &[0xff000000; 4]);
             assert_eq!(pixels[56], fill);
+        }
+    }
+
+    #[test]
+    fn dark_and_light_panes_stay_readable_on_any_desktop() {
+        let light = |v: f64| {
+            let v = v / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let contrast = |a: f64, b: f64| {
+            let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+            (a / b).max(b / a)
+        };
+        // What DWM shows below clear glass on a black and a white desktop,
+        // measured on 26300.9974 in GL-15 and with the painter before it.
+        for (bg, name, second, least, desktops) in [
+            (25.0, 255.0, 160.0, 4.5, [53.0, 145.0]),
+            (255.0, 0.0, 109.0, 3.0, [135.0, 227.0]),
+        ] {
+            for tint in crate::glass::TINTS {
+                let own = f64::from(strength(bg as u8, tint)) / 100.0;
+                assert!(own <= 0.8);
+                for below in desktops {
+                    let glass = bg * own + below * (1.0 - own);
+                    // Gray text keeps its coverage, see glass_ink.
+                    let cover: f64 = (second - bg) / (name - bg);
+                    let gray = glass * (1.0 - cover) + name * cover;
+                    assert!(contrast(name, glass) >= 4.5, "{bg} {tint} {below}");
+                    let found = contrast(gray, glass);
+                    assert!(found >= least, "{bg} {tint} {below}: {found:.2}");
+                }
+            }
         }
     }
 

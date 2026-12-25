@@ -21,19 +21,14 @@ impl Backdrop {
     /// `whole` marks a paint that covers most of the pane. Only that may
     /// replace a known color: a single row can be entirely selected.
     pub fn observe(self, pixels: &[u32], whole: bool) -> Self {
-        let samples = pixels.len().div_ceil(STEP);
-        let share = |test: &dyn Fn(u32) -> bool| {
-            let found = pixels.iter().step_by(STEP).filter(|&&p| test(p)).count();
-            found * 50 >= samples
-        };
-        let still_there = match self {
-            Self::Unknown => false,
-            Self::Native(bg) => share(&|p| p == bg),
-            Self::Flat(bg) => share(&|p| (p ^ bg) & 0xffffff == 0),
-        };
-        if self != Self::Unknown && (!whole || still_there) {
+        if self != Self::Unknown && !whole {
             return self;
         }
+        let samples = pixels.len().div_ceil(STEP);
+        let count = |test: &dyn Fn(u32) -> bool| {
+            let sample = pixels.iter().step_by(STEP);
+            sample.filter(|&&p| test(p)).count()
+        };
         let mut candidate = 0;
         let (mut votes, mut clear) = (0usize, 0usize);
         for &p in pixels.iter().step_by(STEP).filter(|&&p| p >> 24 == 0) {
@@ -47,12 +42,34 @@ impl Backdrop {
                 votes -= 1;
             }
         }
-        let same = pixels
-            .iter()
-            .step_by(STEP)
-            .filter(|&&p| p == candidate)
-            .count();
-        if neutral(candidate) && same * 2 > clear && same * 50 >= samples {
+        let same = count(&|p| p == candidate);
+        let native = neutral(candidate) && same * 2 > clear && same * 50 >= samples;
+        // Pictures or a selection can hide most of the known color. After a
+        // change of the theme, text can have the color the pane had before.
+        let keeps = |old: usize, new: usize| old * 50 >= samples && new <= old * 5;
+        let same_color = |a: u32, b: u32| (a ^ b) & 0xffffff == 0;
+        match self {
+            Self::Native(bg) => {
+                let new = if native && candidate != bg { same } else { 0 };
+                if keeps(count(&|p| p == bg), new) {
+                    return self;
+                }
+            }
+            Self::Flat(bg) => {
+                let old = count(&|p| same_color(p, bg));
+                let new = if native {
+                    Some(candidate)
+                } else {
+                    background(pixels, None)
+                };
+                let new = new.filter(|&new| !same_color(new, bg));
+                if keeps(old, new.map_or(0, |new| count(&|p| same_color(p, new)))) {
+                    return self;
+                }
+            }
+            Self::Unknown => {}
+        }
+        if native {
             return Self::Native(candidate);
         }
         background(pixels, None).map_or(self, Self::Flat)
@@ -362,9 +379,11 @@ mod tests {
         assert!((126..=129).contains(&alpha));
         // Above a black desktop the edge has to turn dark with it.
         assert!(over(ink.blend(0x00808080), 0)[0] <= 2);
+        // The dark glass below the other half is never completely clear.
         let ink = Ink::new(DARK, 0);
         let edge = ink.blend(0x008c8c8c);
-        assert!((126..=129).contains(&edge.to_le_bytes()[3]));
+        let half = 128 + (material(25, 0) >> 24) / 2;
+        assert!(edge.to_le_bytes()[3].abs_diff(half as u8) <= 2);
         assert!(over(edge, 0)[0] < 0x8c);
     }
 
@@ -388,6 +407,38 @@ mod tests {
         let blue = vec![0x00aa5500; 1000];
         assert_eq!(Backdrop::Unknown.observe(&blue, true), Backdrop::Unknown);
         assert_eq!(known.observe(&blue, true), known);
+    }
+
+    #[test]
+    fn white_text_after_a_change_to_dark_is_not_the_old_white_background() {
+        // Every fifth to thirtieth pixel is text in the color of the old pane.
+        for (alpha, every) in [(0, 30), (0, 12), (0, 7), (0xff000000, 12), (0xff000000, 7)] {
+            let pane = |bg: u32, text: u32| -> Vec<u32> {
+                (0..100 * 100)
+                    .map(|i| alpha | if i % every == 0 { text } else { bg })
+                    .collect()
+            };
+            let light = Backdrop::Unknown.observe(&pane(LIGHT, 0), true);
+            let dark = light.observe(&pane(DARK, LIGHT), true);
+            let color = |backdrop| match backdrop {
+                Backdrop::Native(bg) | Backdrop::Flat(bg) => bg & 0xffffff,
+                Backdrop::Unknown => 1,
+            };
+            assert_eq!((color(light), color(dark)), (LIGHT, DARK), "{every}");
+            // And back, although black isn't a color of any pane.
+            assert_eq!(color(dark.observe(&pane(LIGHT, 0), true)), LIGHT);
+        }
+        // Selecting everything leaves the gaps around the rows.
+        let rows: Vec<u32> = (0..100 * 100)
+            .map(|i| if i % 100 < 80 { 0x002d2d2d } else { DARK })
+            .collect();
+        let known = Backdrop::Native(DARK);
+        assert_eq!(known.observe(&rows, true), known);
+        // White documents on a dark pane are pictures, not a new background.
+        let papers: Vec<u32> = (0..100 * 100)
+            .map(|i| if i % 100 < 92 { 0xffffffff } else { DARK })
+            .collect();
+        assert_eq!(known.observe(&papers, true), known);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 # panes before, during and after, then takes it out again. Save your work first: a
 # fault in the DLL can restart Explorer. Use -Run to open the app afterwards with the
 # option unlocked for this Windows build and this session only. GL-16 then tries the
-# command bar in the same window. Its result is only reported, the bar is optional.
+# command bar in the same window, GL-17 Home and Gallery. Their results are only
+# reported, this part is optional.
 param([switch]$Run)
 $ErrorActionPreference = 'Stop'
 $target = 'x86_64-pc-windows-msvc'
@@ -69,6 +70,20 @@ try {
         & $exe glass_command_bar_round_trip --ignored --nocapture --test-threads=1
         $bar = $LASTEXITCODE -eq 0
     }
+    $pages = [ordered]@{
+        Home    = 'shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'
+        Gallery = 'shell:::{e88865ea-0e1c-4e20-9aa6-edd0212c87c8}'
+    }
+    $clear = @{}
+    if ($bar) {
+        foreach ($page in $pages.Keys) {
+            $clear[$page] = $false
+            try { $window.Navigate($pages[$page]) } catch { continue }
+            Start-Sleep -Seconds 3
+            & $exe glass_page_round_trip --ignored --nocapture --test-threads=1
+            $clear[$page] = $LASTEXITCODE -eq 0
+        }
+    }
 }
 finally {
     Remove-Item Env:CW_GLASS_TEST_HWND, Env:CW_VISUAL -ErrorAction SilentlyContinue
@@ -80,6 +95,10 @@ if ($result -ne 0) { throw 'GL-15 failed. Keep the output above.' }
 Write-Host "GL-15 passed on $build" -ForegroundColor Green
 if ($bar) { Write-Host "GL-16 passed on $build" -ForegroundColor Green }
 else { Write-Warning 'GL-16 failed. Leave the command bar option off.' }
+foreach ($page in $clear.Keys) {
+    if ($clear[$page]) { Write-Host "GL-17 $page passed on $build" -ForegroundColor Green }
+    else { Write-Warning "GL-17 $page failed. Its content stays solid." }
+}
 if ($Run) {
     $env:CUSTOMIZE_WINDOWS_EXPLORER_GLASS_LAB = $build
     Start-Process -FilePath (Join-Path $stage 'customize-windows.exe')

@@ -108,6 +108,18 @@ impl Pane {
         })
     }
 
+    /// The theme may have changed. Look at the next paint again.
+    pub fn renew(&self) {
+        self.backdrop.set(Backdrop::Unknown);
+    }
+
+    /// Something was painted that can reach below WinUI content.
+    fn uncover(&self) {
+        if self.role == Role::Other {
+            self.frame.clear_pages();
+        }
+    }
+
     fn client(&self) -> RECT {
         let mut client = RECT::default();
         // SAFETY: Writes to a local. A failure leaves an empty rectangle.
@@ -149,6 +161,12 @@ impl Pane {
             && let Backdrop::Native(bg) | Backdrop::Flat(bg) = backdrop
         {
             self.frame.set_ground(bg & 0xffffff);
+        }
+        if self.role == Role::Tree
+            && let Backdrop::Native(bg) = backdrop
+        {
+            // Home and Gallery have no list. Both have the same background.
+            self.frame.set_ground_without_list(bg & 0xffffff);
         }
         match backdrop {
             Backdrop::Unknown => self.frame.note_opaque(),
@@ -443,11 +461,15 @@ pub(crate) unsafe extern "system" fn procedure(
                     });
                 }
             }
+            guard(|| pane.uncover());
             result
         }
         WM_ERASEBKGND | WM_PAINT if pane.kind == Kind::Container => {
             let result = default();
-            guard(|| pane.frame.clear_under(hwnd));
+            guard(|| {
+                pane.frame.clear_under(hwnd);
+                pane.frame.clear_pages();
+            });
             result
         }
         WM_ERASEBKGND => {
@@ -460,7 +482,7 @@ pub(crate) unsafe extern "system" fn procedure(
             default()
         }
         WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
-            pane.backdrop.set(Backdrop::Unknown);
+            pane.renew();
             default()
         }
         WM_SHOWWINDOW | WM_WINDOWPOSCHANGED => {

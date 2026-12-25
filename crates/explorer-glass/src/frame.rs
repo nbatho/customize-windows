@@ -25,6 +25,8 @@ use crate::pane::{self, Kind, Pane};
 use crate::{bar, canvas::Canvas, guard, imports, message};
 
 pub(crate) const ID: usize = 0x4357_4547;
+// WinUI content inside a window. It has nothing to paint on its own.
+const ISLAND: &str = "Microsoft.UI.Content.DesktopChildSiteBridge";
 // Four pixels at 100% scale. A wider space is something else.
 const WIDEST: i32 = 32;
 // Read by the application to see which frames are attached.
@@ -39,8 +41,8 @@ pub(crate) struct Frame {
     bar: Cell<bool>,
     // Background of the file list, unknown until it was painted.
     ground: Cell<Option<u32>>,
-    // First client row of the frame that shows glass. None on pages without
-    // a file list or tree, such as Home.
+    // First client row of the frame that shows glass. None without a file
+    // list, tree or page.
     cut: Cell<Option<i32>>,
     // Top and bottom margin as last sent to DWM.
     margins: Cell<(i32, i32)>,
@@ -48,6 +50,8 @@ pub(crate) struct Frame {
     panes: Cell<[HWND; 2]>,
     // Rows between the tab's top and the panes while the command bar is clear.
     under: Cell<Option<[i32; 2]>>,
+    // Home or Gallery while their own background is clear.
+    pages: RefCell<Vec<HWND>>,
     // Where the space between them was during the last scan.
     divider: Cell<Option<[i32; 4]>>,
     queued: Cell<bool>,
@@ -106,10 +110,9 @@ pub(crate) enum Role {
     Other,
 }
 
-fn classify(frame: HWND, hwnd: HWND) -> Option<(Kind, Role)> {
-    let kind = class(hwnd);
+fn classify(frame: HWND, hwnd: HWND, kind: &str) -> Option<(Kind, Role)> {
     if !matches!(
-        kind.as_str(),
+        kind,
         "ShellTabWindowClass"
             | "DUIViewWndClassName"
             | "DirectUIHWND"
@@ -132,7 +135,7 @@ fn classify(frame: HWND, hwnd: HWND) -> Option<(Kind, Role)> {
         return Some((Kind::Container, Role::Other));
     }
     let view = ancestors.iter().any(|name| name == "SHELLDLL_DefView");
-    Some(match kind.as_str() {
+    Some(match kind {
         "Edit" if view => (Kind::Solid, Role::Other),
         "Edit" => return None,
         "DirectUIHWND" | "SysListView32" if view => (Kind::Glass, Role::List),
@@ -151,6 +154,11 @@ impl Frame {
     pub fn set_ground(&self, color: u32) {
         if self.ground.replace(Some(color)) != Some(color) && self.bar.get() {
             self.queue_scan();
+        }
+    }
+    pub fn set_ground_without_list(&self, color: u32) {
+        if self.panes.get()[0].is_null() {
+            self.set_ground(color);
         }
     }
     pub fn captures(&self) -> bool {
@@ -222,11 +230,74 @@ impl Frame {
         }
     }
 
+    /// Follows a window of this frame with a subclass. Does nothing if it is
+    /// followed already. Returns whether it is new, or None without success.
+    fn follow(self: &Rc<Self>, child: HWND, kind: Kind, role: Role) -> Option<bool> {
+        // SAFETY: Windows of this thread. Subclass data is one Pane reference
+        // that the procedure releases with its window.
+        unsafe {
+            let mut data = 0;
+            if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) != 0 {
+                return Some(false);
+            }
+            let pane = Rc::into_raw(Pane::new(child, kind, role, self.clone()));
+            if SetWindowSubclass(child, Some(pane::procedure), ID, pane as usize) == 0 {
+                drop(Rc::from_raw(pane));
+                return None;
+            }
+        }
+        Some(true)
+    }
+
+    /// Top row of an island that takes the place of the file list. The command
+    /// bar and the title bar are islands as well, but only a few rows high.
+    fn page_top(&self, island: HWND, header: i32, bottom: i32) -> Option<i32> {
+        let mut r = RECT::default();
+        // SAFETY: Scalar queries, one local rectangle is written.
+        unsafe {
+            if IsWindowVisible(island) == 0 || GetClientRect(island, &mut r) == 0 {
+                return None;
+            }
+            MapWindowPoints(island, self.hwnd, (&raw mut r).cast(), 2);
+        }
+        let tall = (r.bottom.min(bottom) - r.top) * 2 > bottom - header;
+        (r.top >= header && tall && r.left != r.right).then_some(r.top)
+    }
+
+    /// Home and Gallery, with everything around them followed: any of these
+    /// windows can paint its white background below them again.
+    fn find_pages(
+        self: &Rc<Self>,
+        islands: Vec<HWND>,
+        header: i32,
+        bottom: i32,
+    ) -> Vec<(HWND, i32)> {
+        let mut pages = Vec::new();
+        for island in islands {
+            let Some(tab) = ancestors(self.hwnd, island) else {
+                continue;
+            };
+            let page = self.page_top(island, header, bottom);
+            if tab.last().map(String::as_str) == Some("ShellTabWindowClass") {
+                // Reports when it is shown, moved or hidden.
+                self.follow(island, Kind::Container, Role::Other);
+            }
+            let Some(top) = page else { continue };
+            // SAFETY: Parent walk over borrowed handles, ends at the frame.
+            let mut parent = unsafe { GetAncestor(island, GA_PARENT) };
+            while !parent.is_null() && parent != self.hwnd {
+                self.follow(parent, Kind::Container, Role::Other);
+                parent = unsafe { GetAncestor(parent, GA_PARENT) };
+            }
+            pages.push((island, top));
+        }
+        pages
+    }
+
     fn scan(self: &Rc<Self>) {
         self.queued.set(false);
         let mut client = RECT::default();
-        // SAFETY: Scalar queries on this thread's own windows. Subclass data
-        // is one Pane reference that the procedure releases with its window.
+        // SAFETY: Scalar queries on this thread's own windows.
         unsafe {
             if IsIconic(self.hwnd) != 0 || GetClientRect(self.hwnd, &mut client) == 0 {
                 return;
@@ -238,21 +309,22 @@ impl Frame {
         let mut panes = [null_mut(); 2];
         let mut around = Vec::new();
         let mut containers = Vec::new();
+        let mut islands = Vec::new();
         for child in descendants(self.hwnd) {
-            let Some((kind, role)) = classify(self.hwnd, child) else {
+            let name = class(child);
+            if name == ISLAND {
+                islands.push(child);
+            }
+            let Some((kind, role)) = classify(self.hwnd, child, &name) else {
                 continue;
             };
+            let Some(new) = self.follow(child, kind, role) else {
+                continue;
+            };
+            // SAFETY: Windows of this thread, see above.
             unsafe {
-                let mut data = 0;
-                if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) == 0 {
-                    let pane = Rc::into_raw(Pane::new(child, kind, role, self.clone()));
-                    if SetWindowSubclass(child, Some(pane::procedure), ID, pane as usize) == 0 {
-                        drop(Rc::from_raw(pane));
-                        continue;
-                    }
-                    if kind != Kind::Container {
-                        InvalidateRect(child, null(), 1);
-                    }
+                if new && kind != Kind::Container {
+                    InvalidateRect(child, null(), 1);
                 }
                 if IsWindowVisible(child) == 0 {
                     continue;
@@ -278,19 +350,44 @@ impl Frame {
                 }
             }
         }
-        let glass = self.show_bar();
+        let mut pages = if self.bar.get() {
+            self.find_pages(islands, header, client.bottom)
+        } else {
+            Vec::new()
+        };
+        let mut found = self.show_bar(cut.is_some(), !pages.is_empty());
+        if !found.page {
+            pages.clear();
+        }
+        if cut.is_none() {
+            // The tree can be turned off. Without glass below it, a clear bar
+            // would be black.
+            cut = pages.iter().map(|page| page.1).min();
+            if cut.is_none() && found.root {
+                found = self.show_bar(false, false);
+            }
+        }
+        let glass = found.root;
+        let pages: Vec<HWND> = pages.into_iter().map(|page| page.0).collect();
+        let opened = self.pages.replace(pages.clone()) != pages;
         let under = cut.filter(|&y| glass && header < y).map(|y| [header, y]);
         self.under.set(under);
         if under.is_some() {
             // Whatever Explorer painted below the bar has to be clear as well.
             cut = Some(header);
         }
-        self.note(|s| (s.lists, s.trees, s.bar) = (lists, trees, glass));
+        self.note(|s| {
+            (s.lists, s.trees) = (lists, trees);
+            (s.bar, s.page) = (glass, found.page);
+        });
         let bottom = cut.map_or(0, |y| client.bottom - y);
         let moved = self.cut.replace(cut) != cut;
         self.extend(header, bottom, false);
         for child in containers {
             self.clear_under(child);
+        }
+        if opened {
+            self.clear_pages();
         }
         self.panes.set(panes);
         let place = self
@@ -349,17 +446,52 @@ impl Frame {
         }
     }
 
-    fn show_bar(&self) -> bool {
-        if !self.bar.get() {
-            return false;
+    /// The same for whatever lies below Home or Gallery. The island covers
+    /// these pixels with its own content, so nothing visible is written.
+    pub fn clear_pages(&self) {
+        let Ok(pages) = self.pages.try_borrow() else {
+            return;
+        };
+        for &island in pages.iter() {
+            let mut r = RECT::default();
+            // SAFETY: Windows of this thread. A handle that is gone fails.
+            unsafe {
+                if GetClientRect(island, &mut r) == 0 {
+                    continue;
+                }
+                let dc = GetDCEx(island, null_mut(), DCX_CACHE | DCX_CLIPSIBLINGS);
+                if !dc.is_null() {
+                    PatBlt(dc, 0, 0, r.right, r.bottom, BLACKNESS);
+                    ReleaseDC(island, dc);
+                }
+            }
         }
-        let tint = self.tint.get();
-        match self.ground.get() {
-            Some(ground) => bar::show(Some(bar_color(ground, tint))),
-            // Clear glass doesn't depend on the theme.
-            None if tint == 0 => bar::show(Some(0)),
-            None => false,
+    }
+
+    /// `panes` and `page` tell where there is glass to show.
+    fn show_bar(&self, panes: bool, page: bool) -> bar::Found {
+        // The color depends on the theme, which only a painted pane shows.
+        let ground = self.ground.get();
+        if !self.bar.get() || ground.is_none() {
+            return bar::Found::default();
         }
+        let color = ground.filter(|_| panes || page);
+        let color = color.map(|ground| bar_color(ground, self.tint.get()));
+        bar::show(color, page, ground)
+    }
+
+    /// The theme may be another one. Explorer often tells only this window.
+    fn renew(&self) {
+        for child in descendants(self.hwnd) {
+            let mut data = 0;
+            // SAFETY: Set by follow and valid while the subclass exists.
+            unsafe {
+                if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) != 0 {
+                    (*(data as *const Pane)).renew();
+                }
+            }
+        }
+        self.redraw(0);
     }
 
     // Other windows of this thread may still want it.
@@ -367,7 +499,7 @@ impl Frame {
         if self.bar.replace(false)
             && !FRAMES.with_borrow(|frames| frames.iter().any(|f| f.bar.get()))
         {
-            bar::show(None);
+            bar::show(None, false, self.ground.get());
         }
     }
 
@@ -456,6 +588,7 @@ impl Frame {
 
     fn release(&self, owner_lost: bool) {
         self.under.set(None);
+        self.pages.take();
         self.restore_bar();
         // SAFETY: All windows belong to this thread. Every removed subclass
         // gives back the one reference it owned.
@@ -537,6 +670,7 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
         cut: Cell::new(None),
         panes: Cell::new([null_mut(); 2]),
         under: Cell::new(None),
+        pages: RefCell::default(),
         divider: Cell::new(None),
         margins: Cell::new((0, 0)),
         queued: Cell::new(false),
@@ -631,6 +765,7 @@ unsafe extern "system" fn created(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
                     | "SysHeader32"
                     | "ShellTabWindowClass"
                     | "Edit"
+                    | ISLAND
             ) {
                 FRAMES.with_borrow(|frames| frames.iter().for_each(|f| f.queue_scan()));
             }
@@ -652,6 +787,7 @@ fn command(frame: &Rc<Frame>, command: Command) -> LRESULT {
                 frame.bar.set(true);
                 bar::connect();
             } else {
+                frame.pages.take();
                 frame.restore_bar();
             }
             if frame.tint.replace(tint) != tint {
@@ -722,6 +858,9 @@ unsafe extern "system" fn procedure(
             guard(|| {
                 find(hwnd).inspect(|frame| {
                     frame.hold();
+                    if matches!(msg, WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE) {
+                        frame.renew();
+                    }
                     frame.queue_scan();
                 })
             });

@@ -79,6 +79,8 @@ pub struct Status {
     pub flat: bool,
     /// The command bar shows glass.
     pub bar: bool,
+    /// Home or Gallery shows glass.
+    pub page: bool,
 }
 
 const ANSWER: u64 = 0x4743 << 48;
@@ -92,7 +94,8 @@ impl Status {
             | u64::from(self.corrected) << 17
             | u64::from(self.opaque) << 18
             | u64::from(self.flat) << 19
-            | u64::from(self.bar) << 20) as usize
+            | u64::from(self.bar) << 20
+            | u64::from(self.page) << 21) as usize
     }
 
     pub fn decode(word: usize) -> Option<Self> {
@@ -105,18 +108,21 @@ impl Status {
             opaque: word64 >> 18 & 1 != 0,
             flat: word64 >> 19 & 1 != 0,
             bar: word64 >> 20 & 1 != 0,
+            page: word64 >> 21 & 1 != 0,
         };
         (status.encode() == word).then_some(status)
     }
 }
 
-/// Elements that give the command bar its solid background.
+/// WinUI elements that give a part of the window its solid background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarPart {
-    /// The grid behind everything.
+    /// The grid behind the command bar.
     Root,
     /// A toolbar on top of it.
     Commands,
+    /// The grid behind Home or Gallery, in place of a file list.
+    Page,
 }
 
 fn is(units: &[u16], text: &str) -> bool {
@@ -124,20 +130,32 @@ fn is(units: &[u16], text: &str) -> bool {
     units.len() == text.len() && units.iter().copied().eq(text.bytes().map(u16::from))
 }
 
-/// The control that contains the grid.
-pub fn bar_control(kind: &[u16]) -> bool {
+/// A control whose only child is one of these grids.
+pub fn bar_control(kind: &[u16]) -> Option<BarPart> {
     [
-        "FileExplorerExtensions.CommandBarControl",
-        "FileExplorerExtensions.CommandBarControl_Wave1",
+        ("FileExplorerExtensions.CommandBarControl", BarPart::Root),
+        (
+            "FileExplorerExtensions.CommandBarControl_Wave1",
+            BarPart::Root,
+        ),
+        ("FileExplorerExtensions.GalleryViewControl", BarPart::Page),
     ]
     .iter()
-    .any(|name| is(kind, name))
+    .find_map(|(name, part)| is(kind, name).then_some(*part))
 }
 
-/// `inside` tells that the parent is a `bar_control`.
-pub fn bar_part(kind: &[u16], name: &[u16], inside: bool) -> Option<BarPart> {
+/// `inside` is what `bar_control` said about the parent.
+pub fn bar_part(kind: &[u16], name: &[u16], inside: Option<BarPart>) -> Option<BarPart> {
     if is(kind, "Microsoft.UI.Xaml.Controls.Grid") {
-        (inside || is(name, "CommandBarControlRootGrid")).then_some(BarPart::Root)
+        inside.or_else(|| {
+            [
+                ("CommandBarControlRootGrid", BarPart::Root),
+                ("HomeViewRootGrid", BarPart::Page),
+                ("GalleryRootGrid", BarPart::Page),
+            ]
+            .iter()
+            .find_map(|(text, part)| is(name, text).then_some(*part))
+        })
     } else if is(kind, "Microsoft.UI.Xaml.Controls.CommandBar") {
         ["FileExplorerCommandBar", "FileExplorerSecondaryCommandBar"]
             .iter()
@@ -148,11 +166,16 @@ pub fn bar_part(kind: &[u16], name: &[u16], inside: bool) -> Option<BarPart> {
     }
 }
 
+/// Whether a known background still belongs to the theme shown now.
+pub fn same_theme(a: u32, b: u32) -> bool {
+    (a as u8 >= 128) == (b as u8 >= 128)
+}
+
 /// The glass of the panes as a Windows.UI.Color: A, R, G, B in memory and not
 /// premultiplied. `ground` is the pane's own background.
 pub fn bar_color(ground: u32, tint: u8) -> u32 {
     let gray = ground as u8;
-    let alpha = (u32::from(tint.min(100)) * 255 / 100) as u8;
+    let alpha = (crate::glass_mask::strength(gray, tint) * 255 / 100) as u8;
     u32::from_le_bytes([alpha, gray, gray, gray])
 }
 
@@ -166,45 +189,54 @@ mod tests {
         let part = |kind: &str, name: &str, inside| bar_part(&utf16(kind), &utf16(name), inside);
         let grid = "Microsoft.UI.Xaml.Controls.Grid";
         let bar = "Microsoft.UI.Xaml.Controls.CommandBar";
+        let root = Some(BarPart::Root);
+        let page = Some(BarPart::Page);
+        assert_eq!(part(grid, "CommandBarControlRootGrid", None), root);
+        assert_eq!(part(grid, "", root), root);
+        assert_eq!(part(grid, "HomeViewRootGrid", None), page);
+        assert_eq!(part(grid, "GalleryRootGrid", None), page);
+        assert_eq!(part(grid, "GalleryRootGrid", page), page);
         assert_eq!(
-            part(grid, "CommandBarControlRootGrid", false),
-            Some(BarPart::Root)
-        );
-        assert_eq!(part(grid, "", true), Some(BarPart::Root));
-        assert_eq!(
-            part(bar, "FileExplorerCommandBar", false),
+            part(bar, "FileExplorerCommandBar", None),
             Some(BarPart::Commands)
         );
         for (kind, name, inside) in [
-            (grid, "", false),
-            (grid, "NavigationBarControlGrid", false),
-            (grid, "CommandBarControlRootGrid2", false),
-            (bar, "", true),
+            (grid, "", None),
+            (grid, "NavigationBarControlGrid", None),
+            (grid, "CommandBarControlRootGrid2", None),
+            (bar, "", root),
+            ("Microsoft.UI.Xaml.Controls.Border", "", page),
             (
                 "Windows.UI.Xaml.Controls.Grid",
                 "CommandBarControlRootGrid",
-                true,
+                root,
             ),
         ] {
             assert_eq!(part(kind, name, inside), None, "{kind}#{name}");
         }
-        assert!(bar_control(&utf16(
-            "FileExplorerExtensions.CommandBarControl_Wave1"
-        )));
-        assert!(!bar_control(&utf16(
-            "FileExplorerExtensions.NavigationBarControl"
-        )));
+        for (kind, inside) in [
+            ("CommandBarControl_Wave1", root),
+            ("GalleryViewControl", page),
+            ("NavigationBarControl", None),
+        ] {
+            let kind = format!("FileExplorerExtensions.{kind}");
+            assert_eq!(bar_control(&utf16(&kind)), inside);
+        }
+        assert!(same_theme(0xffffff, 0xf3f3f3) && same_theme(0x191919, 0x202020));
+        assert!(!same_theme(0x191919, 0xffffff));
     }
 
     #[test]
     fn the_bar_has_the_strength_of_the_panes_below() {
         for tint in TINTS {
-            let [a, r, g, b] = bar_color(0x00ffffff, tint).to_le_bytes();
-            assert_eq!([r, g, b], [255; 3]);
-            let pane = crate::glass_mask::material(255, tint) >> 24;
-            assert!(u32::from(a).abs_diff(pane) <= 1, "{tint}");
+            for gray in [25, 255] {
+                let [a, r, g, b] = bar_color(gray * 0x010101, tint).to_le_bytes();
+                assert_eq!([r, g, b], [gray as u8; 3]);
+                let pane = crate::glass_mask::material(gray as u8, tint) >> 24;
+                assert!(u32::from(a).abs_diff(pane) <= 1, "{gray} {tint}");
+            }
         }
-        assert_eq!(bar_color(0x00191919, 0).to_le_bytes()[0], 0);
+        assert_eq!(bar_color(0x00ffffff, 0).to_le_bytes()[0], 0);
     }
 
     #[test]
@@ -240,6 +272,7 @@ mod tests {
             opaque: true,
             flat: true,
             bar: true,
+            page: true,
         };
         assert_eq!(Status::decode(status.encode()), Some(status));
         assert_eq!(

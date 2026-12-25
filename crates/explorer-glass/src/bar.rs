@@ -1,6 +1,7 @@
-//! The command bar above the panes (New, Sort, View). Explorer draws it with
-//! WinUI, so there is no paint to catch. The diagnostics service that Visual
-//! Studio uses reports every element, two of them carry the solid background.
+//! The command bar above the panes (New, Sort, View), and Home and Gallery in
+//! place of a file list. Explorer draws them with WinUI, so there is no paint
+//! to catch. The diagnostics service that Visual
+//! Studio uses reports every element, a few of them carry the solid background.
 //!
 //! Nothing here runs before the option is chosen. The service can't be turned
 //! off again and only accepts one subscriber, so it is connected once per
@@ -13,7 +14,7 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
-use customize_windows_core::explorer_glass::{BarPart, bar_control, bar_part};
+use customize_windows_core::explorer_glass::{BarPart, bar_control, bar_part, same_theme};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -168,7 +169,7 @@ struct Background {
 impl Background {
     fn of(element: &Com, part: BarPart) -> Option<Self> {
         let (class, iid, slot) = match part {
-            BarPart::Root => ("Microsoft.UI.Xaml.Controls.Panel", PANEL, 6),
+            BarPart::Root | BarPart::Page => ("Microsoft.UI.Xaml.Controls.Panel", PANEL, 6),
             BarPart::Commands => ("Microsoft.UI.Xaml.Controls.Control", CONTROL, 23),
         };
         let owner = statics(element, class, &iid)?;
@@ -218,11 +219,19 @@ impl Background {
     }
 }
 
+/// Our brush on one element, and what it replaced.
+struct Shown {
+    brush: Com,
+    color: u32,
+    original: Option<Com>,
+    // Background of the panes when `original` was drawn.
+    ground: u32,
+}
+
 struct Part {
     element: Com, // IWeakReference
     part: BarPart,
-    // Our brush with its color, and what was there before.
-    shown: Option<(Com, u32, Option<Com>)>,
+    shown: Option<Shown>,
 }
 
 impl Part {
@@ -236,43 +245,62 @@ impl Part {
         }
     }
 
-    fn show(&mut self, element: &Com, color: u32) -> Option<()> {
+    fn show(&mut self, element: &Com, color: u32, now: u32) -> Option<()> {
         let target = Background::of(element, self.part)?;
         let local = target.local()?;
-        let ours = |shown: &(Com, u32, Option<Com>)| {
-            local.as_ref().is_some_and(|value| value.is(&shown.0))
-        };
-        let original = match self.shown.take_if(|shown| ours(shown)) {
-            Some(shown) if shown.1 == color => {
+        let ours = |shown: &mut Shown| local.as_ref().is_some_and(|value| value.is(&shown.brush));
+        let (original, ground) = match self.shown.take_if(ours) {
+            Some(shown) if shown.color == color => {
                 self.shown = Some(shown);
                 return Some(());
             }
-            Some((_, _, original)) => original,
+            Some(shown) => (shown.original, shown.ground),
             // First time, or Explorer has put a new background there since.
             None => {
                 if let Some(value) = &local {
                     // Leave anything that isn't a plain brush alone.
                     value.query(&BRUSH)?;
                 }
-                local
+                (local, now)
             }
         };
         let brush = solid(element, color)?;
         let set = target.set(Some(&brush));
         // Even a failed write may have to be taken back.
-        self.shown = Some((brush, color, original));
+        self.shown = Some(Shown {
+            brush,
+            color,
+            original,
+            ground,
+        });
         set.then_some(())
     }
 
-    fn restore(&mut self, element: &Com) {
-        let Some((brush, _, original)) = self.shown.take() else {
+    /// `now` is the current background of the panes.
+    fn restore(&mut self, element: &Com, now: Option<u32>) {
+        let Some(shown) = self.shown.take() else {
             return;
         };
-        if let Some(target) = Background::of(element, self.part)
-            && target.local().flatten().is_some_and(|v| v.is(&brush))
-        {
-            target.set(original.as_ref());
+        let Some(target) = Background::of(element, self.part) else {
+            return;
+        };
+        if !target.local().flatten().is_some_and(|v| v.is(&shown.brush)) {
+            return;
         }
+        // Reading the brush lost its link to the theme. After a change it is
+        // the one for the other theme, and new text can't be read on it.
+        let mut value = shown.original;
+        if value.is_some()
+            && let Some(now) = now.filter(|&now| !same_theme(now, shown.ground))
+        {
+            let gray = now as u8;
+            let color = match self.part {
+                BarPart::Root | BarPart::Page => u32::from_le_bytes([255, gray, gray, gray]),
+                BarPart::Commands => 0,
+            };
+            value = solid(element, color).or(value);
+        }
+        target.set(value.as_ref());
     }
 }
 
@@ -281,8 +309,8 @@ thread_local! {
     // back a reference would call into it.
     static PARTS: RefCell<ManuallyDrop<Vec<Part>>> =
         const { RefCell::new(ManuallyDrop::new(Vec::new())) };
-    // Handles of the control around the grid. Some versions don't name the grid.
-    static CONTROLS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    // Handles of the control around a grid. Some versions don't name the grid.
+    static CONTROLS: RefCell<Vec<(u64, BarPart)>> = const { RefCell::new(Vec::new()) };
 }
 
 // XAML can report new elements while it handles one of our calls. Never call
@@ -291,23 +319,36 @@ fn take() -> Vec<Part> {
     PARTS.with_borrow_mut(|parts| std::mem::take(&mut **parts))
 }
 
+/// Which backgrounds have the requested color now.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Found {
+    pub root: bool,
+    pub page: bool,
+}
+
 /// Gives the bar of this thread's windows one color, or its own background
-/// back. Returns whether there is a bar with that color now.
-pub(crate) fn show(color: Option<u32>) -> bool {
-    let mut root = false;
+/// back. Home and Gallery follow only while `page` is set. `ground` is the
+/// current background of the panes.
+pub(crate) fn show(color: Option<u32>, page: bool, ground: Option<u32>) -> Found {
+    let mut found = Found::default();
     let mut parts = take();
     parts.retain_mut(|part| {
         let Some(element) = part.resolve() else {
             return false;
         };
-        match color {
-            Some(color) => {
+        match color.zip(ground) {
+            Some((color, ground)) if page || part.part != BarPart::Page => {
                 // The controls lie on the grid. Only one may add its color.
-                let own = if part.part == BarPart::Root { color } else { 0 };
-                let shown = part.show(&element, own).is_some();
-                root |= shown && part.part == BarPart::Root;
+                let own = if part.part == BarPart::Commands {
+                    0
+                } else {
+                    color
+                };
+                let shown = part.show(&element, own, ground).is_some();
+                found.root |= shown && part.part == BarPart::Root;
+                found.page |= shown && part.part == BarPart::Page;
             }
-            None => part.restore(&element),
+            _ => part.restore(&element, ground),
         }
         true
     });
@@ -315,7 +356,7 @@ pub(crate) fn show(color: Option<u32>) -> bool {
         parts.append(now);
         **now = parts;
     });
-    root
+    found
 }
 
 /// The window is closing. Its elements go away with it.
@@ -362,15 +403,18 @@ impl Drop for Text {
 }
 
 fn added(parent: u64, id: u64, kind: &[u16], name: &[u16]) -> Option<()> {
-    if bar_control(kind) {
+    if let Some(part) = bar_control(kind) {
         CONTROLS.with_borrow_mut(|list| {
-            if !list.contains(&id) {
-                list.push(id);
+            if !list.iter().any(|(known, _)| *known == id) {
+                list.push((id, part));
             }
         });
         return None;
     }
-    let inside = CONTROLS.with_borrow(|list| list.contains(&parent));
+    let inside = CONTROLS.with_borrow(|list| {
+        let known = list.iter().find(|(known, _)| *known == parent)?;
+        Some(known.1)
+    });
     let part = bar_part(kind, name, inside)?;
     let service = &SERVICE.get()?.0;
     // SAFETY: GetIInspectableFromHandle and GetWeakReference, for the element
@@ -406,7 +450,7 @@ unsafe extern "system" fn change(
         };
         guard(|| added(relation.parent, element.id, kind.units(), name.units()));
     } else {
-        guard(|| CONTROLS.with_borrow_mut(|list| list.retain(|id| *id != element.id)));
+        guard(|| CONTROLS.with_borrow_mut(|list| list.retain(|(id, _)| *id != element.id)));
     }
     S_OK
 }

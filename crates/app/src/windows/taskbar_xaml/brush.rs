@@ -1,6 +1,10 @@
 //! Apartment-local Background overrides. Never change UIElement.Opacity.
 use super::*;
 use customize_windows_core::glass::{Brush, luminosity};
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::w;
 
 const BORDER: GUID = GUID::from_u128(0xb81d1639_e911_4fd7_a4c4_b9c7f008b7fc);
 const PANEL: GUID = GUID::from_u128(0xf23d6b5d_8330_47a6_a046_25f509b25232);
@@ -27,6 +31,93 @@ fn markup(kind: Brush, tint: u8) -> String {
     } else {
         r#"<SolidColorBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Color="Transparent" />"#.into()
     }
+}
+
+/// Close to the shell's own panel, and unlike a brush that was read from an
+/// element it follows every later change of the theme.
+const PANEL_LIKE_THE_SHELL: &str = r#"<AcrylicBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BackgroundSource="Backdrop" TintColor="{ThemeResource SystemChromeMediumLowColor}" TintOpacity="0.50" TintLuminosityOpacity="0.96" FallbackColor="{ThemeResource SystemChromeMediumLowColor}" />"#;
+
+/// The theme a brush was made for. Reading one loses its link to the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawn {
+    Light,
+    Dark,
+    /// Follows the theme by itself, or shows nothing.
+    Any,
+}
+
+impl Drawn {
+    /// Start and quick settings use the theme of the taskbar. None if unknown.
+    fn now() -> Option<Self> {
+        let mut light = 0u32;
+        let mut size = 4;
+        // SAFETY: Fixed terminated names. Exactly one DWORD fits the buffer.
+        let error = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                w!("SystemUsesLightTheme"),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&raw mut light).cast(),
+                &mut size,
+            )
+        };
+        (error == 0).then_some(if light == 0 { Self::Dark } else { Self::Light })
+    }
+
+    /// Whether text of the theme shown now can be read on this brush.
+    fn fits(self, now: Option<Self>) -> bool {
+        self == Self::Any || now.is_none_or(|now| now == self)
+    }
+}
+
+thread_local! {
+    // Brushes that were given back, with the theme they belong to. The shell
+    // may keep one through a change of the theme, and the next session has to
+    // know. Leaked with the thread, whose XAML is gone by then.
+    static RETURNED: RefCell<ManuallyDrop<Vec<(Ptr, Drawn)>>> =
+        const { RefCell::new(ManuallyDrop::new(Vec::new())) };
+}
+// A few elements, each with one brush per theme.
+const MOST: usize = 16;
+
+fn remember(brush: &Ptr, drawn: Drawn) {
+    if known(brush).is_some() {
+        return;
+    }
+    let Some(own) = brush.query(&IUnknown::IID) else {
+        return;
+    };
+    let old = RETURNED.with_borrow_mut(|list| {
+        list.push((own, drawn));
+        (list.len() > MOST).then(|| list.remove(0))
+    });
+    // Released after the borrow, because XAML may call back.
+    drop(old);
+}
+
+fn known(brush: &Ptr) -> Option<Drawn> {
+    RETURNED.with_borrow(|list| {
+        let entry = list.iter().find(|(own, _)| own.same_object(brush))?;
+        Some(entry.1)
+    })
+}
+
+#[test]
+fn a_brush_only_returns_to_the_theme_it_was_made_for() {
+    for (brush, now, fits) in [
+        (Drawn::Light, Some(Drawn::Light), true),
+        (Drawn::Light, Some(Drawn::Dark), false),
+        (Drawn::Dark, Some(Drawn::Light), false),
+        (Drawn::Any, Some(Drawn::Dark), true),
+        (Drawn::Dark, None, true),
+    ] {
+        assert_eq!(brush.fits(now), fits, "{brush:?} {now:?}");
+    }
+    // Follows the theme, blurs, and is solid while transparency is off.
+    assert_eq!(PANEL_LIKE_THE_SHELL.matches("{ThemeResource ").count(), 2);
+    assert!(PANEL_LIKE_THE_SHELL.contains("FallbackColor="));
 }
 
 fn create(kind: Brush, tint: u8) -> Option<Ptr> {
@@ -89,6 +180,22 @@ fn start_brush_on_private_xaml() {
                 assert!(overlay.apply() && overlay.installed());
                 assert!(overlay.restore() && main.restore());
             }
+            // Given back after the theme has changed.
+            let other = match Drawn::now() {
+                Some(Drawn::Dark) => Drawn::Light,
+                _ => Drawn::Dark,
+            };
+            let plain = load_markup(r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="White"/>"#).unwrap();
+            let mut main = Background::capture(&plain, Brush::Border, tint).unwrap();
+            assert!(main.apply());
+            main.drawn = other;
+            assert!(main.restore() && !main.installed());
+            let left = read(&main.object, &main.property, true).unwrap();
+            assert!(!left.same_object(&main.original) && !left.same_object(&main.brush));
+            assert_eq!(known(&left), Some(Drawn::Any));
+            assert!(main.apply() && main.restore());
+            let again = read(&main.object, &main.property, true).unwrap();
+            assert!(again.same_object(&left));
         }
         let closable = manager.query(&CLOSABLE).unwrap();
         // SAFETY: IClosable.Close is slot 6, invoked on the owning STA.
@@ -123,6 +230,9 @@ pub(crate) struct Background {
     original: Ptr,
     unset: Ptr,
     brush: Ptr,
+    kind: Brush,
+    // The theme of `original`.
+    drawn: Drawn,
     attempted: bool,
 }
 
@@ -158,6 +268,8 @@ impl Background {
             original,
             unset,
             brush: create(kind, tint)?,
+            kind,
+            drawn: Drawn::Any,
             attempted: false,
         })
     }
@@ -197,6 +309,7 @@ impl Background {
         if !current.same_object(&self.unset) && current.query(&BRUSH).is_none() {
             return false;
         }
+        self.drawn = known(&current).or_else(Drawn::now).unwrap_or(Drawn::Any);
         self.original = current;
         // Even a failed SetValue may require rollback.
         self.attempted = true;
@@ -212,21 +325,42 @@ impl Background {
         if !current.same_object(&self.brush) {
             return true;
         }
-        let success = if self.original.same_object(&self.unset) {
+        let inherited = self.original.same_object(&self.unset);
+        let restored = if inherited {
             // SAFETY: IDependencyObject.ClearValue slot 8 restores style inheritance.
-            unsafe {
+            let cleared = unsafe {
                 let clear: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT =
                     self.object.slot(8);
                 succeeded(clear(self.object.raw(), self.property.raw()))
-            }
+            };
+            cleared && local().is_some_and(|v| v.same_object(&self.original))
+        } else if !self.drawn.fits(Drawn::now()) && self.replace() {
+            true
         } else {
-            self.set(&self.original)
+            let set = self.set(&self.original);
+            remember(&self.original, self.drawn);
+            set && local().is_some_and(|v| v.same_object(&self.original))
         };
-        let restored = success && local().is_some_and(|v| v.same_object(&self.original));
         if restored {
             self.attempted = false;
         }
         restored
+    }
+
+    /// The original brush belongs to the other theme: light text would end up
+    /// on a light panel. Leave something readable that follows the theme.
+    fn replace(&self) -> bool {
+        if !self.kind.acrylic() {
+            // A layer above the panel, which has its own background again.
+            remember(&self.brush, Drawn::Any);
+            return true;
+        }
+        let Some(panel) = load_markup(PANEL_LIKE_THE_SHELL) else {
+            return false;
+        };
+        remember(&panel, Drawn::Any);
+        self.set(&panel)
+            && read(&self.object, &self.property, true).is_some_and(|v| v.same_object(&panel))
     }
 }
 

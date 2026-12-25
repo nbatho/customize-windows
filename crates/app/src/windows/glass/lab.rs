@@ -213,10 +213,54 @@ fn bar_points(frame: HWND) -> Vec<POINT> {
     }
 }
 
+/// Points across Home or Gallery. Text, pictures and cards cover some of them.
+fn page_points(frame: HWND) -> Vec<POINT> {
+    let mut client = RECT::default();
+    let mut best = RECT::default();
+    // SAFETY: Class and geometry of the disposable frame's children only.
+    unsafe {
+        GetClientRect(frame, &mut client);
+        for h in panes::children(frame) {
+            let mut r = RECT::default();
+            let mut name = [0u16; 96];
+            let n = GetClassNameW(h, name.as_mut_ptr(), 96).max(0) as usize;
+            let island = String::from_utf16_lossy(&name[..n])
+                == "Microsoft.UI.Content.DesktopChildSiteBridge";
+            if island
+                && IsWindowVisible(h) != 0
+                && GetWindowRect(h, &mut r) != 0
+                && r.bottom - r.top > best.bottom - best.top
+            {
+                best = r;
+            }
+        }
+    }
+    let [w, h] = [best.right - best.left, best.bottom - best.top];
+    // The command bar alone is one of these windows, too.
+    if h * 2 < client.bottom {
+        return Vec::new();
+    }
+    let share = |size: i32, i: i32| size * (2 * i + 1) / 24;
+    (0..144)
+        .map(|i| POINT {
+            x: best.left + share(w, i % 12),
+            y: best.top + share(h, i / 12),
+        })
+        .collect()
+}
+
+pub(super) fn page_colors(frame: HWND) -> Vec<u32> {
+    colors(frame, page_points(frame))
+}
+
 /// What is visible on the command bar. Empty if something covers the window.
 pub(super) fn bar_colors(frame: HWND) -> Vec<u32> {
+    colors(frame, bar_points(frame))
+}
+
+fn colors(frame: HWND, points: Vec<POINT>) -> Vec<u32> {
     let mut colors = Vec::new();
-    for p in bar_points(frame) {
+    for p in points {
         // SAFETY: Reads one pixel of the screen where the frame is on top.
         unsafe {
             if GetAncestor(WindowFromPoint(p), GA_ROOT) != frame {
@@ -230,12 +274,21 @@ pub(super) fn bar_colors(frame: HWND) -> Vec<u32> {
     colors
 }
 
-/// Every window below the first of these points, with its class, place and own
-/// pixel. The pixel includes the alpha that DWM uses.
 pub(super) fn bar_layers(frame: HWND) {
-    let Some(p) = bar_points(frame).first().copied() else {
-        return;
-    };
+    if let Some(p) = bar_points(frame).first() {
+        layers(frame, *p);
+    }
+}
+
+pub(super) fn page_layers(frame: HWND, index: usize) {
+    if let Some(p) = page_points(frame).get(index) {
+        layers(frame, *p);
+    }
+}
+
+/// Every window below this point, with its class, place and own pixel. The
+/// pixel includes the alpha that DWM uses.
+fn layers(frame: HWND, p: POINT) {
     for h in std::iter::once(frame).chain(panes::children(frame)) {
         let mut r = RECT::default();
         let mut name = [0u16; 96];
