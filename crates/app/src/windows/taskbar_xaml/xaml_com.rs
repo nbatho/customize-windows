@@ -1,4 +1,6 @@
 use std::ffi::c_void;
+#[path = "brush.rs"]
+pub(crate) mod brush;
 use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
 

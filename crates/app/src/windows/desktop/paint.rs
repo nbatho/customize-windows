@@ -1999,6 +1999,140 @@ impl Canvas {
         }
     }
 
+    fn glass(&self, desktop: &Desktop, x: i32, width: i32) {
+        let p = self.palette;
+        self.label(
+            Rect(x, 99, width, 32),
+            "Kính mờ nền Windows",
+            20,
+            600,
+            p.ink,
+        );
+        let row = |y, icon, title: &str, note: &str| {
+            self.draw_row_with_icon(
+                Rect(x, y, width, 62),
+                icon,
+                title,
+                Some(note),
+                290,
+                (true, false),
+            );
+        };
+        self.surface_card(Rect(x, 147, width, 62));
+        row(
+            147,
+            Icon::Sparkles,
+            "Hiệu ứng trong suốt Windows",
+            desktop.glass_state(),
+        );
+        self.surface_card(Rect(x, 228, width, 123));
+        row(
+            228,
+            Icon::Monitor,
+            "File Explorer · Acrylic",
+            "Đổi khung cửa sổ đang mở. Trả nền gốc để hoàn tác cả hai hàng.",
+        );
+        self.fill_rgb(Rect(x + 16, 289, width - 32, 1), p.outline_variant);
+        row(
+            289,
+            Icon::Palette,
+            "Danh sách tệp và thanh bên",
+            "Dùng nền Acrylic phía sau hai vùng. Giữ nguyên chữ và biểu tượng.",
+        );
+        for (i, (title, note)) in [
+            ("Start Menu", "Nhấn phím Windows sau khi chọn Áp dụng."),
+            (
+                "Cài đặt nhanh",
+                "Nhấn Win+A sau khi chọn Áp dụng để mở bảng.",
+            ),
+            (
+                "Thông báo và lịch",
+                "Đặt độ đậm riêng phía sau Win+N. Windows điều khiển độ nhòe.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let top = 375 + i as i32 * 70;
+            let status = desktop.glass.sessions[i].note;
+            self.surface_card(Rect(x, top, width, 62));
+            row(
+                top,
+                Icon::Sparkles,
+                title,
+                if status.is_empty() { note } else { status },
+            );
+        }
+        self.label(
+            Rect(x, 584, width, 28),
+            "Mức màu thấp làm nền phía sau hiện rõ hơn. Chữ và biểu tượng giữ nguyên.",
+            13,
+            400,
+            p.quiet,
+        );
+    }
+
+    fn transparency(&self, desktop: &Desktop, x: i32, width: i32) {
+        use customize_windows_core::window_opacity::MIN;
+        let p = self.palette;
+        let panel = &desktop.transparency;
+        self.label(Rect(x, 103, 230, 36), "Độ đậm cửa sổ", 20, 600, p.ink);
+        let state = if panel.session.active() {
+            "Đang bật"
+        } else {
+            "Đã tắt"
+        };
+        self.pill_badge(
+            Rect(x + 194, 109, 90, 24),
+            state,
+            p.primary_container,
+            p.on_primary_container,
+        );
+        self.surface_card(Rect(x, 150, width, 178));
+        self.label(Rect(x+20,157,width-40,26),"Áp dụng cho cả chữ và hình ảnh. 100% là đục hoàn toàn. Cửa sổ phóng to luôn dùng mức thứ ba.",13,400,p.quiet);
+        self.surface_card(Rect(x, 416, width, 186));
+        self.label(
+            Rect(x + 20, 426, width - 40, 24),
+            "Theo ứng dụng",
+            16,
+            600,
+            p.ink,
+        );
+        self.label(Rect(x+20,451,width-40,24),"Các cửa sổ cùng tên .exe dùng mức riêng. Danh sách ngoại lệ trong Quản lý cửa sổ vẫn có hiệu lực.",13,400,p.quiet);
+        if panel.draft.apps.is_empty() {
+            self.label(
+                Rect(x + 20, 537, width - 40, 40),
+                "Thêm ứng dụng để đặt mức riêng cho mọi trạng thái cửa sổ.",
+                13,
+                400,
+                p.quiet,
+            );
+        }
+        for (i, (title, level)) in panel.rows().enumerate() {
+            let track = super::transparency::track(x, width, i);
+            let Rect(tx, y, w, _) = track;
+            self.label(Rect(x + 20, y - 11, 172, 26), title, 14, 500, p.ink);
+            self.card_rgb(track, p.highest, p.highest, 2);
+            let span = i32::from(100 - MIN);
+            let offset = (i32::from(level - MIN) * w + span / 2) / span;
+            if offset > 0 {
+                self.card_rgb(Rect(tx, y, offset, 4), p.primary, p.primary, 2);
+            }
+            self.card_rgb(
+                Rect(tx + offset - 8, y - 6, 16, 16),
+                p.primary,
+                p.on_primary,
+                8,
+            );
+            self.pill_badge(
+                Rect(tx + w + 60, y - 10, 58, 24),
+                &format!("{level}%"),
+                p.primary_container,
+                p.on_primary_container,
+            );
+        }
+    }
+
     fn window_manager(&self, desktop: &Desktop, x: i32, width: i32) {
         let p = self.palette;
         let panel = &desktop.window_manager;
@@ -2962,7 +3096,9 @@ pub(super) fn draw_opacity(desktop: &Desktop, dc: HDC, viewport: &Viewport) {
 
 fn page_breadcrumb(page: Page) -> &'static str {
     match page {
-        Page::Taskbar | Page::WindowManager | Page::Apps => "CustomizeWindows  ›  Trang chủ",
+        Page::Taskbar | Page::WindowManager | Page::Transparency | Page::Glass | Page::Apps => {
+            "CustomizeWindows  ›  Trang chủ"
+        }
         Page::Appearance | Page::Profiles | Page::Restore => "CustomizeWindows  ›  Cài đặt",
         Page::Search => "CustomizeWindows  ›  Tìm kiếm nhanh (Ctrl+K)",
     }
@@ -2988,6 +3124,8 @@ fn footer_meta(desktop: &Desktop) -> (Icon, String, bool) {
                 )
             }
         }
+        Page::Glass => (Icon::Shield, if desktop.glass.note.is_empty() {"Hiệu ứng Windows lưu theo tài khoản. Khung Explorer được trả lại khi thoát.".into()} else {desktop.glass.note.clone()},false),
+        Page::Transparency => (Icon::Opacity, desktop.transparency.status(desktop.build), desktop.transparency.session.failed),
         Page::WindowManager => {
             if desktop.window_manager.failed && !desktop.window_manager.message.is_empty() {
                 return (Icon::Info, desktop.window_manager.message.clone(), true);
@@ -3134,6 +3272,8 @@ pub(super) fn draw(desktop: &Desktop, window: HWND, dc: HDC, viewport: Viewport)
     match desktop.page {
         Page::Taskbar => canvas.taskbar(desktop, x, width),
         Page::WindowManager => canvas.window_manager(desktop, x, width),
+        Page::Transparency => canvas.transparency(desktop, x, width),
+        Page::Glass => canvas.glass(desktop, x, width),
         Page::Apps => canvas.apps(&desktop.apps, x, width),
         Page::Profiles => canvas.profiles(desktop, x, width),
         Page::Restore => canvas.restore(desktop, x, width, footer_y),

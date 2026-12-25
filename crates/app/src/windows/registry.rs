@@ -19,6 +19,13 @@ const SHELL_ACCENT: *const u16 =
 const APPS_LIGHT_THEME: *const u16 = w!("AppsUseLightTheme");
 const ACCENT_PALETTE: *const u16 = w!("AccentPalette");
 
+pub(in crate::windows) fn system_dark() -> bool {
+    read_dword(HKEY_CURRENT_USER, PERSONALIZE, w!("SystemUsesLightTheme"))
+        .ok()
+        .flatten()
+        == Some(0)
+}
+
 pub(in crate::windows) fn apps_dark() -> bool {
     read_dword(HKEY_CURRENT_USER, PERSONALIZE, APPS_LIGHT_THEME)
         .ok()

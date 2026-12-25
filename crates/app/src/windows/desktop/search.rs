@@ -32,12 +32,28 @@ pub(super) struct Entry {
 
 pub(super) const ENTRIES: &[Entry] = &[
     Entry {
+        title: "Kính mờ cho File Explorer, Start Menu và bảng hệ thống",
+        subtitle: "Chỉ làm mờ nền, giữ nguyên nội dung cửa sổ.",
+        page_tag: "Trang chủ  ›  Kính mờ",
+        icon: Icon::Sparkles,
+        keywords: "acrylic glass blur win+a win+n thong bao lich cai dat nhanh thanh ben danh sach tep",
+        action: ActionKind::Navigate(Page::Glass),
+    },
+    Entry {
         title: "Tự động ẩn Taskbar",
         subtitle: "Ẩn thanh tác vụ khi không di chuột tới cạnh màn hình.",
         page_tag: "Trang chủ  ›  Thanh tác vụ",
         icon: Icon::EyeOff,
         keywords: "tu an auto hide taskbar thanh tac vu",
         action: ActionKind::ToggleTaskbarAutoHide,
+    },
+    Entry {
+        title: "Độ trong suốt cửa sổ",
+        subtitle: "Đặt mức theo tiêu điểm, ứng dụng hoặc Alt + con lăn chuột.",
+        page_tag: "Trang chủ  ›  Trong suốt",
+        icon: Icon::Opacity,
+        keywords: "opacity transparency do mo cua so focus alt wheel con lan chuot .exe",
+        action: ActionKind::Navigate(Page::Transparency),
     },
     Entry {
         title: "Hiệu ứng trong suốt",
@@ -226,6 +242,12 @@ pub(super) fn filter(query: &str) -> Vec<usize> {
                 fold_vietnamese(entry.page_tag),
                 entry.keywords
             );
+            // Keep the mouse terms together: after accent folding, "trỏ"
+            // would otherwise match "trong" next to an unrelated "con lăn".
+            if terms.windows(2).any(|pair| pair == ["con", "tro"]) && !haystack.contains("con tro")
+            {
+                return None;
+            }
             // Match partial words from their start. Keep punctuation inside
             // terms such as Alt+Tab and .exe when checking the boundary.
             terms
@@ -283,6 +305,18 @@ mod tests {
     }
 
     #[test]
+    fn transparency_opens_its_own_tab() {
+        for query in [
+            "trong suot cua so",
+            "alt con lăn",
+            "opacity focus",
+            "con lăn chuột",
+        ] {
+            assert!(ENTRIES[filter(query)[0]].action == ActionKind::Navigate(Page::Transparency));
+        }
+    }
+
+    #[test]
     fn empty_query_returns_all_entries() {
         assert_eq!(filter("   ").len(), ENTRIES.len());
     }
@@ -303,12 +337,25 @@ mod tests {
     }
 
     #[test]
-    fn retired_pages_do_not_appear_in_search() {
+    fn shell_surface_search_opens_only_the_glass_page() {
         for query in [
             "File Explorer",
+            "Menu Start",
+            "Win+A",
+            "Win+N",
+            "kinh mo nen",
+        ] {
+            let hits = filter(query);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert!(ENTRIES[hits[0]].action == ActionKind::Navigate(Page::Glass));
+        }
+    }
+
+    #[test]
+    fn retired_pages_do_not_appear_in_search() {
+        for query in [
             "LaunchTo",
             "Ẩn biểu tượng desktop",
-            "Menu Start",
             "Hình nền",
             "Chủ đề Windows",
             "Biểu tượng Desktop",

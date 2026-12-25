@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{BOOL, BSTR, GUID, HRESULT, w};
 
+use customize_windows_core::glass::{Brush, Surface};
 use customize_windows_core::taskbar::TaskbarLayout;
 use protocol::{
     CLSID, FAILED, READY, RESTORE_FAILED, RESTORED, RETRY, STOP, WATCH_REJECTED, event_name,
@@ -88,6 +89,7 @@ impl Drop for Bstr {
 }
 
 struct Events {
+    glass: Option<(Surface, u8)>,
     levels: protocol::Levels,
     change: OwnedHandle,
     owner: OwnedHandle,
@@ -135,8 +137,21 @@ impl Events {
                 event_name(data, protocol::LEVELS).as_ptr(),
             )
         })?;
-        Some(Self {
-            levels: protocol::Levels::map(mapping)?,
+        let levels = protocol::Levels::map(mapping)?;
+        let glass = Surface::decode(levels.word().load(std::sync::atomic::Ordering::Acquire));
+        if let Some((surface, _)) = glass {
+            let path = std::env::current_exe().ok()?;
+            if !path
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(&format!("\\{}", surface.image().to_ascii_lowercase()))
+            {
+                return None;
+            }
+        }
+        let result = Self {
+            glass,
+            levels,
             change: event(protocol::CHANGE)?,
             owner,
             stop: event(STOP)?,
@@ -146,7 +161,20 @@ impl Events {
             watch_rejected: event(WATCH_REJECTED)?,
             restore_failed: event(RESTORE_FAILED)?,
             retry: event(RETRY)?,
-        })
+        };
+        if glass.is_some() {
+            let connected = event(protocol::GLASS_CONNECTED)?;
+            // SAFETY: Private manual-reset event opened with EVENT_MODIFY_STATE.
+            // No XAML object can be touched before the owner sees this signal.
+            if unsafe { SetEvent(connected.as_raw_handle()) } == 0 {
+                return None;
+            }
+            if signaled(&result.stop) {
+                signal(&result.restored);
+                return None;
+            }
+        }
+        Some(result)
     }
 }
 
@@ -185,6 +213,7 @@ enum Kind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
+    Glass(Brush),
     Fill,
     Stroke,
     Frame,
@@ -243,6 +272,7 @@ impl Role {
 }
 
 struct Layer {
+    background: Option<xaml_com::brush::Background>,
     events: Arc<Events>,
     properties: Vec<Property>,
     role: Role,
@@ -250,11 +280,17 @@ struct Layer {
 
 impl Layer {
     fn apply(&mut self, levels: Option<[u8; 2]>) -> bool {
+        if let Some(background) = &self.background {
+            return background.apply();
+        }
         let opacity = levels.map(|pair| pair[usize::from(self.role == Role::Stroke)]);
         Property::apply_all(&mut self.properties, opacity)
     }
 
     fn restore(&mut self) -> bool {
+        if let Some(background) = &self.background {
+            return background.restore();
+        }
         Property::restore_all(&mut self.properties)
     }
 }
@@ -267,6 +303,8 @@ thread_local! {
 
 #[derive(Default)]
 struct Mailboxes {
+    acrylic: AtomicUsize,
+    overlays: AtomicUsize,
     windows: Mutex<Vec<usize>>,
     closing: AtomicBool,
     fills: AtomicUsize,
@@ -279,6 +317,8 @@ struct Mailboxes {
 impl Mailboxes {
     fn count(&self, role: Role) -> &AtomicUsize {
         match role {
+            Role::Glass(kind) if kind.acrylic() => &self.acrylic,
+            Role::Glass(_) => &self.overlays,
             Role::Fill => &self.fills,
             Role::Stroke => &self.strokes,
             Role::Frame => &self.frames,
@@ -288,6 +328,9 @@ impl Mailboxes {
     }
 
     fn supports(&self, events: &Events) -> bool {
+        if events.glass.is_some() {
+            return self.acrylic.load(Relaxed) > 0;
+        }
         let Some((layout, levels)) = events.snapshot() else {
             return false;
         };
@@ -566,7 +609,25 @@ unsafe extern "system" fn change(
     if watcher.mailboxes.closing.load(Relaxed) {
         return S_OK;
     }
-    let role = {
+    let role = if let Some((surface, _)) = watcher.events.glass {
+        if name.units().is_empty() || name.units().len() > 64 || kind.units().len() > 96 {
+            return S_OK;
+        }
+        let Some(brush) = surface.brush(
+            &String::from_utf16_lossy(kind.units()),
+            &String::from_utf16_lossy(name.units()),
+        ) else {
+            return S_OK;
+        };
+        // An overlay must never be cleared by itself if the platform
+        // skipped or rejected the main Acrylic background.
+        if (!brush.acrylic() || name.is("MediaTransportControlsRegion"))
+            && (!signaled(&watcher.events.ready) || watcher.mailboxes.acrylic.load(Relaxed) == 0)
+        {
+            return S_OK;
+        }
+        Role::Glass(brush)
+    } else {
         let Ok(mut ancestors) = watcher.ancestors.lock() else {
             signal(&watcher.events.failed);
             return S_OK;
@@ -608,12 +669,17 @@ unsafe extern "system" fn change(
             return S_OK;
         }
     };
-    let Some((layout, levels)) = watcher.events.snapshot() else {
+    let snapshot = if watcher.events.glass.is_some() {
+        Some((TaskbarLayout::default(), None))
+    } else {
+        watcher.events.snapshot()
+    };
+    let Some((layout, levels)) = snapshot else {
         signal(&watcher.events.failed);
         return S_OK;
     };
     let changes = role.changes(layout, levels);
-    if changes.is_empty() {
+    if changes.is_empty() && watcher.events.glass.is_none() {
         return S_OK;
     }
     let _ = BASELINES.try_with(|baselines| {
@@ -639,6 +705,19 @@ unsafe extern "system" fn change(
                 watcher.diagnostics.slot(6);
             com_out(|out| get(watcher.diagnostics.raw(), element.id, out))
         };
+        let background = if let (Role::Glass(kind), Some((_, tint))) = (role, watcher.events.glass)
+        {
+            let Some(value) = resolved
+                .as_ref()
+                .and_then(|source| xaml_com::brush::Background::capture(source, kind, tint))
+            else {
+                // Leave bindings and unsupported controls unchanged.
+                return;
+            };
+            Some(value)
+        } else {
+            None
+        };
         let Some(properties) = resolved.and_then(|source| {
             changes
                 .into_iter()
@@ -650,6 +729,7 @@ unsafe extern "system" fn change(
         };
         // Capture every original local value before writing any property.
         let layer = baselines.entry(element.id).or_insert(Layer {
+            background,
             events: watcher.events.clone(),
             properties,
             role,
@@ -657,6 +737,8 @@ unsafe extern "system" fn change(
         watcher.mailboxes.count(role).fetch_add(1, Relaxed);
         if !layer.apply(levels) {
             signal(&watcher.events.failed);
+        } else if matches!(role,Role::Glass(kind) if kind.acrylic()) {
+            signal(&watcher.events.ready);
         }
     });
     S_OK
@@ -699,10 +781,10 @@ fn monitor(diagnostics: Ptr, tree: Ptr, events: Arc<Events>) {
     if advise == E_UNEXPECTED {
         signal(&events.watch_rejected);
     }
-    if !succeeded(advise) || !mailboxes.supports(&events) {
+    if !succeeded(advise) || (events.glass.is_none() && !mailboxes.supports(&events)) {
         signal(&events.failed);
     }
-    if !signaled(&events.failed) {
+    if events.glass.is_none() && !signaled(&events.failed) {
         signal(&events.ready);
     }
     // Stop, owner exit and failure have priority over a burst of slider changes.

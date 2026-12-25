@@ -6,6 +6,7 @@ use windows_sys::core::GUID;
 // Reject older DLLs pinned in Explorer before interpreting the wider snapshot.
 pub const CLSID: GUID = GUID::from_u128(0xc8c14093_e30f_4386_8182_7c45d4ed8d42);
 pub const CHANGE: &str = "Change";
+pub const GLASS_CONNECTED: &str = "GlassConnected";
 pub const LEVELS: &str = "Levels";
 
 // A single atomic snapshot keeps fill and stroke consistent across processes.

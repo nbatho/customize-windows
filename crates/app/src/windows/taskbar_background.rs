@@ -20,6 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{GUID, HRESULT, w};
 
 use super::taskbar_xaml_protocol as protocol;
+use customize_windows_core::glass::Surface;
+pub(super) mod shell_glass;
 
 pub(super) const UPDATE: u32 = WM_APP + 20;
 pub(super) const TOGGLE: usize = 209;
@@ -314,8 +316,21 @@ impl Background {
 
     fn start(&mut self, window: HWND, dll: PathBuf) -> io::Result<()> {
         let (pid, explorer) = explorer()?;
-        let events = Arc::new(Events::create()?);
-        let snapshot = self.snapshot();
+        self.events = Some(Events::launch(window, dll, pid, explorer, self.snapshot())?);
+        Ok(())
+    }
+}
+
+impl Events {
+    fn launch(
+        window: HWND,
+        dll: PathBuf,
+        pid: u32,
+        explorer: OwnedHandle,
+        snapshot: u64,
+    ) -> io::Result<Arc<Self>> {
+        let events = Arc::new(Self::create()?);
+        let surface = Surface::decode(snapshot).map(|(target, _)| target);
         events.levels.word().store(snapshot, Ordering::Release);
         let worker_events = events.clone();
         let target = window as usize;
@@ -325,7 +340,9 @@ impl Background {
                 let notify = |status| {
                     // SAFETY: This is the application's private window message.
                     // The message carries only a status code, with no borrowed data.
-                    unsafe { PostMessageW(target as HWND, UPDATE, status, 0) };
+                    let (msg, index) =
+                        surface.map_or((UPDATE, 0), |s| (shell_glass::UPDATE, s as isize));
+                    unsafe { PostMessageW(target as HWND, msg, status, index) };
                 };
                 let (path, lock) = match checkpoint(pid, &explorer, snapshot) {
                     Ok(checkpoint) => checkpoint,
@@ -342,10 +359,11 @@ impl Background {
                 drop(lock);
                 notify(status);
             })?;
-        self.events = Some(events);
-        Ok(())
+        Ok(events)
     }
+}
 
+impl Background {
     pub(super) fn update(&mut self, status: usize) {
         if status == APPLIED && self.state != State::Applying {
             return;
@@ -416,9 +434,13 @@ fn checkpoint(
     explorer: &OwnedHandle,
     snapshot: u64,
 ) -> Result<(PathBuf, fs::File), usize> {
+    let name = Surface::decode(snapshot).map_or_else(
+        || "taskbar-xaml".to_owned(),
+        |(s, _)| format!("glass-xaml-{}", s as u8),
+    );
     let (dir, lock) =
-        super::journal::open_lock("taskbar-xaml.lock").map_err(|_| CHECKPOINT_FAILED)?;
-    let path = dir.join("taskbar-xaml-v1.txt");
+        super::journal::open_lock(&format!("{name}.lock")).map_err(|_| CHECKPOINT_FAILED)?;
+    let path = dir.join(format!("{name}-v1.txt"));
     let build = super::reveal::windows_build().map_err(|_| CHECKPOINT_FAILED)?;
     let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
     // SAFETY: The worker holds the queried process handle and all four FILETIME
@@ -462,7 +484,10 @@ fn checkpoint_owner(contents: &str) -> Option<(u32, u64)> {
     {
         return None;
     }
-    TaskbarLayout::decode(u64::from_str_radix(layout, 16).ok()?)?;
+    let word = u64::from_str_radix(layout, 16).ok()?;
+    if Surface::decode(word).is_none() {
+        TaskbarLayout::decode(word)?;
+    }
     Some((pid, start))
 }
 
@@ -547,6 +572,7 @@ struct Events {
     levels: protocol::Levels,
     change: OwnedHandle,
     session: String,
+    glass_connected: OwnedHandle,
     stop: OwnedHandle,
     ready: OwnedHandle,
     restored: OwnedHandle,
@@ -605,6 +631,7 @@ impl Events {
         Ok(Self {
             levels: protocol::Levels::map(mapping).ok_or_else(io::Error::last_os_error)?,
             change: create(protocol::CHANGE, 0)?,
+            glass_connected: create(protocol::GLASS_CONNECTED, 1)?,
             stop: create(protocol::STOP, 1)?,
             ready: create(protocol::READY, 1)?,
             restored: create(protocol::RESTORED, 1)?,
@@ -651,13 +678,19 @@ fn run(
     if wait(&[&events.stop], 0) == WAIT_OBJECT_0 {
         return RESTORED;
     }
-    if attach(pid, explorer, dll, &events.session).is_err() {
+    if let Err(_error) = attach(pid, explorer, dll, &events.session) {
+        #[cfg(test)]
+        eprintln!("XAML: {_error:?}");
         signal(&events.stop);
         return UNAVAILABLE;
     }
     let outcome = wait(
         &[explorer, &events.failed, &events.ready, &events.stop],
-        8000,
+        if Surface::decode(events.levels.word().load(Ordering::Acquire)).is_some() {
+            20000
+        } else {
+            8000
+        },
     );
     if outcome == WAIT_OBJECT_0 {
         return EXPLORER_EXITED;
@@ -672,6 +705,15 @@ fn run(
         }
     }
     signal(&events.stop);
+    // A host can accept the diagnostic request without ever starting the
+    // extension. A late peer must acknowledge first and observe our stop
+    // before subscribing. Never wait for a nonexistent restore worker.
+    if !applied
+        && Surface::decode(events.levels.word().load(Ordering::Acquire)).is_some()
+        && wait(&[&events.glass_connected], 0) == WAIT_TIMEOUT
+    {
+        return if failed { UNAVAILABLE } else { RESTORED };
+    }
     notify(RESTORING);
     let mut timeout = 8000;
     loop {

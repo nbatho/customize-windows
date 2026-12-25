@@ -32,6 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::journal::{directory, write_verified};
 
+pub(super) mod opacity;
+
 const CONFIG_FILE: &str = "window-manager-v1.txt";
 pub(super) const HOTKEY_ALWAYS_ON_TOP: i32 = 0x4357;
 pub(super) const HOTKEY_SMART_MAXIMIZE: i32 = 0x4358;
@@ -174,6 +176,9 @@ impl Manager {
 
         RUNTIME.with(|cell| {
             let mut rt = cell.borrow_mut();
+            if rt.config.exceptions != normalized.exceptions {
+                opacity::exceptions_changed();
+            }
             rt.config = normalized;
             if !rt.config.auto_resize_center {
                 rt.pending_windows.clear();

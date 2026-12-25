@@ -3,6 +3,7 @@ mod app_downloads;
 mod app_install;
 mod desktop;
 mod explorer_settings;
+mod glass;
 mod journal;
 mod profiles;
 mod registry;

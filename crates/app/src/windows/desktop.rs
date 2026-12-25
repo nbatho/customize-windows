@@ -8,11 +8,13 @@ mod dropdown;
 mod explorer;
 mod fast;
 mod frame;
+mod glass;
 mod paint;
 mod profiles;
 mod registry_panel;
 mod search;
 mod taskbar;
+mod transparency;
 mod window_manager;
 
 use std::borrow::Cow;
@@ -49,7 +51,8 @@ use windows_sys::w;
 use super::reveal::Attempt;
 use super::switch_event::{SWITCH_COMPLETE, SwitchEvent};
 use super::taskbar_settings::Settings;
-use super::{advanced_events, journal, reveal, taskbar_background};
+use super::{advanced_events, journal, reveal, taskbar_background, window_manager::opacity};
+use super::{glass::panes, taskbar_background::shell_glass};
 use fast::FastReveal;
 use frame::Viewport;
 use paint::{Canvas, CaptionKind, Icon, Palette, Rect, SidebarPalette, Style, Surface, SwitchNote};
@@ -213,6 +216,8 @@ const HOME_TABS: &[(usize, &str, Page, i32)] = &[
         Page::WindowManager,
         140,
     ),
+    (transparency::NAV, "Trong suốt", Page::Transparency, 114),
+    (glass::NAV, "Kính mờ", Page::Glass, 98),
     (apps::NAV, "Tải ứng dụng", Page::Apps, 132),
 ];
 const SETTINGS_TAB: usize = 371;
@@ -252,6 +257,8 @@ impl RestoreFilter {
 pub(super) enum Page {
     Apps,
     Taskbar,
+    Transparency,
+    Glass,
     WindowManager,
     Profiles,
     Restore,
@@ -262,7 +269,9 @@ pub(super) enum Page {
 impl Page {
     fn section(self) -> Self {
         match self {
-            Self::Taskbar | Self::WindowManager | Self::Apps => Self::Taskbar,
+            Self::Taskbar | Self::WindowManager | Self::Transparency | Self::Glass | Self::Apps => {
+                Self::Taskbar
+            }
             Self::Appearance | Self::Profiles | Self::Restore => Self::Appearance,
             Self::Search => Self::Search,
         }
@@ -429,6 +438,8 @@ struct Desktop {
     taskbar: Panel,
     explorer: explorer::Panel,
     window_manager: window_manager::Panel,
+    transparency: transparency::Panel,
+    glass: glass::Panel,
     profiles: profiles::Panel,
     apps: apps::Panel,
     advanced: advanced::Advanced,
@@ -1984,6 +1995,14 @@ impl Desktop {
                     true,
                 );
             }
+            Page::Glass => self.glass_controls(left, width, btn_y, &mut add),
+            Page::Transparency => self.transparency.controls(
+                left,
+                width,
+                btn_y,
+                self.build.is_some_and(WindowsBuild::is_lab_target),
+                &mut add,
+            ),
             Page::Apps => self.apps.buttons(left, width, btn_y, &mut add),
             Page::Profiles => {
                 let panel = &self.profiles;
@@ -2435,6 +2454,12 @@ impl Desktop {
     }
 
     fn navigate(&mut self, window: HWND, page: Page) {
+        if self.transparency.drag.take().is_some() {
+            // SAFETY: Navigation can interrupt our own slider capture.
+            unsafe {
+                ReleaseCapture();
+            }
+        }
         let previous = self.page;
         if page == Page::Restore && self.page != page {
             self.restore_page = 0;
@@ -2443,7 +2468,13 @@ impl Desktop {
         if page == Page::Apps {
             self.apps.reload();
         }
-        if matches!(page, Page::Taskbar | Page::Restore | Page::Search) {
+        if page == Page::Glass {
+            self.glass.refresh();
+        }
+        if matches!(
+            page,
+            Page::Taskbar | Page::Restore | Page::Search | Page::Glass
+        ) {
             self.taskbar.refresh();
             if !self.taskbar.busy() {
                 self.sync_taskbar_behaviors();
@@ -2622,6 +2653,12 @@ impl Desktop {
                 }
             }
             RESTORE if self.page == Page::Taskbar => self.navigate(window, Page::Restore),
+            glass::FIRST..=glass::LAST if self.page == Page::Glass => {
+                self.glass_command(window, id)
+            }
+            transparency::FIRST..=transparency::LAST if self.page == Page::Transparency => {
+                self.transparency_command(window, id)
+            }
             id if self.page == Page::Apps && apps::handles(id) => self.app_command(window, id),
             id if self.page == Page::Profiles && profiles::handles_command(id) => match id {
                 profiles::SAVE_NEW => self.submit_profile_save_new(window),
@@ -3092,7 +3129,12 @@ unsafe extern "system" fn window_proc(
                 desktop.apps.stop();
                 desktop.reconcile_advanced(window);
                 desktop.taskbar_background.stop();
-                if desktop.busy() || desktop.apps.busy() || desktop.taskbar_background.active() {
+                desktop.glass.stop();
+                if desktop.busy()
+                    || desktop.apps.busy()
+                    || desktop.taskbar_background.active()
+                    || desktop.glass.active()
+                {
                     desktop.exit_after_operation = true;
                     true
                 } else {
@@ -3144,6 +3186,8 @@ unsafe extern "system" fn window_proc(
             }
             if msg == REVEAL
                 || msg == taskbar_background::UPDATE
+                || msg == shell_glass::UPDATE
+                || msg == shell_glass::CARDS_READY
                 || (msg == WM_COMMAND && wparam >> 16 == BN_CLICKED as usize)
             {
                 // SAFETY: Repost scalar parameters. A deferred button command
@@ -3184,6 +3228,9 @@ unsafe extern "system" fn window_proc(
                 let x = (f64::from(lparam as i16) / viewport.scale).round() as i32;
                 let y = (f64::from((lparam >> 16) as i16) / viewport.scale).round() as i32;
                 let slider = desktop.slider_x(&viewport);
+                if desktop.transparency_input(window, &viewport, msg, x, y) {
+                    return Some(0);
+                }
                 if desktop.background_input(window, &viewport, msg, x, y) {
                     return Some(0);
                 }
@@ -3219,6 +3266,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_CAPTURECHANGED => {
                 desktop.dragging_background = None;
+                desktop.transparency.drag = None;
                 if desktop.dragging_opacity {
                     desktop.dragging_opacity = false;
                     desktop.save_appearance();
@@ -3282,6 +3330,19 @@ unsafe extern "system" fn window_proc(
                 None
             }
             REFRESH_SETTINGS => {
+                desktop.transparency.session.check_contrast();
+                if desktop.page == Page::Glass
+                    || desktop.glass.frames.pending
+                    || desktop.glass.active()
+                {
+                    desktop.glass.refresh();
+                    if desktop.glass.contrast {
+                        desktop.glass.stop();
+                    }
+                    if desktop.glass.contrast && desktop.glass.frames.pending {
+                        desktop.glass.note = desktop.glass.frames.run(desktop.build, false);
+                    }
+                }
                 // SAFETY: Visibility is queried for the current window.
                 let visible = unsafe { IsWindowVisible(window) } != 0;
                 if desktop.page == Page::WindowManager
@@ -3294,9 +3355,12 @@ unsafe extern "system" fn window_proc(
                     && (desktop.fast.running()
                         || desktop.switch_event.is_some()
                         || desktop.advanced.watching()
+                        || desktop.glass.active()
+                        || desktop.glass.frames.pending
                         || visible)
                 {
                     desktop.taskbar.refresh();
+                    desktop.reconcile_glass();
                     desktop.sync_taskbar_behaviors();
                     desktop.reconcile_advanced(window);
                     desktop.layout(window);
@@ -3305,6 +3369,15 @@ unsafe extern "system" fn window_proc(
             }
             SETTINGS_FINISHED => {
                 if let Some(action) = desktop.taskbar.finish() {
+                    desktop.reconcile_glass();
+                    if matches!(action, Action::EnableGlass | Action::RestoreGlass) {
+                        desktop.glass.note = desktop
+                            .taskbar
+                            .details
+                            .first()
+                            .unwrap_or(&desktop.taskbar.feedback)
+                            .clone();
+                    }
                     desktop.advanced.finish(action, &desktop.taskbar);
                     if matches!(action, Action::Apply) {
                         desktop.apply_fast(window);
@@ -3397,6 +3470,48 @@ unsafe extern "system" fn window_proc(
                 }
                 Some(0)
             }
+            shell_glass::UPDATE => {
+                if let Some(session) = desktop.glass.sessions.get_mut(lparam as usize) {
+                    session.update(wparam);
+                    if desktop.exit_after_operation && session.retry() {
+                        desktop.exit_after_operation = false;
+                        desktop.show(window);
+                        desktop.navigate(window, Page::Glass);
+                    } else if desktop.exit_after_operation && !desktop.glass.active() {
+                        // SAFETY: Close only after all owned workers have acknowledged recovery.
+                        unsafe {
+                            PostMessageW(window, EXIT_DESKTOP, 0, 0);
+                        }
+                    }
+                    if desktop.page == Page::Glass {
+                        desktop.layout(window);
+                    }
+                }
+                Some(0)
+            }
+            shell_glass::CARDS_READY => {
+                desktop.glass.sessions[2].refresh_notifications(true);
+                if desktop.page == Page::Glass {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            WM_TIMER if wparam == shell_glass::TIMER => {
+                // SAFETY: Cancel only this UI thread's one-shot event timer.
+                unsafe {
+                    KillTimer(window, shell_glass::TIMER);
+                }
+                desktop.glass.sessions[2].refresh_notifications(false);
+                if desktop.page == Page::Glass {
+                    desktop.layout(window);
+                }
+                Some(0)
+            }
+            WM_TIMER if wparam == panes::TIMER => {
+                desktop.glass.frames.watch.dispatch(window);
+                desktop.glass.frames.inspect();
+                Some(0)
+            }
             taskbar_background::UPDATE => {
                 desktop.taskbar_background.update(wparam);
                 if desktop.exit_after_operation && desktop.taskbar_background.needs_retry() {
@@ -3417,6 +3532,7 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_ENDSESSION if wparam != 0 => {
+                desktop.glass.stop();
                 desktop.apps.stop();
                 desktop.stop_reveal_behaviors();
                 desktop.taskbar_background.stop();
@@ -3454,6 +3570,15 @@ unsafe extern "system" fn window_proc(
                     if desktop.advanced.watching() {
                         desktop.reconcile_advanced_for(window, recheck);
                     }
+                }
+                Some(0)
+            }
+            WM_TIMER if wparam == opacity::TIMER => {
+                let session = &mut desktop.transparency.session;
+                let failed = session.failed;
+                session.dispatch(window, &desktop.window_manager.config);
+                if desktop.page == Page::Transparency && failed != session.failed {
+                    desktop.layout(window);
                 }
                 Some(0)
             }
@@ -3666,6 +3791,7 @@ unsafe extern "system" fn window_proc(
                     Some(0)
                 } else if desktop.busy()
                     || desktop.apps.busy()
+                    || desktop.glass.active()
                     || desktop.advanced.watching()
                     || desktop.taskbar_background.active()
                 {
@@ -3679,9 +3805,16 @@ unsafe extern "system" fn window_proc(
             }
             WM_DESTROY => {
                 desktop.clear_minimize_attention(window);
+                desktop.glass.stop();
                 desktop.taskbar_background.stop();
                 desktop.stop_reveal_behaviors();
                 desktop.advanced.stop();
+                if desktop.transparency.session.active() {
+                    desktop.transparency.session.stop();
+                }
+                if desktop.glass.frames.pending {
+                    desktop.glass.frames.run(desktop.build, false);
+                }
                 desktop.window_manager.detach();
                 desktop.tray_icon(window, false);
                 // SAFETY: Release the owned background brush for EDIT controls before exit.
@@ -4004,6 +4137,8 @@ fn run_window() -> io::Result<()> {
                 taskbar: Panel::new(Settings::new(build)),
                 explorer: explorer::Panel::new(build),
                 window_manager: window_manager::Panel::new(build),
+                transparency: transparency::Panel::default(),
+                glass: glass::Panel::default(),
                 profiles: profiles::Panel::new(),
                 apps: apps::Panel::default(),
                 advanced: advanced::Advanced::new(build),

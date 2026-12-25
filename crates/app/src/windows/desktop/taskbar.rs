@@ -26,6 +26,8 @@ const NO_RESTORE: Decisions = [RestoreDecision::Keep; SETTING_COUNT];
 pub(super) enum Action {
     Apply,
     Restore,
+    EnableGlass,
+    RestoreGlass,
     ToggleAutoHide,
     AdaptiveAutoHide(bool),
 }
@@ -357,11 +359,23 @@ impl Panel {
         self.records[setting as usize].map(|record| (record, self.current[setting as usize]))
     }
 
-    fn restore_decisions(&self, mut confirm: impl FnMut(&str) -> bool) -> Decisions {
+    fn restore_decisions(&self, confirm: impl FnMut(&str) -> bool) -> Decisions {
+        self.scoped_decisions(None, confirm)
+    }
+
+    fn scoped_decisions(
+        &self,
+        only: Option<Setting>,
+        mut confirm: impl FnMut(&str) -> bool,
+    ) -> Decisions {
         // A prompt for one item may remain open while another item's
         // checkpoint changes. Bind every decision to the displayed list.
         let mut decisions = self.records.map(RestoreDecision::Check);
         for setting in Setting::ALL {
+            if only.is_some_and(|item| item != setting) {
+                decisions[setting as usize] = RestoreDecision::Keep;
+                continue;
+            }
             let Some((record, Some(current))) = self.saved(setting) else {
                 continue;
             };
@@ -393,11 +407,22 @@ impl Panel {
             return;
         }
         let settings = self.settings;
-        let drafts = self.drafts;
-        let decisions = if matches!(action, Action::Restore) {
-            self.restore_decisions(confirm)
-        } else {
-            NO_RESTORE
+        let mut drafts = self.drafts;
+        let decisions = match action {
+            Action::Restore => self.restore_decisions(confirm),
+            Action::RestoreGlass => self.scoped_decisions(Some(Setting::Transparency), confirm),
+            Action::EnableGlass => {
+                let index = Setting::Transparency as usize;
+                let Some(before) = self.current[index] else {
+                    return;
+                };
+                drafts[index] = Some(Draft {
+                    before,
+                    desired: Value::On,
+                });
+                NO_RESTORE
+            }
+            _ => NO_RESTORE,
         };
         let (sender, receiver) = mpsc::channel();
         match std::thread::Builder::new().spawn(move || {
@@ -408,13 +433,15 @@ impl Panel {
         }) {
             Ok(_) => {
                 self.operation = Some((action, receiver));
-                self.feedback =
-                    if matches!(action, Action::Restore | Action::AdaptiveAutoHide(false)) {
-                        "Đang khôi phục…"
-                    } else {
-                        "Đang áp dụng…"
-                    }
-                    .into();
+                self.feedback = if matches!(
+                    action,
+                    Action::Restore | Action::RestoreGlass | Action::AdaptiveAutoHide(false)
+                ) {
+                    "Đang khôi phục…"
+                } else {
+                    "Đang áp dụng…"
+                }
+                .into();
                 self.details.clear();
             }
             Err(error) => {
@@ -494,24 +521,31 @@ fn operate_items(
     let mut completed = 0;
     let mut taskbar_registry_checked = false;
     for setting in Setting::ALL {
+        if matches!(action, Action::EnableGlass | Action::RestoreGlass)
+            && setting != Setting::Transparency
+        {
+            continue;
+        }
         let index = setting as usize;
         let result = match action {
-            Action::Restore if records[index].is_some() => match decisions[index] {
-                RestoreDecision::Check(expected) if records[index] != expected => {
-                    failures.push(format!(
-                        "{} — Mốc khôi phục đã đổi. Hãy kiểm tra lại trước khi khôi phục.",
-                        label(setting)
-                    ));
-                    continue;
+            Action::Restore | Action::RestoreGlass if records[index].is_some() => {
+                match decisions[index] {
+                    RestoreDecision::Check(expected) if records[index] != expected => {
+                        failures.push(format!(
+                            "{} — Mốc khôi phục đã đổi. Hãy kiểm tra lại trước khi khôi phục.",
+                            label(setting)
+                        ));
+                        continue;
+                    }
+                    RestoreDecision::Check(_) => transaction::restore(backend, records, setting),
+                    RestoreDecision::Keep => Err(Error::Conflict),
+                    RestoreDecision::Confirmed(record, current) => {
+                        transaction::restore_confirmed(backend, records, setting, record, current)
+                    }
                 }
-                RestoreDecision::Check(_) => transaction::restore(backend, records, setting),
-                RestoreDecision::Keep => Err(Error::Conflict),
-                RestoreDecision::Confirmed(record, current) => {
-                    transaction::restore_confirmed(backend, records, setting, record, current)
-                }
-            },
-            Action::Restore => continue,
-            Action::Apply => {
+            }
+            Action::Restore | Action::RestoreGlass => continue,
+            Action::Apply | Action::EnableGlass => {
                 let Some(draft) = drafts[index] else {
                     continue;
                 };
@@ -553,7 +587,7 @@ fn operate_items(
         }
     } else if taskbar_registry_checked {
         format!("Đã đối chiếu {completed} mục. Kiểm tra hiển thị trên Taskbar.")
-    } else if matches!(action, Action::Restore) {
+    } else if matches!(action, Action::Restore | Action::RestoreGlass) {
         format!("Đã khôi phục và kiểm tra lại {completed} mục.")
     } else {
         format!("Đã áp dụng và kiểm tra lại {completed} mục.")
@@ -660,6 +694,34 @@ mod tests {
             self.saved.set(*records);
             Ok(())
         }
+    }
+
+    #[test]
+    fn glass_never_commits_or_restores_other_taskbar_settings() {
+        let fake = Fake::new();
+        fake.set(Setting::Transparency, Value::Off);
+        fake.set(Setting::Alignment, Value::Number(0));
+        assert!(
+            fake.run(Action::Apply, &[(Setting::Alignment, Value::Number(1))])
+                .details
+                .is_empty()
+        );
+        let original = fake.saved.get();
+        let applied = fake.run(
+            Action::EnableGlass,
+            &[
+                (Setting::Transparency, Value::On),
+                (Setting::Alignment, Value::Number(0)),
+            ],
+        );
+        assert!(applied.details.is_empty());
+        assert!(!applied.clear_drafts[Setting::Alignment as usize]);
+        assert_eq!(fake.read(Setting::Transparency).unwrap(), Value::On);
+        assert_eq!(fake.read(Setting::Alignment).unwrap(), Value::Number(1));
+        assert!(fake.run(Action::RestoreGlass, &[]).details.is_empty());
+        assert_eq!(fake.saved.get(), original);
+        assert_eq!(fake.read(Setting::Transparency).unwrap(), Value::Off);
+        assert_eq!(fake.read(Setting::Alignment).unwrap(), Value::Number(1));
     }
 
     #[test]
