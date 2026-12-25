@@ -3510,7 +3510,7 @@ unsafe extern "system" fn window_proc(
                 Some(0)
             }
             WM_TIMER if wparam == super::glass::OPEN_TIMER => {
-                desktop.glass.frames.opened(window, desktop.build);
+                desktop.explorer_opened(window);
                 Some(0)
             }
             WM_TIMER if wparam == panes::TIMER => {

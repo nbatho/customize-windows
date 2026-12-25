@@ -22,7 +22,8 @@ const LAST_TINT: usize = TINT + 3;
 const TOGGLE: usize = TINT + 4;
 const LAST_PANEL: usize = TOGGLE + 2;
 const RADIUS: usize = TOGGLE + 3;
-pub(super) const LAST: usize = RADIUS + 1;
+const METHOD: usize = RADIUS + 1;
+pub(super) const LAST: usize = METHOD + 1;
 
 pub(super) struct Panel {
     pub frames: Frames,
@@ -32,6 +33,8 @@ pub(super) struct Panel {
     saved: Preferences,
     tints: [u8; 4],
     radius: u8,
+    // Draw panes with the DLL inside Explorer on the next Apply.
+    native: bool,
 }
 
 impl Default for Panel {
@@ -45,6 +48,7 @@ impl Default for Panel {
             saved,
             tints: [saved.explorer_tint, 50, 50, saved.notification_tint],
             radius: saved.radius,
+            native: false,
         }
     }
 }
@@ -101,6 +105,8 @@ impl Desktop {
         panel.tints[0] = saved.explorer_tint;
         panel.tints[3] = saved.notification_tint;
         panel.radius = saved.radius;
+        panel.native =
+            saved.explorer == ExplorerMode::Native && glass::native::supported(self.build);
         if !saved.notifications && saved.explorer == ExplorerMode::Off {
             return;
         }
@@ -114,10 +120,15 @@ impl Desktop {
             return;
         }
         if saved.explorer != ExplorerMode::Off {
-            panel.note =
-                panel
-                    .frames
-                    .resume(window, self.build, saved.explorer, saved.explorer_tint);
+            // Keep the saved choice, but never load the DLL on a build that
+            // hasn't been cleared for it.
+            let mode = match saved.explorer {
+                ExplorerMode::Native if !panel.native => ExplorerMode::Panes,
+                mode => mode,
+            };
+            panel.note = panel
+                .frames
+                .resume(window, self.build, mode, saved.explorer_tint);
         }
         if saved.notifications && !panel.sessions[2].active() {
             panel.sessions[2].toggle(
@@ -127,6 +138,21 @@ impl Desktop {
                 saved.notification_tint,
                 saved.radius,
             );
+        }
+    }
+
+    pub(super) fn explorer_opened(&mut self, window: HWND) {
+        if self.glass.frames.retire_native() {
+            self.glass.native = false;
+            self.glass.commit(Preferences {
+                explorer: ExplorerMode::Panes,
+                ..self.glass.saved
+            });
+            self.glass.note = "Explorer vừa gặp lỗi khi có DLL. Đã chuyển về vẽ bên ngoài.".into();
+        }
+        self.glass.frames.opened(window, self.build);
+        if self.glass.frames.refused {
+            self.glass.note = "Không nạp được DLL. Đang vẽ từ bên ngoài như trước.".into();
         }
     }
 
@@ -229,6 +255,20 @@ impl Desktop {
                 );
             }
         }
+        if glass::native::supported(self.build) {
+            add(
+                METHOD,
+                if self.glass.native {
+                    "Vẽ  Trong Explorer ▾"
+                } else {
+                    "Vẽ  Bên ngoài ▾"
+                }
+                .into(),
+                Rect(right - 446, 303, 160, 34),
+                normal,
+                explorer,
+            );
+        }
         add(
             RADIUS,
             if self.glass.radius == 0 {
@@ -315,6 +355,8 @@ impl Desktop {
             FRAME | PANES => {
                 let mode = if id == FRAME {
                     ExplorerMode::Frame
+                } else if self.glass.native && glass::native::supported(self.build) {
+                    ExplorerMode::Native
                 } else {
                     ExplorerMode::Panes
                 };
@@ -324,7 +366,7 @@ impl Desktop {
                         self.glass.note = note;
                         let mut next = self.glass.saved;
                         next.explorer = mode;
-                        if mode == ExplorerMode::Panes {
+                        if mode.panes() {
                             next.explorer_tint = tint;
                         }
                         self.glass.commit(next);
@@ -382,6 +424,22 @@ impl Desktop {
                 ) {
                     *value = choices[i];
                     self.glass.note = "Chọn Áp dụng ở hàng tương ứng để dùng mức mới.".into();
+                }
+            }
+            METHOD => {
+                let Some(anchor) = self.buttons.iter().find(|b| b.id == id) else {
+                    return;
+                };
+                if let Some(i) = dropdown::choose(
+                    window,
+                    anchor.window,
+                    ["Bên ngoài", "Trong Explorer · DLL thử nghiệm"].into_iter(),
+                    Some(usize::from(self.glass.native)),
+                    self.dark,
+                    true,
+                ) {
+                    self.glass.native = i == 1;
+                    self.glass.note = "Chọn Áp dụng ở hàng này để đổi cách vẽ.".into();
                 }
             }
             LAST => {

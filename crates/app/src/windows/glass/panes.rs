@@ -226,6 +226,8 @@ struct Pane {
     kind: usize,
     size: (i32, i32),
     background: Option<u32>,
+    // Fingerprint of our last complete output, never the pixels themselves.
+    digest: Option<u64>,
 }
 
 fn dimensions(hwnd: HWND) -> Option<(i32, i32)> {
@@ -238,7 +240,24 @@ fn dimensions(hwnd: HWND) -> Option<(i32, i32)> {
     (w >= 90 && h >= 100 && i64::from(w) * i64::from(h) <= 9_000_000).then_some((w, h))
 }
 
-fn paint(frame: HWND, region: &mut Pane, tint: u8) -> bool {
+#[derive(Clone, Copy)]
+struct Look {
+    tint: u8,
+    // Background confirmed on the other pane, for folders full of pictures.
+    hint: Option<u32>,
+    // Last retry: areas that are still black belong to the content.
+    settled: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Painted {
+    Done,
+    // Glass is up, but part of the pane has not been drawn by Explorer yet.
+    Settling,
+    Missing,
+}
+
+fn paint(frame: HWND, region: &mut Pane, look: Look) -> Painted {
     let hwnd = region.hwnd;
     let (w, h) = region.size;
     // SAFETY: dimensions bounds a top-down 32-bit DIB. Flush before CPU
@@ -246,7 +265,7 @@ fn paint(frame: HWND, region: &mut Pane, tint: u8) -> bool {
     unsafe {
         let dc = GetDC(hwnd);
         if dc.is_null() {
-            return false;
+            return Painted::Missing;
         }
         let mem = CreateCompatibleDC(dc);
         let mut bmi = BITMAPINFO::default();
@@ -257,126 +276,15 @@ fn paint(frame: HWND, region: &mut Pane, tint: u8) -> bool {
         bmi.bmiHeader.biBitCount = 32;
         let mut bits = null_mut();
         let bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let mut ok = false;
+        let mut result = Painted::Missing;
         if !mem.is_null() && !bitmap.is_null() && !bits.is_null() {
             let prev = SelectObject(mem, bitmap);
-            if !prev.is_null() && BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY) != 0 && GdiFlush() != 0
-            {
-                let len = (w * h) as usize;
-                let pixels = std::slice::from_raw_parts(bits.cast::<u32>(), len);
-                let previous = region.background.filter(|_| marked(hwnd));
-                if let Some(bg) = previous
-                    && glass_mask::intact(pixels, bg, glass_mask::material(bg as u8, tint))
-                {
-                    ok = true;
-                } else if let Some(bg) = previous.or_else(|| glass_mask::background(pixels))
-                    && let Some(mask) =
-                        glass_mask::Mask::prepare(pixels, w as usize, bg, tint, previous.is_some())
-                {
-                    let fill = glass_mask::material(bg as u8, tint);
-                    let i = mask.sample;
-                    let (x, y) = (i as i32 % w, i as i32 / w);
-                    let expected = fill.swap_bytes() >> 8;
-                    if mask.unchanged {
-                        ok = marked(hwnd) && GetPixel(dc, x, y) == expected;
-                    } else if dimensions(hwnd) == Some(region.size)
-                        && pane(frame, hwnd) == Some(region.kind)
-                        && active(frame)
-                        && (marked(hwnd)
-                            || (GetPropW(hwnd, PANE_KEY).is_null()
-                                && SetPropW(hwnd, PANE_KEY, MARK as _) != 0 && marked(hwnd)))
-                        // Reuse the DIB. No slice of the first read survives
-                        // the GDI call and no window pixels persist in Watch.
-                        && BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY) != 0 && GdiFlush() != 0
-                    {
-                        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
-                        #[cfg(test)]
-                        let samples: Vec<_> = pixels
-                            .iter()
-                            .copied()
-                            .enumerate()
-                            .step_by(17)
-                            .filter(|(_, c)| *c != bg && *c != fill)
-                            .take(64)
-                            .collect();
-                        if mask.apply(pixels)
-                            && marked(hwnd)
-                            && dimensions(hwnd) == Some(region.size)
-                            && pane(frame, hwnd) == Some(region.kind)
-                            && visible(frame)
-                            && active(frame)
-                            && read(frame) == Some(ACRYLIC)
-                            && GetUpdateRect(hwnd, null_mut(), 0) == 0
-                        {
-                            // The RGB value alone cannot distinguish an opaque
-                            // dark fill from a real premultiplied DWM pixel.
-                            ok = BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY) != 0
-                                && GdiFlush() != 0
-                                && GetPixel(dc, x, y) == expected
-                                && BitBlt(mem, 0, 0, 1, 1, dc, x, y, SRCCOPY) != 0
-                                && GdiFlush() != 0;
-                            // GDI wrote the first DWORD. Read it only after
-                            // flushing, after the original slice's last use.
-                            if ok {
-                                let observed = bits.cast::<u32>().read();
-                                #[cfg(test)]
-                                eprintln!("BGRA readback {observed:08x}");
-                                ok = observed == fill;
-                            }
-                            #[cfg(test)]
-                            {
-                                let same = samples
-                                    .iter()
-                                    .filter(|&&(j, c)| {
-                                        GetPixel(dc, j as i32 % w, j as i32 / w)
-                                            == c.swap_bytes() >> 8
-                                    })
-                                    .count();
-                                eprintln!("Foreground samples unchanged {same}/{}", samples.len());
-                                ok &= same == samples.len();
-                                if std::env::var_os("CW_VISUAL").is_some() {
-                                    // Only known lab pixels in the unobstructed test
-                                    // frame, after desktop composition. Store no image.
-                                    DwmFlush();
-                                    let root = GetAncestor(hwnd, GA_ROOT);
-                                    let screen = GetDC(null_mut());
-                                    let visible = samples
-                                        .iter()
-                                        .filter(|&&(j, c)| {
-                                            let mut point = windows_sys::Win32::Foundation::POINT {
-                                                x: j as i32 % w,
-                                                y: j as i32 / w,
-                                            };
-                                            ClientToScreen(hwnd, &mut point) != 0
-                                                && GetAncestor(WindowFromPoint(point), GA_ROOT)
-                                                    == root
-                                                && GetPixel(screen, point.x, point.y)
-                                                    == c.swap_bytes() >> 8
-                                        })
-                                        .count();
-                                    ReleaseDC(null_mut(), screen);
-                                    eprintln!(
-                                        "Visible foreground unchanged {visible}/{}",
-                                        samples.len()
-                                    );
-                                    ok &= !samples.is_empty() && visible == samples.len();
-                                }
-                            }
-                            #[cfg(test)]
-                            eprintln!(
-                                "{} {}x{} bg={bg:08x} material={fill:08x} ok={ok}",
-                                class(hwnd),
-                                w,
-                                h
-                            );
-                        }
-                    }
-                    if ok {
-                        region.background = Some(bg);
-                    }
-                }
-            }
             if !prev.is_null() {
+                // A scroll can land between the two reads inside blend. Read
+                // the new contents once more before giving up this turn.
+                result = blend(frame, region, look, dc, mem, bits.cast())
+                    .or_else(|| blend(frame, region, look, dc, mem, bits.cast()))
+                    .unwrap_or(Painted::Missing);
                 SelectObject(mem, prev);
             }
         }
@@ -387,7 +295,180 @@ fn paint(frame: HWND, region: &mut Pane, tint: u8) -> bool {
             DeleteDC(mem);
         }
         ReleaseDC(hwnd, dc);
-        ok
+        result
+    }
+}
+
+/// `None` means the contents moved between the two reads.
+///
+/// # Safety
+/// `bits` is the DIB selected into `mem`, sized for `region`. Both DCs belong
+/// to the calling thread and stay valid for the call.
+unsafe fn blend(
+    frame: HWND,
+    region: &mut Pane,
+    look: Look,
+    dc: HDC,
+    mem: HDC,
+    bits: *mut u32,
+) -> Option<Painted> {
+    let hwnd = region.hwnd;
+    let (w, h) = region.size;
+    let len = (w * h) as usize;
+    // SAFETY: The caller bounds the DIB. Every slice ends before the next GDI
+    // call that writes to it, and each GDI batch is flushed before CPU access.
+    unsafe {
+        let read_pane = || BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY) != 0 && GdiFlush() != 0;
+        if !read_pane() {
+            return Some(Painted::Missing);
+        }
+        let pixels = std::slice::from_raw_parts(bits, len);
+        let ours = marked(hwnd);
+        if ours && region.digest == Some(glass_mask::digest(pixels)) {
+            return Some(Painted::Done);
+        }
+        region.digest = None;
+        let previous = region.background.filter(|_| ours);
+        let Some(bg) = previous.or_else(|| glass_mask::background(pixels, look.hint)) else {
+            return Some(Painted::Missing);
+        };
+        let Some(mask) = glass_mask::Mask::prepare(
+            pixels,
+            w as usize,
+            bg,
+            look.tint,
+            previous.is_some(),
+            look.settled,
+        ) else {
+            // A different majority means Explorer switched its theme below
+            // our material. Only this pane has to be drawn natively again.
+            if previous.is_some()
+                && glass_mask::background(pixels, None).is_some_and(|now| now != bg)
+                && reset(hwnd)
+            {
+                region.background = None;
+            }
+            return Some(Painted::Missing);
+        };
+        let done = if mask.blank {
+            Painted::Settling
+        } else {
+            Painted::Done
+        };
+        let fill = glass_mask::material(bg as u8, look.tint);
+        let i = mask.sample;
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        let expected = fill.swap_bytes() >> 8;
+        if mask.unchanged {
+            if !ours || GetPixel(dc, x, y) != expected {
+                return Some(Painted::Missing);
+            }
+            region.background = Some(bg);
+            region.digest = (!mask.blank).then(|| glass_mask::digest(pixels));
+            return Some(done);
+        }
+        if dimensions(hwnd) != Some(region.size)
+            || pane(frame, hwnd) != Some(region.kind)
+            || !active(frame)
+            || !(marked(hwnd)
+                || (GetPropW(hwnd, PANE_KEY).is_null()
+                    && SetPropW(hwnd, PANE_KEY, MARK as _) != 0
+                    && marked(hwnd)))
+            // Reuse the DIB. No slice of the first read survives
+            // the GDI call and no window pixels persist in Watch.
+            || !read_pane()
+        {
+            return Some(Painted::Missing);
+        }
+        let pixels = std::slice::from_raw_parts_mut(bits, len);
+        #[cfg(test)]
+        let samples: Vec<_> = pixels
+            .iter()
+            .copied()
+            .enumerate()
+            .step_by(17)
+            .filter(|(_, c)| !glass_mask::native(*c, bg) && *c != fill)
+            .take(64)
+            .collect();
+        let [left, top, right, bottom] = mask.apply(pixels)?.map(|n| n as i32);
+        if !marked(hwnd)
+            || dimensions(hwnd) != Some(region.size)
+            || pane(frame, hwnd) != Some(region.kind)
+            || !visible(frame)
+            || !active(frame)
+            || read(frame) != Some(ACRYLIC)
+            || GetUpdateRect(hwnd, null_mut(), 0) != 0
+        {
+            return Some(Painted::Missing);
+        }
+        let digest = glass_mask::digest(pixels);
+        // Keep the color even if verification fails. The next turn must be
+        // able to tell our own material from a native repaint.
+        region.background = Some(bg);
+        // Write back only what changed. Copying the whole pane could undo
+        // something Explorer drew elsewhere after the second read.
+        // The RGB value alone cannot distinguish an opaque
+        // dark fill from a real premultiplied DWM pixel.
+        let written = BitBlt(
+            dc,
+            left,
+            top,
+            right - left,
+            bottom - top,
+            mem,
+            left,
+            top,
+            SRCCOPY,
+        ) != 0
+            && GdiFlush() != 0
+            && GetPixel(dc, x, y) == expected
+            && BitBlt(mem, 0, 0, 1, 1, dc, x, y, SRCCOPY) != 0
+            && GdiFlush() != 0;
+        // GDI wrote the first DWORD. Read it only after
+        // flushing, after the original slice's last use.
+        let ok = written && bits.read() == fill;
+        #[cfg(test)]
+        let ok = {
+            let mut ok = ok;
+            let same = samples
+                .iter()
+                .filter(|&&(j, c)| GetPixel(dc, j as i32 % w, j as i32 / w) == c.swap_bytes() >> 8)
+                .count();
+            eprintln!("Foreground samples unchanged {same}/{}", samples.len());
+            ok &= same == samples.len();
+            if std::env::var_os("CW_VISUAL").is_some() {
+                // Only known lab pixels in the unobstructed test
+                // frame, after desktop composition. Store no image.
+                DwmFlush();
+                let root = GetAncestor(hwnd, GA_ROOT);
+                let screen = GetDC(null_mut());
+                let visible = samples
+                    .iter()
+                    .filter(|&&(j, c)| {
+                        let mut point = windows_sys::Win32::Foundation::POINT {
+                            x: j as i32 % w,
+                            y: j as i32 / w,
+                        };
+                        ClientToScreen(hwnd, &mut point) != 0
+                            && GetAncestor(WindowFromPoint(point), GA_ROOT) == root
+                            && GetPixel(screen, point.x, point.y) == c.swap_bytes() >> 8
+                    })
+                    .count();
+                ReleaseDC(null_mut(), screen);
+                eprintln!("Visible foreground unchanged {visible}/{}", samples.len());
+                ok &= !samples.is_empty() && visible == samples.len();
+            }
+            eprintln!(
+                "{} {w}x{h} bg={bg:08x} material={fill:08x} ok={ok}",
+                class(hwnd)
+            );
+            ok
+        };
+        if !ok {
+            return Some(Painted::Missing);
+        }
+        region.digest = (!mask.blank).then_some(digest);
+        Some(done)
     }
 }
 
@@ -439,30 +520,58 @@ impl Layout {
                     kind,
                     size: dimensions(hwnd)?,
                     background: None,
+                    digest: None,
                 });
             }
         }
+        // The sidebar is almost entirely background. Confirm its color first
+        // so it can stand in for a list that is covered by thumbnails.
+        layout.panes.sort_by_key(|p| std::cmp::Reverse(p.kind));
         (!layout.counts().contains(&0)).then_some(layout)
     }
 }
 
-// A missing pane during navigation is transient. The watcher owns the
-// bounded retries and restores both regions if a complete pair never returns.
-fn refresh(frame: HWND, tint: u8, old: &Layout, dirty: Option<HWND>) -> Option<Layout> {
+// A missing pane during navigation is transient, and so is a pane that keeps
+// moving below us during a scroll. Err carries what is still on screen, so the
+// watcher can try again without flashing the whole window back to opaque. It
+// owns the bounded retries and restores both regions if they run out.
+fn refresh(
+    frame: HWND,
+    tint: u8,
+    old: &Layout,
+    dirty: Option<HWND>,
+    settled: bool,
+) -> Result<Layout, Layout> {
     // A new theme, restore from minimized, or a change of tint invalidates
     // all previously painted colors. Remove the old extension before asking
     // Explorer to draw its native (often zero-alpha) pixels again.
     if old.panes.is_empty() && active(frame) && !restore(frame) {
-        return None;
+        return Err(Layout::default());
     }
-    let mut layout = Layout::discover(frame)?;
+    // Only an extended margin makes our alpha visible. Before that, partial
+    // work would show up as a dark block and has to be taken back.
+    let live = active(frame) && old.margin > 0;
+    let give_up = |mut layout: Layout| -> Result<Layout, Layout> {
+        if live {
+            // Zero never matches a real DPI, so the next turn sets the margins.
+            layout.dpi = 0;
+            return Err(layout);
+        }
+        restore(frame);
+        Err(Layout::default())
+    };
+    let Some(mut layout) = Layout::discover(frame) else {
+        return give_up(old.clone());
+    };
     let moved = old.margin != layout.margin || old.dpi != layout.dpi;
     // A fresh DWM margin exposes zero-alpha GDI content. First mark and
     // repaint both controls while the native frame still protects them.
     let extend = moved || !active(frame);
-    if !mark_frame(frame, header_height(frame)?) {
-        return None;
+    if !header_height(frame).is_some_and(|top| mark_frame(frame, top)) {
+        return give_up(old.clone());
     }
+    let mut hint = old.panes.iter().find_map(|p| p.background);
+    let mut result = Painted::Done;
     for region in &mut layout.panes {
         let previous = old
             .panes
@@ -470,20 +579,45 @@ fn refresh(frame: HWND, tint: u8, old: &Layout, dirty: Option<HWND>) -> Option<L
             .find(|p| p.hwnd == region.hwnd && p.kind == region.kind);
         if let Some(p) = previous.filter(|_| marked(region.hwnd)) {
             region.background = p.background;
-            if !moved && p.size == region.size && dirty.is_some_and(|h| h != region.hwnd) {
-                continue;
+            if p.size == region.size {
+                region.digest = p.digest;
+                if !moved && p.digest.is_some() && dirty.is_some_and(|h| h != region.hwnd) {
+                    continue;
+                }
             }
         } else if !reset(region.hwnd) {
-            return None;
+            return give_up(old.clone());
         }
-        if !paint(frame, region, tint) {
-            return None;
+        let look = Look {
+            tint,
+            hint,
+            settled,
+        };
+        match paint(frame, region, look) {
+            Painted::Done => {}
+            Painted::Settling if result == Painted::Done => result = Painted::Settling,
+            Painted::Settling => {}
+            Painted::Missing => {
+                result = Painted::Missing;
+                if !live {
+                    break;
+                }
+            }
         }
+        hint = region.background.or(hint);
+    }
+    if result == Painted::Missing {
+        return give_up(layout);
     }
     if extend && !composition(frame, layout.margin) {
-        return None;
+        restore(frame);
+        return Err(Layout::default());
     }
-    Some(layout)
+    if result == Painted::Settling {
+        Err(layout)
+    } else {
+        Ok(layout)
+    }
 }
 
 pub(super) fn draw(frame: HWND, tint: u8) -> Option<Layout> {
@@ -493,11 +627,14 @@ pub(super) fn draw(frame: HWND, tint: u8) -> Option<Layout> {
     {
         return None;
     }
-    let result = refresh(frame, tint, &Layout::default(), None);
-    if result.is_none() {
+    // A folder with dark pictures is already usable here. The watcher settles
+    // those areas, so don't take the glass away again in between.
+    let (Ok(layout) | Err(layout)) = refresh(frame, tint, &Layout::default(), None, false);
+    if layout.panes.is_empty() {
         restore(frame);
+        return None;
     }
-    result
+    Some(layout)
 }
 
 #[cfg(test)]
@@ -518,5 +655,5 @@ pub(super) fn lab_repaint(frame: HWND, tint: u8, layout: Layout) -> Option<Layou
             return None;
         }
     }
-    refresh(frame, tint, &layout, None)
+    refresh(frame, tint, &layout, None, false).ok()
 }

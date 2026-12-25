@@ -1,7 +1,9 @@
 pub mod app_catalog;
 pub mod app_list;
+pub mod explorer_glass;
 pub mod explorer_settings;
 pub mod glass;
+pub mod glass_ink;
 pub mod glass_mask;
 pub mod profiles;
 pub mod setting_tx;

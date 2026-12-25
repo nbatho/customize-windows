@@ -35,6 +35,7 @@ CustomizeWindows/
 │   │   ├── src/main.rs        # Khởi động tiến trình và ghép các thành phần
 │   │   ├── src/windows/       # Taskbar, khôi phục mốc Explorer cũ, Quản lý cửa sổ, Hồ sơ, Khôi phục
 │   │   └── src/windows/desktop/ # Cửa sổ, điều khiển, vẽ giao diện và khay Win32
+│   ├── explorer-glass/        # DLL vẽ kính trong File Explorer, thử nghiệm
 │   └── core/
 │       ├── src/taskbar.rs     # Logic tương thích bản dựng và hiện nhanh Taskbar
 │       ├── src/taskbar_settings.rs # Giao dịch cài đặt Taskbar
@@ -54,6 +55,7 @@ CustomizeWindows/
 |---|---|
 | Taskbar | Đọc và đổi tự ẩn qua AppBar. Xác minh cài đặt theo tài khoản bằng cách đọc lại. Phần **Hiện nhanh** kiểm tra khả năng theo bản dựng và hoạt động độc lập với luồng đổi cài đặt. Khi không khả dụng, Taskbar dùng tự ẩn của Windows. |
 | Khôi phục Explorer cũ | Đọc mốc CWE1, kiểm tra tương thích, khôi phục có xác nhận khi xung đột và đọc lại Registry. |
+| Kính trong Explorer | DLL riêng, nạp theo từng khung khi người dùng chọn. Nhận bốn lệnh gắn, hỏi trạng thái, tháo và đổi màu qua một thông điệp đã đăng ký. Tự tháo khi ứng dụng kết thúc. Phép tính điểm ảnh nằm trong core. |
 | Khay | Giữ cửa sổ nhận thông điệp gọn. Tạo giao diện theo nhu cầu và đăng ký lại biểu tượng khi Windows tạo lại taskbar. |
 | Chế độ Desktop | Sở hữu một AppBar và bảng điều khiển Win32 trong tiến trình chính. Core Audio đọc và chỉnh âm lượng đầu ra mặc định từ luồng giao diện. Luồng chờ riêng xử lý màu ảnh và phiên phát WinRT, chỉ nhận yêu cầu khi chế độ hoạt động. Thao tác kết nối, hiển thị và nguồn chuyển tới Windows Settings. |
 | Hình nền | Đặt và đọc lại hình nền tĩnh qua `IDesktopWallpaper`, dự phòng `SystemParametersInfo`. Hình nền động nằm trong adapter riêng: nhận diện `WorkerW` theo bản dựng, quản lý vòng đời tiến trình kết xuất và áp các quy tắc tạm dừng. Khi adapter này không khả dụng, desktop dùng hình nền tĩnh. |

@@ -28,6 +28,14 @@ pub enum ExplorerMode {
     Off,
     Frame,
     Panes,
+    /// Same surfaces as Panes, drawn by our DLL inside Explorer.
+    Native,
+}
+
+impl ExplorerMode {
+    pub fn panes(self) -> bool {
+        matches!(self, Self::Panes | Self::Native)
+    }
 }
 
 /// Only committed user choices. Never persist HWNDs or recovery markers.
@@ -93,6 +101,7 @@ impl Preferences {
             0 => ExplorerMode::Off,
             1 => ExplorerMode::Frame,
             2 => ExplorerMode::Panes,
+            3 => ExplorerMode::Native,
             _ => return None,
         };
         let prefs = Self {
@@ -183,6 +192,16 @@ impl Surface {
         }
     }
 
+    /// The element that carries the surface's own background. Everything else
+    /// matched by `brush` only changes while this one is confirmed.
+    pub fn is_main(self, name: &str) -> bool {
+        match self {
+            Self::Start => name == "AcrylicBorder",
+            Self::Quick => name == "ControlCenterRegion",
+            Self::Notifications => matches!(name, "NotificationCenterGrid" | "CalendarCenterGrid"),
+        }
+    }
+
     // Disjoint from TaskbarLayout, including invalid or old peers.
     pub fn encode(self, tint: u8) -> u64 {
         u64::from_le_bytes([self as u8, tint, b'G', b'L', b'A', b'S', b'S', 254])
@@ -204,7 +223,16 @@ mod tests {
         let defaults = Preferences::default();
         assert_eq!(defaults.explorer, ExplorerMode::Off);
         assert!(!defaults.notifications);
-        for explorer in [ExplorerMode::Off, ExplorerMode::Frame, ExplorerMode::Panes] {
+        for explorer in [
+            ExplorerMode::Off,
+            ExplorerMode::Frame,
+            ExplorerMode::Panes,
+            ExplorerMode::Native,
+        ] {
+            assert_eq!(
+                explorer.panes(),
+                !matches!(explorer, ExplorerMode::Off | ExplorerMode::Frame)
+            );
             for notifications in [false, true] {
                 for explorer_tint in TINTS {
                     for notification_tint in TINTS {
@@ -238,7 +266,7 @@ mod tests {
         for (index, value) in [
             (0, b'X'),
             (3, b'2'),
-            (4, 3),
+            (4, 4),
             (5, 1),
             (6, 2),
             (7, 100),
@@ -259,6 +287,18 @@ mod tests {
             assert_eq!(notification_sigma(r, 96), Some(f32::from(r) / 3.0));
             assert_eq!(notification_sigma(r, 144), Some(f32::from(r) / 2.0));
         }
+    }
+    #[test]
+    fn overlays_and_the_media_card_never_count_as_the_main_background() {
+        let grid = "Windows.UI.Xaml.Controls.Grid";
+        for name in ["MediaTransportControlsRegion", "MediaTransportControlsRoot"] {
+            assert!(Surface::Quick.brush(grid, name).is_some());
+            assert!(!Surface::Quick.is_main(name));
+        }
+        assert!(Surface::Quick.is_main("ControlCenterRegion"));
+        assert!(Surface::Start.is_main("AcrylicBorder"));
+        assert!(!Surface::Start.is_main("AcrylicOverlay"));
+        assert!(!Surface::Start.is_main("ControlCenterRegion"));
     }
     #[test]
     fn only_requested_panel_backgrounds_match() {

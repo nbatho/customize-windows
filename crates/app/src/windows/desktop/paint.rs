@@ -2040,7 +2040,11 @@ impl Canvas {
             Icon::Palette,
             "Danh sách tệp và thanh bên",
             "Chọn Kính trong để thấy nền rõ nhất. Giữ nguyên chữ và biểu tượng.",
-            290,
+            if crate::windows::glass::native::supported(desktop.build) {
+                460
+            } else {
+                290
+            },
         );
         for (i, (title, note)) in [
             ("Start Menu", "Nhấn phím Windows sau khi chọn Áp dụng."),

@@ -2,6 +2,7 @@
 //! layered style or whole-window alpha changes.
 use std::mem::size_of;
 use std::ptr::null_mut;
+pub(super) mod native;
 mod openings;
 pub(super) mod panes;
 pub(super) mod preferences;
@@ -111,11 +112,20 @@ fn restore(hwnd: HWND) -> bool {
     (now == old || (marker(hwnd) == raw && write(hwnd, old))) && forget(hwnd, raw)
 }
 
+/// Explorer sets its own material again on a theme or display change. That is
+/// the value we saved, not another tool's choice, so our mark stays valid.
+fn reclaim(hwnd: HWND) -> bool {
+    match read(hwnd) {
+        Some(ACRYLIC) => true,
+        now => now.is_some() && now == baseline(marker(hwnd)) && write(hwnd, ACRYLIC),
+    }
+}
+
 fn apply(hwnd: HWND, automatic: bool) -> bool {
     let Some(old) = read(hwnd) else { return false };
     let existing = marker(hwnd);
     if existing != 0 {
-        return baseline(existing).is_some() && old == ACRYLIC;
+        return baseline(existing).is_some() && reclaim(hwnd);
     }
     if automatic && old != DWMSBT_TABBEDWINDOW {
         return false;
@@ -174,8 +184,11 @@ pub(super) struct Frames {
     pub pending: bool,
     pub watch: panes::Watch,
     openings: openings::Openings,
+    native: native::Native,
     mode: ExplorerMode,
     tint: u8,
+    // The DLL could not be attached since the mode was last chosen.
+    pub refused: bool,
 }
 
 fn available(build: Option<WindowsBuild>) -> bool {
@@ -195,9 +208,9 @@ fn visible(frame: HWND) -> bool {
 impl Frames {
     pub fn inspect(&mut self) {
         self.pending = self.mode != ExplorerMode::Off
-            || frames()
-                .into_iter()
-                .any(|hwnd| baseline(marker(hwnd)).is_some() || panes::pending(hwnd));
+            || frames().into_iter().any(|hwnd| {
+                baseline(marker(hwnd)).is_some() || panes::pending(hwnd) || native::attached(hwnd)
+            });
     }
 
     pub fn disable(&mut self) -> String {
@@ -207,7 +220,8 @@ impl Frames {
         let mut complete = 0;
         let mut failed = false;
         for hwnd in frames().into_iter().filter(|h| explorer(*h)) {
-            if !panes::restore(hwnd) {
+            // The DLL would otherwise take the material back.
+            if !native::detach(hwnd) || !panes::restore(hwnd) {
                 failed = true;
             }
             if marker(hwnd) != 0 {
@@ -234,8 +248,13 @@ impl Frames {
         {
             return None;
         }
-        if self.mode == ExplorerMode::Panes && baseline(marker(frame)) == Some(DWMSBT_TABBEDWINDOW)
-        {
+        if self.mode.panes() && baseline(marker(frame)) == Some(DWMSBT_TABBEDWINDOW) {
+            if self.mode == ExplorerMode::Native {
+                if let Some(status) = self.native.attach(frame, self.tint) {
+                    return Some([status.lists, status.trees].map(usize::from));
+                }
+                self.refused = true;
+            }
             let layout = panes::draw(frame, self.tint).unwrap_or_default();
             let counts = layout.counts();
             if self.watch.track(owner, self.tint, frame, layout) {
@@ -267,6 +286,19 @@ impl Frames {
             return Err("Không thể theo dõi cửa sổ File Explorer mới.");
         }
         self.watch.stop();
+        // Exactly one side may draw a frame. Switching the method in place
+        // needs Explorer's own pixels in between.
+        for frame in frames() {
+            let released = if mode == ExplorerMode::Native {
+                native::attached(frame) || panes::restore(frame)
+            } else {
+                native::detach(frame)
+            };
+            if !released {
+                return Err("File Explorer chưa trả nền của lần trước. Hãy thử lại.");
+            }
+        }
+        self.refused = false;
         self.mode = mode;
         self.pending = true;
         self.tint = tint;
@@ -319,6 +351,13 @@ impl Frames {
             format!("Đã xử lý {complete} cửa sổ. Có {failed} lỗi hoặc xung đột, hãy kiểm tra lại.")
         } else if complete == 0 {
             "Sẽ áp dụng khi cửa sổ File Explorer hiện ra.".into()
+        } else if self.refused {
+            "Không nạp được DLL. Đang vẽ từ bên ngoài như trước.".into()
+        } else if mode == ExplorerMode::Native {
+            format!(
+                "Đã nạp DLL cho {complete} khung · {} vùng danh sách · {} thanh bên.",
+                counts[0], counts[1]
+            )
         } else if mode == ExplorerMode::Panes && counts == [0, 0] {
             "Đã đổi khung. Chưa xác nhận được cả hai vùng nền.".into()
         } else if mode == ExplorerMode::Panes {
@@ -331,6 +370,16 @@ impl Frames {
         })
     }
 
+    /// Explorer crashed with our DLL loaded. The caller stores the change, so
+    /// the next start doesn't try it again.
+    pub fn retire_native(&mut self) -> bool {
+        if self.mode != ExplorerMode::Native || !self.native.crashed() {
+            return false;
+        }
+        self.mode = ExplorerMode::Panes;
+        true
+    }
+
     pub fn opened(&mut self, owner: HWND, build: Option<WindowsBuild>) {
         let Some(item) = self.openings.next(owner) else {
             return;
@@ -338,15 +387,14 @@ impl Frames {
         let frame = item.hwnd;
         if self.mode == ExplorerMode::Off
             || self.watch.tracks(frame)
+            || native::attached(frame)
             || !item.current()
             || !visible(frame)
         {
             return;
         }
         let raw = marker(frame);
-        if raw != 0
-            && (self.mode == ExplorerMode::Frame || baseline(raw) != Some(DWMSBT_TABBEDWINDOW))
-        {
+        if raw != 0 && self.mode.panes() && baseline(raw) != Some(DWMSBT_TABBEDWINDOW) {
             return;
         }
         if !available(build) {
@@ -360,7 +408,10 @@ impl Frames {
                 item.retry();
                 return;
             }
-            (saved, Some(ACRYLIC)) if saved != 0 => {}
+            // The frame alone is already done. Panes still have to be drawn.
+            (saved, Some(ACRYLIC)) if saved != 0 && self.mode.panes() => {}
+            // Explorer took its own material back, see reclaim.
+            (saved, now) if saved != 0 && now.is_some() && now == baseline(saved) => {}
             _ => return,
         }
         // Once the frame is claimed, Watch owns the pane retries, including
@@ -414,6 +465,68 @@ mod tests {
             assert!(panel_supported(version(9974), surface));
             assert!(panel_supported(version(10251), surface));
         }
+    }
+
+    #[test]
+    #[ignore = "GL-15, loads the DLL into the Explorer window in CW_GLASS_TEST_HWND"]
+    fn glass_native_round_trip() {
+        let hwnd = std::env::var("CW_GLASS_TEST_HWND")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap() as HWND;
+        assert!(explorer(hwnd) && !native::attached(hwnd) && marker(hwnd) == 0);
+        // The DLL is built next to the executable, the test runs from deps.
+        let exe = std::env::current_exe().unwrap();
+        let dll = customize_windows_core::explorer_glass::DLL;
+        let built = exe.parent().unwrap().parent().unwrap().join(dll);
+        if built.is_file() {
+            // Fails harmlessly while Explorer still holds an identical copy.
+            let _ = std::fs::copy(built, exe.with_file_name(dll));
+        }
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(500));
+        let material = read(hwnd);
+        let before = panes::lab_backgrounds(hwnd);
+        eprintln!("Material {material:?}, panes {before:x?}");
+        assert!(
+            before.len() >= 2,
+            "open a folder with a file list and sidebar"
+        );
+        let scene = std::env::var_os("CW_VISUAL").map(|_| lab::Scene::new(hwnd));
+        let mut native = native::Native::default();
+        for tint in [50, 0, 80] {
+            if material.is_some() {
+                assert!(apply(hwnd, false));
+            }
+            let status = native.attach(hwnd, tint).expect("DLL did not attach");
+            settle();
+            let status = native.attach(hwnd, tint).unwrap_or(status);
+            let during = panes::lab_backgrounds(hwnd);
+            eprintln!("Tint {tint}: {status:?}, panes {during:x?}");
+            assert!(status.lists > 0 && status.trees > 0);
+            assert!(status.captured || status.corrected);
+            assert!(!status.opaque, "a pane had no recognizable background");
+            for ((kind, old), (_, new)) in before.iter().zip(&during) {
+                let expected = customize_windows_core::glass_mask::material(*old as u8, tint);
+                assert_eq!(*new, expected & 0xffffff, "pane {kind}");
+            }
+            if let Some(scene) = &scene {
+                scene.show(0);
+                let dark = scene.read();
+                scene.show(1);
+                let light = scene.read();
+                eprintln!("Above black {dark:x?}, above white {light:x?}");
+                assert!(scene.valid.get(), "control swatch obscured");
+                for k in 0..2 {
+                    assert!((dark[k] & 255).abs_diff(light[k] & 255) > 4, "pane {k}");
+                }
+            }
+            assert!(native::detach(hwnd));
+            assert!(material.is_none() || restore(hwnd));
+            settle();
+            assert_eq!(panes::lab_backgrounds(hwnd), before);
+            assert_eq!(read(hwnd), material);
+        }
+        assert!(!native.crashed());
     }
 
     #[test]

@@ -4,9 +4,16 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 
-const BATCH: Duration = Duration::from_millis(75);
+const BATCH: Duration = Duration::from_millis(32);
 const SETTLE: Duration = Duration::from_millis(180);
 const RETRIES: [u64; 3] = [100, 220, 450];
+// New input restarts the retries. In a scroll that lasts longer than this,
+// accept black areas as content instead of leaving holes in dark pictures.
+const PATIENCE: Duration = Duration::from_secs(2);
+const HOVER: Duration = Duration::from_millis(50);
+// Explorer applies a theme change in several steps without a final event.
+const THEME_CHECKS: u8 = 3;
+const THEME_DELAY: Duration = Duration::from_millis(400);
 
 struct Job {
     frame: HWND,
@@ -18,6 +25,11 @@ struct Job {
     settle: bool,
     failures: usize,
     foreground: bool,
+    // Start of an unbroken run of incomplete passes.
+    waiting: Option<Instant>,
+    // Duration of the last pass. Large windows get proportionally more room.
+    cost: Duration,
+    checks: u8,
 }
 
 impl Job {
@@ -31,6 +43,9 @@ impl Job {
             settle: false,
             failures: 0,
             foreground: false,
+            waiting: None,
+            cost: Duration::ZERO,
+            checks: 0,
         }
     }
     fn request(&mut self, now: Instant, dirty: Option<HWND>) {
@@ -42,14 +57,25 @@ impl Job {
         } else {
             None
         };
-        let next = now + BATCH;
+        // Spend at most a quarter of the time painting during a long scroll.
+        let next = now + (self.cost * 3).clamp(BATCH, SETTLE);
         self.due = Some(self.due.map_or(next, |old| old.min(next)));
         self.settle = true;
+    }
+    fn hover(&mut self, now: Instant, pane: HWND) {
+        // A retry already covers the pane. Don't use up its attempts early.
+        if self.failures == 0 {
+            self.request(now, Some(pane));
+        }
+    }
+    fn settled(&self, now: Instant) -> bool {
+        self.failures >= RETRIES.len() || self.waiting.is_some_and(|start| now - start >= PATIENCE)
     }
     fn retry(&mut self, now: Instant) -> bool {
         let Some(&delay) = RETRIES.get(self.failures) else {
             return false;
         };
+        self.waiting.get_or_insert(now);
         self.failures += 1;
         self.dirty = None;
         self.due = Some(now + Duration::from_millis(delay));
@@ -67,6 +93,8 @@ impl Job {
         self.invalidate();
         self.due = None;
         self.settle = false;
+        self.waiting = None;
+        self.checks = 0;
     }
     fn focus(&mut self, foreground: HWND, now: Instant) {
         let current = self.frame == foreground;
@@ -86,6 +114,7 @@ thread_local! {
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
     static ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     static JOBS: RefCell<Vec<Job>> = const { RefCell::new(Vec::new()) };
+    static POINTER: Cell<(Option<Instant>, HWND)> = const { Cell::new((None, null_mut())) };
 }
 
 fn arm() {
@@ -161,8 +190,58 @@ unsafe extern "system" fn changed(
     }
 }
 
+// Explorer repaints an item natively when the pointer enters or leaves it, but
+// raises no event for that. Without this, every hovered row stays behind as a
+// lighter block. The cursor's own location event has no HWND.
+unsafe extern "system" fn moved(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if !hwnd.is_null() || object != OBJID_CURSOR || OWNER.get().is_null() {
+        return;
+    }
+    let now = Instant::now();
+    let (last, left) = POINTER.get();
+    // The settling pass after each request covers a final skipped move.
+    if last.is_some_and(|last| now - last < HOVER) {
+        return;
+    }
+    let mut point = windows_sys::Win32::Foundation::POINT::default();
+    // SAFETY: Read the pointer position and the HWND below it. Neither sends
+    // a message or activates the window.
+    let entered = unsafe {
+        if GetCursorPos(&mut point) == 0 {
+            return;
+        }
+        WindowFromPoint(point)
+    };
+    POINTER.set((Some(now), entered));
+    let queued = JOBS.with_borrow_mut(|jobs| {
+        let mut queued = false;
+        for job in jobs {
+            for i in 0..job.layout.panes.len() {
+                let pane = job.layout.panes[i].hwnd;
+                if pane == entered || pane == left {
+                    job.hover(now, pane);
+                    queued = true;
+                }
+            }
+        }
+        queued
+    });
+    if queued {
+        arm();
+    }
+}
+
 #[derive(Default)]
 pub(in crate::windows) struct Watch {
+    pointer: Option<HWINEVENTHOOK>,
     hooks: Vec<(u32, HWINEVENTHOOK)>,
     tint: u8,
     dark: bool,
@@ -230,6 +309,24 @@ impl Watch {
                 }
             }
         }
+        if self.pointer.is_none() {
+            // SAFETY: Same UI thread and callback contract as the hooks above.
+            // The cursor belongs to no Explorer process, so this one can't be
+            // scoped. It lives only as long as a tracked frame.
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    null_mut(),
+                    Some(moved),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            };
+            // Everything except hovered rows still works without it.
+            self.pointer = (!hook.is_null()).then_some(hook);
+        }
         if JOBS.with_borrow(Vec::is_empty) {
             self.dark = crate::windows::registry::apps_dark();
         }
@@ -262,6 +359,7 @@ impl Watch {
                 for job in jobs {
                     job.invalidate();
                     job.request(Instant::now(), None);
+                    job.checks = THEME_CHECKS;
                 }
             });
             arm();
@@ -284,10 +382,14 @@ impl Watch {
         // owner first so late callbacks cannot reschedule a previous session.
         let owner = OWNER.replace(null_mut());
         ARMED.set(None);
+        POINTER.set((None, null_mut()));
         JOBS.with_borrow_mut(Vec::clear);
         unsafe {
             if !owner.is_null() {
                 KillTimer(owner, TIMER);
+            }
+            if let Some(hook) = self.pointer.take() {
+                UnhookWinEvent(hook);
             }
             for (_, hook) in self.hooks.drain(..) {
                 UnhookWinEvent(hook);
@@ -309,12 +411,25 @@ impl Watch {
                 .iter_mut()
                 .filter(|j| j.due.is_some_and(|d| d <= now))
                 .min_by_key(|j| j.due)?;
-            job.due = job.settle.then_some(now + SETTLE);
+            job.due = if job.settle {
+                Some(now + SETTLE)
+            } else if job.checks > 0 {
+                job.checks -= 1;
+                Some(now + THEME_DELAY)
+            } else {
+                None
+            };
             job.settle = false;
-            Some((job.frame, job.pid, job.layout.clone(), job.dirty.take()))
+            Some((
+                job.frame,
+                job.pid,
+                job.layout.clone(),
+                job.dirty.take(),
+                job.settled(now),
+            ))
         });
         let mut removed = false;
-        if let Some((frame, pid, old, dirty)) = work {
+        if let Some((frame, pid, mut old, dirty, settled)) = work {
             let mut current = 0;
             // SAFETY: A recycled HWND must not inherit work from another PID.
             unsafe { GetWindowThreadProcessId(frame, &mut current) };
@@ -324,38 +439,50 @@ impl Watch {
             // SAFETY: Query scalar state only. Skip minimized frames until
             // Windows reports a restore, and never paint over external alpha.
             let visible = unsafe { IsWindowVisible(frame) != 0 && IsIconic(frame) == 0 };
-            let compatible = owned
-                && read(frame) == Some(ACRYLIC)
-                && unsafe { GetWindowLongW(frame, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 };
             if !owned || visible {
-                let updated = if compatible {
-                    refresh(frame, self.tint, &old, dirty)
-                } else {
-                    None
-                };
-                if updated.is_none() && owned {
-                    // Never leave a partially repainted pair under extended
-                    // margins while waiting for the next bounded retry.
-                    restore(frame);
+                // Explorer reinstalls its own material and margins together,
+                // for example when the theme changes. Take both back.
+                if read(frame) != Some(ACRYLIC) {
+                    old.dpi = 0;
                 }
+                let compatible = owned
+                    && unsafe { GetWindowLongW(frame, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 }
+                    && reclaim(frame);
+                let updated = compatible.then(|| refresh(frame, self.tint, &old, dirty, settled));
+                let mut release = owned && !compatible;
                 removed = JOBS.with_borrow_mut(|jobs| {
                     let Some(i) = jobs.iter().position(|j| j.frame == frame) else {
                         return false;
                     };
-                    if let Some(layout) = updated {
-                        jobs[i].layout = layout;
-                        jobs[i].failures = 0;
-                    } else if !compatible {
-                        jobs.swap_remove(i);
-                        return true;
-                    } else {
-                        jobs[i].invalidate();
-                        if !jobs[i].retry(Instant::now()) {
-                            jobs[i].pause();
+                    let done = Instant::now();
+                    jobs[i].cost = done - now;
+                    match updated {
+                        Some(Ok(layout)) => {
+                            jobs[i].layout = layout;
+                            jobs[i].failures = 0;
+                            jobs[i].waiting = None;
+                        }
+                        // Keep showing what we have. A teardown here is what
+                        // made the window flash on every scroll and folder.
+                        Some(Err(layout)) => {
+                            jobs[i].layout = layout;
+                            if !jobs[i].retry(done) {
+                                jobs[i].pause();
+                                release = true;
+                            }
+                        }
+                        None => {
+                            jobs.swap_remove(i);
+                            return true;
                         }
                     }
                     false
                 });
+                if release {
+                    // Never leave an incomplete pair under extended margins
+                    // once nothing is going to look at it again.
+                    restore(frame);
+                }
             }
         }
         if JOBS.with_borrow(Vec::is_empty) {
@@ -441,5 +568,47 @@ mod tests {
         job.request(now, None);
         assert_eq!(job.due, Some(now + BATCH));
         assert_eq!(job.failures, 0);
+    }
+
+    #[test]
+    fn a_long_scroll_settles_dark_pictures_without_giving_up_the_glass() {
+        let mut job = Job::new(null_mut(), 1, Layout::default());
+        let start = Instant::now();
+        let mut now = start;
+        // Every wheel step restarts the short retries, but not the clock.
+        while !job.settled(now) {
+            assert!(now - start < PATIENCE);
+            assert!(job.retry(now));
+            now += Duration::from_millis(40);
+            job.request(now, None);
+        }
+        assert_eq!(job.failures, 0);
+        assert!(now - start >= PATIENCE);
+        assert!(job.retry(now));
+        // Only once the input stops can the attempts run out.
+        assert!(job.retry(now) && job.retry(now) && !job.retry(now));
+        job.pause();
+        assert!(job.due.is_none() && job.waiting.is_none());
+    }
+
+    #[test]
+    fn hover_never_consumes_retries_and_slow_windows_get_longer_pauses() {
+        let pane = std::ptr::without_provenance_mut(1);
+        let mut job = Job::new(null_mut(), 1, Layout::default());
+        let now = Instant::now();
+        job.retry(now);
+        let due = job.due;
+        job.hover(now, pane);
+        assert_eq!((job.failures, job.due), (1, due));
+        job.pause();
+        job.failures = 0;
+        job.cost = Duration::from_millis(20);
+        job.hover(now, pane);
+        assert_eq!(job.due, Some(now + Duration::from_millis(60)));
+        assert_eq!(job.dirty, Some(pane));
+        job.pause();
+        job.cost = Duration::from_secs(1);
+        job.request(now, None);
+        assert_eq!(job.due, Some(now + SETTLE));
     }
 }

@@ -15,27 +15,41 @@ fn inspect_open_notification_cards() {
         assert_eq!(pid, host(Surface::Notifications).unwrap().0);
         let target = h as usize;
         let bounds = std::thread::spawn(move || cards::regions(target as HWND))
-            .join().unwrap().expect("open notification center");
+            .join()
+            .unwrap()
+            .expect("open notification center");
         let mut matched = 0;
-        for class in [w!("CustomizeWindows.WinN.Black"),w!("CustomizeWindows.WinN.White")] {
+        for class in [
+            w!("CustomizeWindows.WinN.Black"),
+            w!("CustomizeWindows.WinN.White"),
+        ] {
             let mut after = null_mut();
             loop {
-                let card = FindWindowExW(null_mut(),after,class,null());
-                if card.is_null() {break;}
-                assert_ne!(card,after);
+                let card = FindWindowExW(null_mut(), after, class, null());
+                if card.is_null() {
+                    break;
+                }
+                assert_ne!(card, after);
                 after = card;
                 let mut rect = RECT::default();
-                assert_ne!(GetWindowRect(card,&mut rect),0);
-                assert!(bounds.iter().any(|r| EqualRect(r,&rect)!=0));
-                assert!(above(h,card) && IsWindowVisible(card)!=0);
+                assert_ne!(GetWindowRect(card, &mut rect), 0);
+                assert!(bounds.iter().any(|r| EqualRect(r, &rect) != 0));
+                assert!(above(h, card) && IsWindowVisible(card) != 0);
                 let required = WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-                assert_eq!(GetWindowLongW(card,GWL_EXSTYLE) as u32 & required,required);
-                eprintln!("Win+N backing {}x{} behind host",rect.right-rect.left,rect.bottom-rect.top);
+                assert_eq!(
+                    GetWindowLongW(card, GWL_EXSTYLE) as u32 & required,
+                    required
+                );
+                eprintln!(
+                    "Win+N backing {}x{} behind host",
+                    rect.right - rect.left,
+                    rect.bottom - rect.top
+                );
                 matched += 1;
             }
         }
-        assert_eq!(matched,bounds.len());
-        assert_eq!(GetForegroundWindow(),h);
+        assert_eq!(matched, bounds.len());
+        assert_eq!(GetForegroundWindow(), h);
     }
 }
 

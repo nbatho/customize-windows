@@ -974,6 +974,22 @@ Trên từng bản dựng công bố hỗ trợ Hiện nhanh, bật **Hiện nha
 
 ## Kính mờ nền Windows
 
+**DLL vẽ trong Explorer ngày 25/12/2026.** Chưa chạy trên Explorer thật. Chạy trên Linux với Wine 9.0, Rust 1.97.1 cho target windows-gnu, và một host giả tên explorer.exe có cùng tên lớp cửa sổ, vẽ bằng GDI và AlphaBlend. Host giả không thay cho duser, dui70, DWM và XAML thật.
+
+- Đạt fmt và Clippy cho x86_64-pc-windows-msvc ở Debug và Release. Test workspace chạy trên Wine: core 63 ca, DLL 1 ca, XAML 9 ca, ứng dụng 100/102 ca. Hai ca biểu tượng không đạt vì môi trường đó dùng tệp biểu tượng trống.
+- So từng điểm ảnh của danh sách 640 × 380 với công thức viết riêng, khớp toàn bộ khi gắn, rê chuột, chọn, cuộn bằng ScrollWindowEx, đổi 20 thư mục, đổi mức màu, đổi sáng tối, ẩn và hiện tab. Đạt cả khi chặn được BeginPaint và khi phải chỉnh sau.
+- Tháo ra trả đúng điểm ảnh gốc. 16.000 lượt vẽ và 200 lần gắn tháo không lỗi. Hai cửa sổ trên hai luồng, 400 vòng gắn tháo chồng nhau trong lúc vẽ không lỗi. Kết thúc đột ngột ứng dụng thì DLL tự trả nền, lề và vật liệu.
+- Chạy trọn luồng trên giao diện với dwmapi giả: chọn cách vẽ, Áp dụng, đổi qua lại, Trả nền gốc, mở lại, bỏ biến thử nghiệm.
+- Vẽ lại cả vùng 640 × 380 mất 0,82 ms khi không có DLL và 1,71 ms khi có, trên máy Linux 2 nhân.
+- Chưa chạy: `tools/test-explorer-glass.ps1`, GL-15, PF-02.
+
+**Sửa nháy, vệt nền và mất kính ngày 25/12/2026.** Rust 1.100.1. Mới kiểm tra mã nguồn từ Linux, chưa chạy trên Windows hoặc Explorer thật.
+
+- Đạt `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` và 57 test của `customize-windows-core`. Phần hàng đợi trong `watch.rs` được tách riêng để chạy, đạt 5 ca.
+- Trước khi sửa, dữ liệu mẫu tái hiện được ba lỗi của `glass_mask`: để lại 1.024/4.096 điểm đục khi nền tối có cả alpha 0 và 255, từ chối cả vùng vì một ảnh đen 48 × 48, không nhận ra nền khi ảnh che 60% danh sách. Cả ba đã có ca hồi quy.
+- Một lượt phân loại, áp dụng và tính số băm trên mẫu 1600 × 850 mất khoảng 10 ms, lượt không đổi khoảng 2 ms, chưa gồm BitBlt. Đo trên máy Linux 2 nhân nên chỉ dùng để so tương đối.
+- Chưa chạy: test của crate `customize-windows` trên Windows, `glass_live_explorer_round_trip`, `test-start-glass.ps1`, `shell_glass_live_round_trip`, GL-05, GL-06, GL-09, GL-11 đến GL-14, PF-01 và PF-02.
+
 **Sửa mất nền, màu và biểu tượng · Windows 11 26H2 x64 26300.9974.** Dùng Rust 1.100.1, `CARGO_TARGET_DIR=target/glass-fixes`. Các lệnh sau đạt, 159 ca mặc định mỗi cấu hình, 12 ca tách riêng. EXE 1.697.280 byte và DLL 208.896 byte, tăng 11.264 và 1.024 byte so với `target/glass-radius`. Bản thử chưa ký. Chưa đo lại PF-01 và PF-02.
 
 ```powershell
@@ -1063,6 +1079,8 @@ Windows 11 26H2 x64 **26300.10251**, target x86_64-pc-windows-msvc. Bản nội 
 | GL-11 | Khi đã bật Explorer, mở cửa sổ mới với tệp mẫu, thu nhỏ và hiện lại, đóng ngay lúc đang chờ. Thử khởi động không có Explorer, nhiều tiến trình, khởi động lại Explorer và tắt hiệu ứng trong khi đang chờ. | Mỗi khung đủ điều kiện tự nhận đúng mức, mốc và hai vùng khi có. Đối chiếu RGB chữ và biểu tượng theo GL-05. Không tạo nền đục cho cửa sổ khác hoặc chạm vật liệu ngoài. Hoàn tác gỡ mốc và hủy các lượt đang chờ. Không còn bộ hẹn giờ khi rảnh. |
 | GL-12 | So sánh Kính trong với 50% trên cùng khung Explorer theo GL-05 hai lần, đổi nền đen và trắng. Thử cuộn với chữ đen, áp dụng lại khi mở ứng dụng, thử Start, Win+A và Win+N theo GL-06 đến GL-08. | Chênh lệch mức sáng sau tổng hợp phải tăng ở cả hai vùng Explorer. Mẫu nội dung không đổi. Không ghi đè nền ngoài, không giảm alpha của cửa sổ hệ thống. Tắt từng mục phải trả nền. |
 | GL-13 | Đổi sáng và tối riêng cho ứng dụng và hệ thống. Buộc Explorer vẽ lại, đổi tab khi tải biểu tượng, ẩn rồi hiện thanh bên sau 2 giây. Mở lại Start nhiều lần. Thu gọn lịch, đổi DPI khi Win+N đang mở, thử Kính trong với Nhòe Gốc. | Không có khối đen do vùng chưa vẽ, giữ RGB nội dung, nhận lại cặp vùng khi có đủ. Start chỉ xóa màu phủ khi cọ chính đã áp dụng. Win+N giữ lớp đúng vị trí khi đo lại, không nhân đôi màu. Kính trong với Nhòe Gốc không lập hook hay cửa sổ Win+N. Tắt từng mục phải hoàn tác và dừng hẹn giờ. |
+| GL-14 | Ở cả sáng và tối, cuộn liên tục trên 2 giây, chuyển thư mục nhanh, rê chuột qua nhiều dòng rồi rời cửa sổ. Mở thư mục có ảnh đen và thư mục ảnh thu nhỏ lớn. Đổi sáng tối khi Explorer đang mở, cả ở chế độ Chỉ khung. Mở Win+A khi đang phát nhạc và đổi bài. | Không gỡ kính cả khung trong lúc cuộn hoặc chuyển thư mục. Không để lại vệt ở dòng đã rê qua. Ảnh đen đặc lại trong khoảng 1 giây và kính vẫn giữ. Kính tự trở lại sau khi đổi chủ đề. Start và Win+A nhòe nền ở mọi mức. Thẻ media cùng kiểu với bảng, đổi bài không kết thúc phiên. Ghi CPU khi rê chuột và khi cuộn. |
+| GL-15 | Lưu công việc, chạy `tools/test-explorer-glass.ps1 -Run`. Khi đạt, chọn **Vẽ → Trong Explorer** rồi **Áp dụng**. Lặp lại GL-05, GL-09, GL-11 và GL-14. Thêm đổi tên tệp, kéo khung chọn, kéo thả, ngăn chi tiết và xem trước, nhiều tab, thư mục rất lớn, hai cửa sổ cùng lúc. Kết thúc ứng dụng trong Task Manager khi đang bật. | Script báo đạt và ghi trạng thái captured hoặc corrected. Không nháy khi cuộn, viền chữ mịn, ảnh và giấy trắng không thủng. Hộp đổi tên đọc được. Kết thúc ứng dụng thì nền gốc trở lại. Explorer không khởi động lại. RAM riêng của Explorer tăng không quá 15 MiB. Chỉ thêm bản dựng vào `native::VERIFIED` sau khi đạt. |
 
 ## Trong suốt cửa sổ
 

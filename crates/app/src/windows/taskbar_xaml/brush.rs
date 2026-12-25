@@ -9,16 +9,19 @@ const BRUSH: GUID = GUID::from_u128(0x8806a321_1e06_422c_a1cc_01696559e021);
 const READER: GUID = GUID::from_u128(0x9891c6bd_534f_4955_b85a_8a8dc0dca602);
 
 fn markup(kind: Brush, tint: u8) -> String {
-    if kind == Brush::Border {
-        // In Start an additional HostBackdrop AcrylicBrush may resolve to
-        // its opaque fallback. Tint the background brush alone, never the
-        // element or its children.
+    if kind.acrylic() {
+        // HostBackdrop resolved to its opaque fallback in Start. Backdrop is
+        // what the Windhawk styling guides use to blur the desktop below these
+        // panels. Without an explicit luminosity the system adds its own on
+        // top of the chosen tint, so clear glass would never be clear.
+        // Start has no fallback color: a rejected effect stays transparent.
+        let fallback = if kind == Brush::Panel {
+            r#" FallbackColor="{ThemeResource SystemChromeMediumLowColor}""#
+        } else {
+            ""
+        };
         format!(
-            r#"<SolidColorBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Color="{{ThemeResource SystemChromeMediumLowColor}}" Opacity="0.{tint:02}" />"#
-        )
-    } else if kind == Brush::Panel {
-        format!(
-            r#"<AcrylicBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BackgroundSource="HostBackdrop" TintColor="{{ThemeResource SystemChromeMediumLowColor}}" TintOpacity="0.{tint:02}" FallbackColor="{{ThemeResource SystemChromeMediumLowColor}}" />"#
+            r#"<AcrylicBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BackgroundSource="Backdrop" TintColor="{{ThemeResource SystemChromeMediumLowColor}}" TintOpacity="0.{tint:02}" TintLuminosityOpacity="0.{tint:02}"{fallback} />"#
         )
     } else {
         r#"<SolidColorBrush xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Color="Transparent" />"#.into()
@@ -98,12 +101,18 @@ fn start_brush_on_private_xaml() {
 }
 
 #[test]
-fn clear_start_has_no_opaque_fallback_and_keeps_quick_settings_acrylic() {
-    let clear = markup(Brush::Border, 0);
-    assert!(clear.contains(r#"Opacity="0.00""#));
-    assert!(!clear.contains("FallbackColor="));
-    assert!(markup(Brush::Panel, 0).contains("AcrylicBrush"));
-    assert!(markup(Brush::Border, 50).contains(r#"Opacity="0.50""#));
+fn start_and_quick_settings_blur_the_desktop_at_every_level() {
+    for kind in [Brush::Border, Brush::Panel] {
+        for (tint, value) in [(0, "0.00"), (50, "0.50")] {
+            let acrylic = markup(kind, tint);
+            assert!(acrylic.starts_with("<AcrylicBrush "));
+            assert!(acrylic.contains(r#"BackgroundSource="Backdrop""#));
+            assert!(acrylic.contains(&format!(r#" TintOpacity="{value}""#)));
+            assert!(acrylic.contains(&format!(r#" TintLuminosityOpacity="{value}""#)));
+        }
+    }
+    assert!(!markup(Brush::Border, 0).contains("FallbackColor="));
+    assert!(markup(Brush::Panel, 0).contains("FallbackColor="));
     assert!(markup(Brush::ClearBorder, 50).contains(r#"Color="Transparent""#));
 }
 
@@ -168,14 +177,26 @@ impl Background {
             && read(&self.object, &self.property, false).is_some_and(|v| v.same_object(&self.brush))
     }
 
+    /// The element carries someone else's value after our write.
+    pub(crate) fn superseded(&self) -> bool {
+        self.attempted
+            && read(&self.object, &self.property, true)
+                .is_some_and(|value| !value.same_object(&self.brush))
+    }
+
     pub(crate) fn apply(&mut self) -> bool {
         if self.attempted {
             return self.installed();
         }
-        if !read(&self.object, &self.property, true).is_some_and(|v| v.same_object(&self.original))
-        {
+        // An overlay can wait for its main background. Until the first write,
+        // whatever the shell put there last is the value to give back.
+        let Some(current) = read(&self.object, &self.property, true) else {
+            return false;
+        };
+        if !current.same_object(&self.unset) && current.query(&BRUSH).is_none() {
             return false;
         }
+        self.original = current;
         // Even a failed SetValue may require rollback.
         self.attempted = true;
         self.set(&self.brush) && self.installed()
