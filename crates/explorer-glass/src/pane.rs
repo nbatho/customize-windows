@@ -41,6 +41,10 @@ pub(crate) struct Pane {
     backdrop: Cell<Backdrop>,
     // Rows of column headers at the top of a file list, as last painted.
     header: Cell<usize>,
+    // Their own background. Explorer can change it before that of the list.
+    top: Cell<Backdrop>,
+    // The list or its headers belong to the other theme.
+    mixed: Cell<[bool; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,12 +109,20 @@ impl Pane {
             frame,
             backdrop: Cell::default(),
             header: Cell::new(0),
+            top: Cell::default(),
+            mixed: Cell::default(),
         })
     }
 
     /// The theme may have changed. Look at the next paint again.
     pub fn renew(&self) {
         self.backdrop.set(Backdrop::Unknown);
+        self.top.set(Backdrop::Unknown);
+    }
+
+    /// Left in the other theme when it was last painted.
+    pub fn mixed(&self) -> bool {
+        self.mixed.get() != [false; 2]
     }
 
     /// Something was painted that can reach below WinUI content.
@@ -157,28 +169,62 @@ impl Pane {
             .get()
             .observe(pixels, area(bounds) * 2 >= area(&client));
         self.backdrop.set(backdrop);
-        if self.role == Role::List
-            && let Backdrop::Native(bg) | Backdrop::Flat(bg) = backdrop
-        {
-            self.frame.set_ground(bg & 0xffffff);
+        if let Backdrop::Native(bg) | Backdrop::Flat(bg) = backdrop {
+            self.frame.set_ground(self.role, bg & 0xffffff);
         }
-        if self.role == Role::Tree
-            && let Backdrop::Native(bg) = backdrop
-        {
-            // Home and Gallery have no list. Both have the same background.
-            self.frame.set_ground_without_list(bg & 0xffffff);
-        }
+        let mut top = 0;
         match backdrop {
             Backdrop::Unknown => self.frame.note_opaque(),
             Backdrop::Flat(_) => self.frame.note_flat(),
-            Backdrop::Native(_) => self.flatten(pixels, bounds),
+            Backdrop::Native(_) => top = self.flatten(pixels, bounds).min(rows),
         }
-        INK.with_borrow_mut(|ink| compose(pixels, w, backdrop, self.frame.tint(), ink));
+        let (head, body) = pixels.split_at_mut(top * w);
+        let mut mixed = self.mixed.get();
+        if !body.is_empty() {
+            mixed[0] = self.cover(body, w, backdrop);
+        }
+        if !head.is_empty() {
+            let full = w as i32 * 2 >= width(&client) && bounds.top <= 0;
+            let known = match self.top.get() {
+                Backdrop::Unknown if !full => backdrop,
+                known => known.observe(head, full),
+            };
+            // Hardly any headers are visible. They look like the list then.
+            let own = if known == Backdrop::Unknown {
+                backdrop
+            } else {
+                known
+            };
+            self.top.set(own);
+            mixed[1] = self.cover(head, w, own);
+        } else if self.header.get() == 0 {
+            mixed[1] = false;
+        }
+        if self.mixed.replace(mixed) != mixed {
+            self.frame.queue_scan();
+        }
+        if self.mixed() {
+            self.frame.note_mixed();
+        }
     }
 
-    /// Explorer draws headers and the divider as opaque images. Find them by
+    /// Turns one area into glass. If Explorer has painted it in the other
+    /// theme, its text can't be read on this window's material: keep what
+    /// Explorer has drawn, and return true.
+    fn cover(&self, pixels: &mut [u32], width: usize, backdrop: Backdrop) -> bool {
+        if let Backdrop::Native(bg) | Backdrop::Flat(bg) = backdrop
+            && !self.frame.fits(bg)
+        {
+            opaque(pixels);
+            return true;
+        }
+        INK.with_borrow_mut(|ink| compose(pixels, width, backdrop, self.frame.tint(), ink));
+        false
+    }
+
+    /// Returns the rows of column headers at the top of `pixels`. Explorer draws headers and the divider as opaque images. Find them by
     /// their place, because their pixels look the same as a white thumbnail.
-    fn flatten(&self, pixels: &mut [u32], bounds: &RECT) {
+    fn flatten(&self, pixels: &mut [u32], bounds: &RECT) -> usize {
         let w = width(bounds) as usize;
         match self.role {
             Role::List => {
@@ -192,10 +238,11 @@ impl Pane {
                 // A row under the pointer is painted without the corner.
                 let rows = self.header.get().saturating_sub(bounds.top.max(0) as usize);
                 clear_alpha(pixels, w, [0, w], [0, rows]);
+                return rows;
             }
             Role::Other if self.kind == Kind::Glass => {
                 let Some(line) = self.frame.divider_in(self.hwnd) else {
-                    return;
+                    return 0;
                 };
                 let inside = |v: i32, from: i32| (v - from).max(0) as usize;
                 clear_alpha(
@@ -207,6 +254,7 @@ impl Pane {
             }
             _ => {}
         }
+        0
     }
 
     /// Reads back what is on the window inside `region`, or all of the client.

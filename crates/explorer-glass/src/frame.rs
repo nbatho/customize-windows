@@ -8,11 +8,14 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use customize_windows_core::explorer_glass::{BACKDROP_BASE, Command, MAGIC, Status, bar_color};
+use customize_windows_core::explorer_glass::{
+    BACKDROP_BASE, Command, MAGIC, Status, bar_color, light, plain, window_light,
+};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::Shell::{
@@ -39,8 +42,14 @@ pub(crate) struct Frame {
     tint: Cell<u8>,
     // The command bar follows the panes.
     bar: Cell<bool>,
-    // Background of the file list, unknown until it was painted.
-    ground: Cell<Option<u32>>,
+    // Backgrounds of the file list and the tree, as last painted.
+    grounds: Cell<[Option<u32>; 2]>,
+    // The theme of the window. Not every pane has to follow it, see `fits`.
+    light: Cell<Option<bool>>,
+    // Reminders since this setting has changed.
+    setting: Cell<Option<bool>>,
+    reminded: Cell<u8>,
+    waiting: Cell<bool>,
     // First client row of the frame that shows glass. None without a file
     // list, tree or page.
     cut: Cell<Option<i32>>,
@@ -57,6 +66,39 @@ pub(crate) struct Frame {
     queued: Cell<bool>,
     captures: Cell<bool>,
     status: Cell<Status>,
+}
+
+// The first goes to the frame, the others to the pane.
+const REMINDERS: u8 = 3;
+
+/// The setting for the theme of applications, which Explorer's windows follow.
+fn apps_light() -> Option<bool> {
+    let mut value = 0u32;
+    let mut size = 4;
+    // SAFETY: Fixed terminated names. Exactly one DWORD fits the buffer.
+    let error = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    match error {
+        ERROR_SUCCESS => Some(value != 0),
+        // Windows is light until somebody chooses.
+        ERROR_FILE_NOT_FOUND => Some(true),
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn remind(hwnd: HWND, _: u32, id: usize, _: u32) {
+    // SAFETY: Ends the timer that is calling.
+    unsafe { KillTimer(hwnd, id) };
+    guard(|| find(hwnd).inspect(|frame| frame.remind()));
 }
 
 thread_local! {
@@ -151,16 +193,134 @@ impl Frame {
     pub fn tint(&self) -> u8 {
         self.tint.get()
     }
-    pub fn set_ground(&self, color: u32) {
-        if self.ground.replace(Some(color)) != Some(color) && self.bar.get() {
+    pub fn set_ground(&self, role: Role, color: u32) {
+        let mut grounds = self.grounds.get();
+        let own = match role {
+            Role::List => &mut grounds[0],
+            Role::Tree => &mut grounds[1],
+            _ => return,
+        };
+        if own.replace(color) != Some(color) {
+            self.grounds.set(grounds);
+            self.judge();
             self.queue_scan();
         }
     }
-    pub fn set_ground_without_list(&self, color: u32) {
-        if self.panes.get()[0].is_null() {
-            self.set_ground(color);
+
+    /// Decides which theme the window has now. Panes that were painted for
+    /// another answer are painted again.
+    fn judge(&self) {
+        let [list, tree] = self.grounds.get();
+        // Home and Gallery replace the list, its color is from before.
+        let list = list.filter(|_| !self.panes.get()[0].is_null());
+        let light = window_light(
+            apps_light(),
+            list,
+            tree,
+            self.dark_frame().map(|dark| !dark),
+        );
+        if self.light.replace(light) != light {
+            self.redraw(0);
+            self.queue_scan();
         }
     }
+
+    /// Whether a pane with this background has the theme of the window.
+    pub fn fits(&self, ground: u32) -> bool {
+        self.light.get().is_none_or(|own| own == light(ground))
+    }
+
+    /// Background for everything that isn't painted by a pane.
+    fn ground(&self) -> Option<u32> {
+        let own = self.grounds.get().into_iter().flatten();
+        let mut own = own.filter(|&ground| self.fits(ground));
+        own.next().or_else(|| self.light.get().map(plain))
+    }
+
+    fn dark_frame(&self) -> Option<bool> {
+        let mut value = -1;
+        // SAFETY: A 32-bit BOOL written to a local. Fails where DWM only
+        // accepts this attribute and doesn't return it.
+        let hr = unsafe {
+            DwmGetWindowAttribute(
+                self.hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&raw mut value).cast(),
+                size_of::<i32>() as u32,
+            )
+        };
+        (hr == 0 && (0..=1).contains(&value)).then_some(value == 1)
+    }
+
+    /// Explorer has left something in the old theme. Remind it, a few times
+    /// and only after it had the time to finish on its own.
+    pub fn note_mixed(&self) {
+        if self.reminded.get() < REMINDERS && !self.waiting.replace(true) {
+            // SAFETY: A timer of this window with a procedure of this module.
+            unsafe { SetTimer(self.hwnd, ID, 400, Some(remind)) };
+        }
+    }
+
+    fn remind(&self) {
+        self.waiting.set(false);
+        let mixed = self.mixed();
+        // SAFETY: Scalar queries.
+        let shown = unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 };
+        // Painting a minimized window again comes back to `note_mixed`.
+        let Some(&first) = mixed.first().filter(|_| shown) else {
+            return;
+        };
+        let count = self.reminded.get();
+        self.reminded.set(count + 1);
+        // The same message that Windows sends to the frame when the theme
+        // changes. If that isn't enough, tell the windows down to the pane.
+        let mut targets = vec![self.hwnd];
+        if count > 0 {
+            let mut path = Vec::new();
+            let mut next = first;
+            while !next.is_null() && next != self.hwnd && path.len() < 32 {
+                path.push(next);
+                // SAFETY: Parent walk over borrowed handles.
+                next = unsafe { GetAncestor(next, GA_PARENT) };
+            }
+            targets = path.into_iter().rev().collect();
+        }
+        for target in targets {
+            // SAFETY: Windows of this thread, a target that is gone by now
+            // fails. The text is constant and only read during the call.
+            unsafe {
+                let area = w!("ImmersiveColorSet") as LPARAM;
+                SendMessageW(target, WM_SETTINGCHANGE, 0, area);
+                if count > 0 {
+                    SendMessageW(target, WM_THEMECHANGED, 0, 0);
+                }
+            }
+        }
+        self.redraw(0);
+    }
+
+    /// Visible panes in the other theme. Those of hidden tabs can wait.
+    fn mixed(&self) -> Vec<HWND> {
+        let mut found = self.followed(|pane| pane.mixed());
+        // SAFETY: Scalar query.
+        found.retain(|&pane| unsafe { IsWindowVisible(pane) } != 0);
+        found
+    }
+
+    /// All followed windows for which `test` holds.
+    fn followed(&self, test: impl Fn(&Pane) -> bool) -> Vec<HWND> {
+        let mut found = descendants(self.hwnd);
+        found.retain(|&child| {
+            let mut data = 0;
+            // SAFETY: Set by follow and valid while the subclass exists.
+            unsafe {
+                GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) != 0
+                    && test(&*(data as *const Pane))
+            }
+        });
+        found
+    }
+
     pub fn captures(&self) -> bool {
         self.captures.get()
     }
@@ -376,9 +536,12 @@ impl Frame {
             // Whatever Explorer painted below the bar has to be clear as well.
             cut = Some(header);
         }
+        let mixed = !self.mixed().is_empty();
         self.note(|s| {
+            s.mixed = mixed;
             (s.lists, s.trees) = (lists, trees);
-            (s.bar, s.page) = (glass, found.page);
+            (s.bar, s.page, s.parts) = (glass, found.page, found.parts);
+            s.held = bar::holds();
         });
         let bottom = cut.map_or(0, |y| client.bottom - y);
         let moved = self.cut.replace(cut) != cut;
@@ -470,8 +633,8 @@ impl Frame {
 
     /// `panes` and `page` tell where there is glass to show.
     fn show_bar(&self, panes: bool, page: bool) -> bar::Found {
-        // The color depends on the theme, which only a painted pane shows.
-        let ground = self.ground.get();
+        // Never the color of a pane that was left in the old theme.
+        let ground = self.ground();
         if !self.bar.get() || ground.is_none() {
             return bar::Found::default();
         }
@@ -482,15 +645,16 @@ impl Frame {
 
     /// The theme may be another one. Explorer often tells only this window.
     fn renew(&self) {
-        for child in descendants(self.hwnd) {
-            let mut data = 0;
-            // SAFETY: Set by follow and valid while the subclass exists.
-            unsafe {
-                if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) != 0 {
-                    (*(data as *const Pane)).renew();
-                }
-            }
+        // Not for every message, `remind` sends some of them itself.
+        let setting = apps_light();
+        if self.setting.replace(setting) != setting {
+            self.reminded.set(0);
         }
+        self.followed(|pane| {
+            pane.renew();
+            false
+        });
+        self.judge();
         self.redraw(0);
     }
 
@@ -499,7 +663,7 @@ impl Frame {
         if self.bar.replace(false)
             && !FRAMES.with_borrow(|frames| frames.iter().any(|f| f.bar.get()))
         {
-            bar::show(None, false, self.ground.get());
+            bar::show(None, false, self.ground());
         }
     }
 
@@ -590,9 +754,11 @@ impl Frame {
         self.under.set(None);
         self.pages.take();
         self.restore_bar();
+        self.reminded.set(REMINDERS);
         // SAFETY: All windows belong to this thread. Every removed subclass
         // gives back the one reference it owned.
         unsafe {
+            KillTimer(self.hwnd, ID);
             for child in descendants(self.hwnd) {
                 let mut data = 0;
                 if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) != 0
@@ -666,7 +832,11 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
         hwnd,
         tint: Cell::new(tint),
         bar: Cell::new(with_bar),
-        ground: Cell::new(None),
+        grounds: Cell::default(),
+        light: Cell::new(None),
+        setting: Cell::new(apps_light()),
+        reminded: Cell::new(0),
+        waiting: Cell::new(false),
         cut: Cell::new(None),
         panes: Cell::new([null_mut(); 2]),
         under: Cell::new(None),
@@ -701,6 +871,7 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
         all.push(hwnd as usize);
     }
     imports::install();
+    frame.judge();
     watch(owner);
     if with_bar {
         bar::connect();

@@ -81,6 +81,14 @@ pub struct Status {
     pub bar: bool,
     /// Home or Gallery shows glass.
     pub page: bool,
+    /// WinUI keeps every element it has reported, and with it the memory of
+    /// closed windows, because this version has no way to let go of them.
+    pub held: bool,
+    /// Explorer has painted at least one pane in the other theme. That one
+    /// stays solid until it is painted again.
+    pub mixed: bool,
+    /// Which `BarPart` were changed, one bit each. For the test output.
+    pub parts: u8,
 }
 
 const ANSWER: u64 = 0x4743 << 48;
@@ -95,7 +103,10 @@ impl Status {
             | u64::from(self.opaque) << 18
             | u64::from(self.flat) << 19
             | u64::from(self.bar) << 20
-            | u64::from(self.page) << 21) as usize
+            | u64::from(self.page) << 21
+            | u64::from(self.held) << 22
+            | u64::from(self.mixed) << 23
+            | u64::from(self.parts) << 24) as usize
     }
 
     pub fn decode(word: usize) -> Option<Self> {
@@ -109,6 +120,9 @@ impl Status {
             flat: word64 >> 19 & 1 != 0,
             bar: word64 >> 20 & 1 != 0,
             page: word64 >> 21 & 1 != 0,
+            held: word64 >> 22 & 1 != 0,
+            mixed: word64 >> 23 & 1 != 0,
+            parts: (word64 >> 24) as u8,
         };
         (status.encode() == word).then_some(status)
     }
@@ -121,8 +135,17 @@ pub enum BarPart {
     Root,
     /// A toolbar on top of it.
     Commands,
-    /// The grid behind Home or Gallery, in place of a file list.
-    Page,
+    /// The grid behind Home, in place of a file list.
+    Home,
+    /// The same for Gallery, which has two of them, one around the other.
+    GalleryFrame,
+    Gallery,
+}
+
+impl BarPart {
+    pub fn page(self) -> bool {
+        matches!(self, Self::Home | Self::GalleryFrame | Self::Gallery)
+    }
 }
 
 fn is(units: &[u16], text: &str) -> bool {
@@ -138,7 +161,10 @@ pub fn bar_control(kind: &[u16]) -> Option<BarPart> {
             "FileExplorerExtensions.CommandBarControl_Wave1",
             BarPart::Root,
         ),
-        ("FileExplorerExtensions.GalleryViewControl", BarPart::Page),
+        (
+            "FileExplorerExtensions.GalleryViewControl",
+            BarPart::GalleryFrame,
+        ),
     ]
     .iter()
     .find_map(|(name, part)| is(kind, name).then_some(*part))
@@ -147,15 +173,14 @@ pub fn bar_control(kind: &[u16]) -> Option<BarPart> {
 /// `inside` is what `bar_control` said about the parent.
 pub fn bar_part(kind: &[u16], name: &[u16], inside: Option<BarPart>) -> Option<BarPart> {
     if is(kind, "Microsoft.UI.Xaml.Controls.Grid") {
-        inside.or_else(|| {
-            [
-                ("CommandBarControlRootGrid", BarPart::Root),
-                ("HomeViewRootGrid", BarPart::Page),
-                ("GalleryRootGrid", BarPart::Page),
-            ]
-            .iter()
-            .find_map(|(text, part)| is(name, text).then_some(*part))
-        })
+        [
+            ("CommandBarControlRootGrid", BarPart::Root),
+            ("HomeViewRootGrid", BarPart::Home),
+            ("GalleryRootGrid", BarPart::Gallery),
+        ]
+        .iter()
+        .find_map(|(text, part)| is(name, text).then_some(*part))
+        .or(inside)
     } else if is(kind, "Microsoft.UI.Xaml.Controls.CommandBar") {
         ["FileExplorerCommandBar", "FileExplorerSecondaryCommandBar"]
             .iter()
@@ -166,9 +191,41 @@ pub fn bar_part(kind: &[u16], name: &[u16], inside: Option<BarPart>) -> Option<B
     }
 }
 
+/// Whether a background belongs to the light theme.
+pub fn light(ground: u32) -> bool {
+    ground as u8 >= 128
+}
+
 /// Whether a known background still belongs to the theme shown now.
 pub fn same_theme(a: u32, b: u32) -> bool {
-    (a as u8 >= 128) == (b as u8 >= 128)
+    light(a) == light(b)
+}
+
+/// The theme of the window and of the material below it. After a change,
+/// Explorer can leave single panes in the old theme for as long as the window
+/// is open, so what a pane shows doesn't decide. Only if the list and the tree
+/// agree with each other and with the window frame, something other than the
+/// setting has chosen the theme.
+pub fn window_light(
+    setting: Option<bool>,
+    list: Option<u32>,
+    tree: Option<u32>,
+    frame: Option<bool>,
+) -> Option<bool> {
+    let panes = match (list, tree) {
+        (Some(list), Some(tree)) => same_theme(list, tree).then(|| light(list)),
+        _ => None,
+    };
+    match setting {
+        Some(setting) if panes.is_some() && panes == frame => panes.or(Some(setting)),
+        Some(setting) => Some(setting),
+        None => panes.or(frame).or(tree.or(list).map(light)),
+    }
+}
+
+/// Background of a pane that has not been painted in this theme yet.
+pub fn plain(light: bool) -> u32 {
+    if light { 0x00ffffff } else { 0x00191919 }
 }
 
 /// The glass of the panes as a Windows.UI.Color: A, R, G, B in memory and not
@@ -190,12 +247,16 @@ mod tests {
         let grid = "Microsoft.UI.Xaml.Controls.Grid";
         let bar = "Microsoft.UI.Xaml.Controls.CommandBar";
         let root = Some(BarPart::Root);
-        let page = Some(BarPart::Page);
+        let outer = Some(BarPart::GalleryFrame);
         assert_eq!(part(grid, "CommandBarControlRootGrid", None), root);
         assert_eq!(part(grid, "", root), root);
-        assert_eq!(part(grid, "HomeViewRootGrid", None), page);
-        assert_eq!(part(grid, "GalleryRootGrid", None), page);
-        assert_eq!(part(grid, "GalleryRootGrid", page), page);
+        assert_eq!(part(grid, "HomeViewRootGrid", None), Some(BarPart::Home));
+        assert_eq!(part(grid, "", outer), outer);
+        for inside in [None, outer] {
+            // One element may be both the only child and the named grid.
+            let named = part(grid, "GalleryRootGrid", inside);
+            assert_eq!(named, Some(BarPart::Gallery));
+        }
         assert_eq!(
             part(bar, "FileExplorerCommandBar", None),
             Some(BarPart::Commands)
@@ -205,7 +266,7 @@ mod tests {
             (grid, "NavigationBarControlGrid", None),
             (grid, "CommandBarControlRootGrid2", None),
             (bar, "", root),
-            ("Microsoft.UI.Xaml.Controls.Border", "", page),
+            ("Microsoft.UI.Xaml.Controls.Border", "", outer),
             (
                 "Windows.UI.Xaml.Controls.Grid",
                 "CommandBarControlRootGrid",
@@ -216,7 +277,7 @@ mod tests {
         }
         for (kind, inside) in [
             ("CommandBarControl_Wave1", root),
-            ("GalleryViewControl", page),
+            ("GalleryViewControl", outer),
             ("NavigationBarControl", None),
         ] {
             let kind = format!("FileExplorerExtensions.{kind}");
@@ -224,6 +285,35 @@ mod tests {
         }
         assert!(same_theme(0xffffff, 0xf3f3f3) && same_theme(0x191919, 0x202020));
         assert!(!same_theme(0x191919, 0xffffff));
+    }
+
+    #[test]
+    fn a_pane_left_in_the_old_theme_does_not_decide_for_the_window() {
+        let (white, dark) = (Some(0xffffff), Some(0x191919));
+        for (setting, list, tree, frame, expected) in [
+            // Reported on 26300.9974 after a change to dark, and back.
+            (Some(false), white, dark, None, false),
+            (Some(true), dark, white, None, true),
+            (Some(true), dark, white, Some(false), true),
+            // Everything is late, or nothing is painted yet.
+            (Some(false), white, white, None, false),
+            (Some(false), white, white, Some(false), false),
+            (Some(false), None, None, None, false),
+            // Another program keeps Explorer dark.
+            (Some(true), dark, dark, Some(false), false),
+            // The setting can't be read.
+            (None, dark, dark, None, false),
+            (None, white, dark, Some(false), false),
+            (None, None, white, None, true),
+        ] {
+            assert_eq!(
+                window_light(setting, list, tree, frame),
+                Some(expected),
+                "{setting:?} {list:x?} {tree:x?} {frame:?}"
+            );
+        }
+        assert_eq!(window_light(None, None, None, None), None);
+        assert!(light(plain(true)) && !light(plain(false)));
     }
 
     #[test]
@@ -273,6 +363,9 @@ mod tests {
             flat: true,
             bar: true,
             page: true,
+            held: true,
+            mixed: true,
+            parts: 0b10110,
         };
         assert_eq!(Status::decode(status.encode()), Some(status));
         assert_eq!(

@@ -71,22 +71,32 @@ try {
         $bar = $LASTEXITCODE -eq 0
     }
     $pages = [ordered]@{
-        Home    = 'shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'
-        Gallery = 'shell:::{e88865ea-0e1c-4e20-9aa6-edd0212c87c8}'
+        Home    = '{F874310E-B6B7-47DC-BC84-B9E6B38F5903}'
+        Gallery = '{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}'
     }
     $clear = @{}
     if ($bar) {
         foreach ($page in $pages.Keys) {
             $clear[$page] = $false
-            try { $window.Navigate($pages[$page]) } catch { continue }
+            # Only measure after Explorer itself reports the page as open.
+            $path = ''
+            try { $window.Navigate("shell:::$($pages[$page])") } catch { }
+            foreach ($attempt in 1..40) {
+                Start-Sleep -Milliseconds 250
+                try { $path = [string]$window.Document.Folder.Self.Path } catch { }
+                if ($path -like "*$($pages[$page])*") { break }
+            }
+            Write-Host "$page is at $path"
+            if ($path -notlike "*$($pages[$page])*") { continue }
             Start-Sleep -Seconds 3
+            $env:CW_GLASS_PAGE = $page
             & $exe glass_page_round_trip --ignored --nocapture --test-threads=1
             $clear[$page] = $LASTEXITCODE -eq 0
         }
     }
 }
 finally {
-    Remove-Item Env:CW_GLASS_TEST_HWND, Env:CW_VISUAL -ErrorAction SilentlyContinue
+    Remove-Item Env:CW_GLASS_TEST_HWND, Env:CW_VISUAL, Env:CW_GLASS_PAGE -ErrorAction SilentlyContinue
     if ($window -and $known -notcontains $window.HWND) { try { $window.Quit() } catch { } }
     Start-Sleep -Milliseconds 500
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue

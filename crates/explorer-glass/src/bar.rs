@@ -6,8 +6,11 @@
 //! Nothing here runs before the option is chosen. The service can't be turned
 //! off again and only accepts one subscriber, so it is connected once per
 //! Explorer process and stays idle afterwards. Elements are only touched on
-//! their own thread and only held weakly, a closed window can go away.
-use std::cell::RefCell;
+//! their own thread and only held weakly, a closed window can go away. The
+//! service itself keeps all of them. It lets go when an element is taken out
+//! of its window, but not when a window is thrown away whole, so everything it
+//! has reported is handed back to it shortly afterwards.
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::{NonNull, null, null_mut};
@@ -18,6 +21,7 @@ use customize_windows_core::explorer_glass::{BarPart, bar_control, bar_part, sam
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows_sys::core::{BSTR, GUID, HRESULT, w};
 
 use crate::{frame, guard, wide};
@@ -32,6 +36,11 @@ const DIAGNOSTICS: GUID = GUID::from_u128(0x18c9e2b6_3f43_4116_9f2b_ff935d7770d2
 const TREE: GUID = GUID::from_u128(0xa593b11a_d17f_48bb_8f66_83910731c8a5);
 const CALLBACK: GUID = GUID::from_u128(0xaa7a8931_80e4_4fec_8f3b_553f87b4966e);
 const CALLBACK2: GUID = GUID::from_u128(0xbad9eb88_ae77_4397_b948_5fa2db0a19ea);
+// IXamlDiagnosticsTestHooks: as shipped with Windows, and in the public source.
+const RELEASE: [GUID; 2] = [
+    GUID::from_u128(0x735941a2_3ee3_495a_8da9_972627003075),
+    GUID::from_u128(0x7776037b_cbbe_4de1_ad6f_0dbf1d5817b4),
+];
 const WEAK_SOURCE: GUID = GUID::from_u128(0x00000038_0000_0000_c000_000000000046);
 // Microsoft.UI.Xaml, from Microsoft.UI.winmd. WinRT interfaces never change.
 const OBJECT: GUID = GUID::from_u128(0xe7beaee7_160e_50f7_8789_d63463f979fa);
@@ -169,8 +178,8 @@ struct Background {
 impl Background {
     fn of(element: &Com, part: BarPart) -> Option<Self> {
         let (class, iid, slot) = match part {
-            BarPart::Root | BarPart::Page => ("Microsoft.UI.Xaml.Controls.Panel", PANEL, 6),
             BarPart::Commands => ("Microsoft.UI.Xaml.Controls.Control", CONTROL, 23),
+            _ => ("Microsoft.UI.Xaml.Controls.Panel", PANEL, 6),
         };
         let owner = statics(element, class, &iid)?;
         let general = statics(element, "Microsoft.UI.Xaml.DependencyProperty", &PROPERTY)?;
@@ -228,23 +237,41 @@ struct Shown {
     ground: u32,
 }
 
-struct Part {
-    element: Com, // IWeakReference
-    part: BarPart,
-    shown: Option<Shown>,
-}
+/// IWeakReference of an element.
+struct Weak(Com);
 
-impl Part {
+impl Weak {
+    /// The element with this handle, during or shortly after its report.
+    fn of(id: u64) -> Option<Self> {
+        let service = &SERVICE.get()?.0;
+        // SAFETY: GetIInspectableFromHandle and GetWeakReference, on the
+        // thread that owns the element.
+        unsafe {
+            let object: unsafe extern "system" fn(Raw, u64, *mut Raw) -> HRESULT = service.slot(6);
+            let source = Com::from(|out| object(service.raw(), id, out))?.query(&WEAK_SOURCE)?;
+            let weak: Get = source.slot(3);
+            Com::from(|out| weak(source.raw(), out)).map(Self)
+        }
+    }
+
     fn resolve(&self) -> Option<Com> {
         // SAFETY: IWeakReference::Resolve. Succeeds without an object once the
         // element is gone.
         unsafe {
             let resolve: unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> HRESULT =
-                self.element.slot(3);
-            Com::from(|out| resolve(self.element.raw(), &OBJECT, out))
+                self.0.slot(3);
+            Com::from(|out| resolve(self.0.raw(), &OBJECT, out))
         }
     }
+}
 
+struct Part {
+    element: Weak,
+    part: BarPart,
+    shown: Option<Shown>,
+}
+
+impl Part {
     fn show(&mut self, element: &Com, color: u32, now: u32) -> Option<()> {
         let target = Background::of(element, self.part)?;
         let local = target.local()?;
@@ -295,8 +322,8 @@ impl Part {
         {
             let gray = now as u8;
             let color = match self.part {
-                BarPart::Root | BarPart::Page => u32::from_le_bytes([255, gray, gray, gray]),
                 BarPart::Commands => 0,
+                _ => u32::from_le_bytes([255, gray, gray, gray]),
             };
             value = solid(element, color).or(value);
         }
@@ -309,8 +336,16 @@ thread_local! {
     // back a reference would call into it.
     static PARTS: RefCell<ManuallyDrop<Vec<Part>>> =
         const { RefCell::new(ManuallyDrop::new(Vec::new())) };
-    // Handles of the control around a grid. Some versions don't name the grid.
-    static CONTROLS: RefCell<Vec<(u64, BarPart)>> = const { RefCell::new(Vec::new()) };
+    // Controls around a grid without a name. A handle is the address of the
+    // element, so it only means something while that element is alive.
+    static CONTROLS: RefCell<ManuallyDrop<Vec<(u64, BarPart, Weak)>>> =
+        const { RefCell::new(ManuallyDrop::new(Vec::new())) };
+    // Grids without a name, with their parent. A tree that enters a window is
+    // reported from the inside out: the control comes after its grid.
+    static GRIDS: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
+    // Everything reported since the last release.
+    static REPORTED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static WAITING: Cell<bool> = const { Cell::new(false) };
 }
 
 // XAML can report new elements while it handles one of our calls. Never call
@@ -324,6 +359,8 @@ fn take() -> Vec<Part> {
 pub(crate) struct Found {
     pub root: bool,
     pub page: bool,
+    /// One bit for each `BarPart`.
+    pub parts: u8,
 }
 
 /// Gives the bar of this thread's windows one color, or its own background
@@ -332,21 +369,37 @@ pub(crate) struct Found {
 pub(crate) fn show(color: Option<u32>, page: bool, ground: Option<u32>) -> Found {
     let mut found = Found::default();
     let mut parts = take();
+    let mut seen = Vec::new();
+    // Gallery has one grid inside the other. Only one may add its color.
+    let gallery = parts
+        .iter()
+        .any(|p| p.part == BarPart::Gallery && p.element.resolve().is_some());
     parts.retain_mut(|part| {
-        let Some(element) = part.resolve() else {
+        let Some(element) = part.element.resolve() else {
             return false;
         };
+        // An element that was moved is reported again. The first entry knows
+        // what it looked like before.
+        let Some(identity) = element.query(&UNKNOWN) else {
+            return false;
+        };
+        if seen.contains(&identity.raw()) {
+            return false;
+        }
+        seen.push(identity.raw());
         match color.zip(ground) {
-            Some((color, ground)) if page || part.part != BarPart::Page => {
-                // The controls lie on the grid. Only one may add its color.
-                let own = if part.part == BarPart::Commands {
-                    0
-                } else {
-                    color
+            Some((color, ground)) if page || !part.part.page() => {
+                let own = match part.part {
+                    // These lie on the grid of the bar.
+                    BarPart::Commands => 0,
+                    BarPart::GalleryFrame if gallery => 0,
+                    _ => color,
                 };
-                let shown = part.show(&element, own, ground).is_some();
-                found.root |= shown && part.part == BarPart::Root;
-                found.page |= shown && part.part == BarPart::Page;
+                if part.show(&element, own, ground).is_some() {
+                    found.root |= part.part == BarPart::Root;
+                    found.page |= part.part.page();
+                    found.parts |= 1 << part.part as u8;
+                }
             }
             _ => part.restore(&element, ground),
         }
@@ -356,13 +409,61 @@ pub(crate) fn show(color: Option<u32>, page: bool, ground: Option<u32>) -> Found
         parts.append(now);
         **now = parts;
     });
+    release();
     found
 }
 
 /// The window is closing. Its elements go away with it.
 pub(crate) fn forget() {
     drop(take());
-    CONTROLS.with_borrow_mut(Vec::clear);
+    drop(CONTROLS.with_borrow_mut(|list| std::mem::take(&mut **list)));
+    release();
+}
+
+/// Whether the service can let go of what it has reported.
+pub(crate) fn holds() -> bool {
+    SERVICE.get().is_some_and(|service| service.1.is_none())
+}
+
+/// Hands reported elements back. Never call this inside of a report, XAML is
+/// still walking the tree then.
+fn release() {
+    GRIDS.with_borrow_mut(Vec::clear);
+    let list = REPORTED.with_borrow_mut(std::mem::take);
+    let Some(hooks) = SERVICE.get().and_then(|service| service.1.as_ref()) else {
+        return;
+    };
+    for id in list {
+        // SAFETY: UnregisterInstance on the thread that owns the element. A
+        // handle the service doesn't know anymore does nothing.
+        unsafe {
+            let unregister: unsafe extern "system" fn(Raw, u64) -> HRESULT = hooks.slot(3);
+            unregister(hooks.raw(), id);
+        }
+    }
+}
+
+unsafe extern "system" fn quiet(_: HWND, _: u32, timer: usize, _: u32) {
+    // SAFETY: Ends the timer that is calling.
+    unsafe { KillTimer(null_mut(), timer) };
+    guard(|| {
+        WAITING.set(false);
+        release();
+    });
+}
+
+/// Remembers a report and releases it once this thread has nothing else to do.
+/// Works without any of our frames: the service stays connected after the
+/// option is turned off.
+fn reported(parent: u64, id: u64) {
+    if SERVICE.get().is_none_or(|service| service.1.is_none()) {
+        return;
+    }
+    REPORTED.with_borrow_mut(|list| list.extend([id, parent].iter().filter(|&&id| id != 0)));
+    // SAFETY: A timer of this thread, its procedure is in a pinned module.
+    if !WAITING.get() && unsafe { SetTimer(null_mut(), 0, 50, Some(quiet)) } != 0 {
+        WAITING.set(true);
+    }
 }
 
 #[repr(C)]
@@ -402,31 +503,48 @@ impl Drop for Text {
     }
 }
 
+/// The control with this handle, if it is still the same element.
+fn control(id: u64) -> Option<BarPart> {
+    // Taken out for the calls below, see `take`.
+    let mut list = CONTROLS.with_borrow_mut(|list| std::mem::take(&mut **list));
+    list.retain(|(_, _, element)| element.resolve().is_some());
+    let found = list.iter().find(|entry| entry.0 == id).map(|entry| entry.1);
+    CONTROLS.with_borrow_mut(|now| {
+        list.append(now);
+        **now = list;
+    });
+    found
+}
+
 fn added(parent: u64, id: u64, kind: &[u16], name: &[u16]) -> Option<()> {
     if let Some(part) = bar_control(kind) {
-        CONTROLS.with_borrow_mut(|list| {
-            if !list.iter().any(|(known, _)| *known == id) {
-                list.push((id, part));
-            }
+        if control(id).is_none() {
+            let element = Weak::of(id)?;
+            CONTROLS.with_borrow_mut(|list| list.push((id, part, element)));
+        }
+        let grid = GRIDS.with_borrow(|list| {
+            let entry = list.iter().find(|(_, parent)| *parent == id)?;
+            Some(entry.0)
         });
-        return None;
+        return keep(grid?, part);
     }
-    let inside = CONTROLS.with_borrow(|list| {
-        let known = list.iter().find(|(known, _)| *known == parent)?;
-        Some(known.1)
-    });
-    let part = bar_part(kind, name, inside)?;
-    let service = &SERVICE.get()?.0;
-    // SAFETY: GetIInspectableFromHandle and GetWeakReference, for the element
-    // this callback reports on its own thread.
-    let element = unsafe {
-        let object: unsafe extern "system" fn(Raw, u64, *mut Raw) -> HRESULT = service.slot(6);
-        let source = Com::from(|out| object(service.raw(), id, out))?.query(&WEAK_SOURCE)?;
-        let weak: Get = source.slot(3);
-        Com::from(|out| weak(source.raw(), out))?
-    };
+    if let Some(part) = bar_part(kind, name, None) {
+        return keep(id, part);
+    }
+    // Only a grid can be meant by its parent.
+    bar_part(kind, name, Some(BarPart::Root))?;
+    match control(parent) {
+        Some(part) => keep(id, part),
+        None => {
+            GRIDS.with_borrow_mut(|list| list.push((id, parent)));
+            None
+        }
+    }
+}
+
+fn keep(id: u64, part: BarPart) -> Option<()> {
     let part = Part {
-        element,
+        element: Weak::of(id)?,
         part,
         shown: None,
     };
@@ -448,9 +566,10 @@ unsafe extern "system" fn change(
         let [_file, _hash, kind, name] = unsafe {
             [element.file, element.hash, element.kind, element.name].map(|t| Text(t.assume_init()))
         };
-        guard(|| added(relation.parent, element.id, kind.units(), name.units()));
-    } else {
-        guard(|| CONTROLS.with_borrow_mut(|list| list.retain(|(id, _)| *id != element.id)));
+        guard(|| {
+            reported(relation.parent, element.id);
+            added(relation.parent, element.id, kind.units(), name.units())
+        });
     }
     S_OK
 }
@@ -535,7 +654,8 @@ unsafe extern "system" fn get_site(_: Raw, _: *const GUID, out: *mut Raw) -> HRE
     E_NOINTERFACE
 }
 
-struct Service(Com);
+/// The service, and its interface for letting go of an element.
+struct Service(Com, Option<Com>);
 // SAFETY: The service object locks itself. It is called from its own callbacks
 // and once from a worker thread, which its Advise method requires.
 unsafe impl Send for Service {}
@@ -550,8 +670,9 @@ unsafe extern "system" fn set_site(_: Raw, site: Raw) -> HRESULT {
     guard(|| {
         // SAFETY: The site is alive during this call.
         let (service, tree) = unsafe { (Com::ask(site, &DIAGNOSTICS)?, Com::ask(site, &TREE)?) };
-        SERVICE.set(Service(service)).ok()?;
-        let tree = Service(tree);
+        let hooks = RELEASE.iter().find_map(|iid| service.query(iid));
+        SERVICE.set(Service(service, hooks)).ok()?;
+        let tree = Service(tree, None);
         // Advise waits for every XAML thread, this one included.
         std::thread::Builder::new()
             .name("explorer-glass-bar".into())

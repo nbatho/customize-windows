@@ -590,15 +590,31 @@ mod tests {
         assert!(material.is_none() || restore(hwnd));
         assert_eq!(read(hwnd), material);
         assert!(!native.crashed());
+        if status.held {
+            eprintln!("WinUI can't let go of closed windows, Explorer will use more memory");
+        }
         assert!(found, "no command bar was reported");
         assert!(clear, "the command bar is still solid");
     }
 
-    // GL-17. The test script has opened Home or Gallery in this window.
+    // GL-17. The test script has opened CW_GLASS_PAGE, Home or Gallery, in this
+    // window. The DLL has to name the same page, or the result means nothing.
     #[test]
     #[ignore = "requires a disposable Explorer window and CW_GLASS_TEST_HWND"]
     fn glass_page_round_trip() {
-        use customize_windows_core::explorer_glass::Command;
+        use customize_windows_core::explorer_glass::{BarPart, Command, Status};
+        let page = std::env::var("CW_GLASS_PAGE").unwrap();
+        let wanted: &[BarPart] = match page.as_str() {
+            "Home" => &[BarPart::Home],
+            "Gallery" => &[BarPart::GalleryFrame, BarPart::Gallery],
+            other => panic!("unknown page {other}"),
+        };
+        let reported = |status: &Status| {
+            status.page
+                && wanted
+                    .iter()
+                    .any(|part| status.parts >> *part as u8 & 1 != 0)
+        };
         let hwnd = std::env::var("CW_GLASS_TEST_HWND")
             .unwrap()
             .parse::<usize>()
@@ -610,11 +626,11 @@ mod tests {
         assert!(material.is_none() || apply(hwnd, false));
         let mut status = native.attach(hwnd, 0, true).expect("DLL did not attach");
         let started = std::time::Instant::now();
-        while !status.page && started.elapsed() < std::time::Duration::from_secs(10) {
+        while !reported(&status) && started.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             status = native::send(hwnd, Command::Query).expect("DLL stopped answering");
         }
-        eprintln!("Page after {:?}: {status:?}", started.elapsed());
+        eprintln!("{page} after {:?}: {status:?}", started.elapsed());
         std::thread::sleep(std::time::Duration::from_millis(700));
         scene.show(0);
         let dark = lab::page_colors(hwnd);
@@ -632,7 +648,7 @@ mod tests {
         assert!(material.is_none() || restore(hwnd));
         assert_eq!(read(hwnd), material);
         assert!(!native.crashed());
-        assert!(status.page, "no background of this page was reported");
+        assert!(reported(&status), "no background of {page} was reported");
         // Cards, pictures and text may stay solid, not the space around them.
         assert!(clear * 3 > total && total > 0, "the page is still solid");
     }
