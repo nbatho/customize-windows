@@ -107,7 +107,7 @@ if ($bar) { Write-Host "GL-16 passed on $build" -ForegroundColor Green }
 else { Write-Warning 'GL-16 failed. Leave the command bar option off.' }
 foreach ($page in $clear.Keys) {
     if ($clear[$page]) { Write-Host "GL-17 $page passed on $build" -ForegroundColor Green }
-    else { Write-Warning "GL-17 $page failed. Its content stays solid." }
+    else { Write-Warning "GL-17 $page failed. The reason is above, run it again if it says INCONCLUSIVE." }
 }
 if ($Run) {
     $env:CUSTOMIZE_WINDOWS_EXPLORER_GLASS_LAB = $build

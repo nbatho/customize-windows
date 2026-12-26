@@ -96,6 +96,23 @@ impl Scene {
         scene.show(0);
         scene
     }
+    fn fill(&self, index: usize) {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 1080,
+            bottom: 660,
+        };
+        // SAFETY: Paints one test window of this thread, frees what it made.
+        unsafe {
+            let dc = GetDC(self.windows[index]);
+            let brush = CreateSolidBrush(if index == 0 { 0 } else { 0xffffff });
+            FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+            ReleaseDC(self.windows[index], dc);
+            GdiFlush();
+        }
+    }
     pub fn show(&self, index: usize) {
         // SAFETY: Both test windows are owned by this thread and placed
         // immediately below the disposable frame, never above the shell.
@@ -111,18 +128,7 @@ impl Scene {
             );
             ShowWindow(self.windows[1 - index], SW_HIDE);
             UpdateWindow(self.windows[index]);
-            let dc = GetDC(self.windows[index]);
-            let rect = RECT {
-                left: 0,
-                top: 0,
-                right: 1080,
-                bottom: 660,
-            };
-            let brush = CreateSolidBrush(if index == 0 { 0 } else { 0xffffff });
-            FillRect(dc, &rect, brush);
-            DeleteObject(brush);
-            ReleaseDC(self.windows[index], dc);
-            GdiFlush();
+            self.fill(index);
             SetForegroundWindow(self.frame);
             SetWindowPos(
                 self.frame,
@@ -135,6 +141,11 @@ impl Scene {
             );
         }
         settle();
+        // The control paints itself in a system gray when the frame has moved.
+        self.fill(index);
+        // SAFETY: Waits for the desktop to show it.
+        unsafe { DwmFlush() };
+        std::thread::sleep(std::time::Duration::from_millis(120));
         // SAFETY: Verify the test swatch in its own exposed right margin only.
         unsafe {
             let mut color = u32::MAX;
@@ -149,6 +160,93 @@ impl Scene {
                 .set(self.valid.get() && color == if index == 0 { 0 } else { 0xffffff });
         }
     }
+    pub fn resize(&self, width: i32, height: i32) {
+        // SAFETY: Only the size of the caller's dedicated lab window.
+        unsafe {
+            SetWindowPos(
+                self.frame,
+                null_mut(),
+                20,
+                20,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    }
+
+    /// Windows turns the glass of every other window off, so a window without
+    /// the focus says nothing.
+    fn active(&self) -> bool {
+        for _ in 0..3 {
+            // SAFETY: Asks for the focus of the disposable frame. The class of
+            // the window that has it instead is read, never its title.
+            unsafe {
+                let front = GetForegroundWindow();
+                if front == self.frame {
+                    return true;
+                }
+                let mut name = [0u16; 96];
+                let n = GetClassNameW(front, name.as_mut_ptr(), 96).max(0) as usize;
+                eprintln!("In front instead: {}", String::from_utf16_lossy(&name[..n]));
+                SetForegroundWindow(self.frame);
+            }
+            settle();
+        }
+        false
+    }
+
+    /// Compares the bar and the page on black and on white.
+    pub fn look(&self, when: &str) -> Look {
+        let mut look = Look::default();
+        for _ in 0..3 {
+            look = Look::default();
+            self.valid.set(true);
+            let mut active = true;
+            for index in 0..2 {
+                self.show(index);
+                active &= self.active();
+                look.bar[index] = bar_colors(self.frame);
+                look.page[index] = page_colors(self.frame);
+            }
+            look.fair = active && self.valid.get();
+            eprintln!(
+                "Page {when}: active={active} mats={} bar={:06x?}",
+                self.valid.get(),
+                look.bar
+            );
+            if look.fair && follows(&look.bar).contains(&true) {
+                break;
+            }
+        }
+        let points = follows(&look.page);
+        eprintln!(
+            "{} of {} points follow the background",
+            count(&points),
+            points.len()
+        );
+        for row in points.chunks(12) {
+            let row = row.iter().map(|&clear| if clear { '.' } else { '#' });
+            eprintln!("  {}", row.collect::<String>());
+        }
+        // The most common colors that stay. Only a few, some are pictures.
+        let mut solid: Vec<(usize, usize, u32)> = Vec::new();
+        for (i, _) in points.iter().enumerate().filter(|(_, clear)| !**clear) {
+            let color = look.page[0][i];
+            match solid.iter_mut().find(|entry| entry.2 == color) {
+                Some(entry) => entry.0 += 1,
+                None => solid.push((1, i, color)),
+            }
+        }
+        solid.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        for (times, point, color) in solid.into_iter().take(3) {
+            eprintln!("Point {point} and {times} in all are {color:06x}, layers below:");
+            page_layers(self.frame, point);
+        }
+        look
+    }
+
     pub fn read(&self) -> [u32; 2] {
         let mut samples = [u32::MAX; 2];
         for h in panes::children(self.frame) {
@@ -192,6 +290,92 @@ impl Scene {
         samples
     }
 }
+/// Colors on black and on white, at the same points.
+#[derive(Default)]
+pub(super) struct Look {
+    bar: [Vec<u32>; 2],
+    page: [Vec<u32>; 2],
+    // The window had the focus and the right color behind it.
+    fair: bool,
+}
+
+fn follows([dark, light]: &[Vec<u32>; 2]) -> Vec<bool> {
+    dark.iter()
+        .zip(light)
+        .map(|(a, b)| (a & 255).abs_diff(b & 255) > 4)
+        .collect()
+}
+
+fn count(points: &[bool]) -> usize {
+    points.iter().filter(|&&clear| clear).count()
+}
+
+/// A page is only at fault while the command bar above it shows glass.
+pub(super) fn verdict(opened: &Look, grown: &Look) -> Result<(), &'static str> {
+    let points = [opened, grown].map(|look| {
+        let points = follows(&look.page);
+        (count(&points), points.len())
+    });
+    // Cards, pictures and text may stay solid, not the space around them.
+    let clear = points.map(|(clear, total)| total > 0 && clear * 3 > total);
+    for (look, clear) in [opened, grown].into_iter().zip(clear) {
+        if !clear && !(look.fair && follows(&look.bar).contains(&true)) {
+            return Err(
+                "INCONCLUSIVE: the window was covered, lost the focus or shows no glass at all",
+            );
+        }
+    }
+    if !clear[0] {
+        return Err("the page is still solid");
+    }
+    // Pictures can load in between. A strip along two edges is more.
+    if !clear[1] || points[1].0 + points[1].1 / 8 < points[0].0 {
+        return Err("a part of the page is solid after the window was made larger");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_without_the_focus_says_nothing_about_its_page() {
+    let look = |bar: bool, page: usize, fair: bool| Look {
+        bar: [vec![0x80; 3], vec![if bar { 0xe0 } else { 0x80 }; 3]],
+        page: [
+            vec![0x80; 144],
+            (0..144)
+                .map(|i| if i < page { 0xe0 } else { 0x80 })
+                .collect(),
+        ],
+        fair,
+    };
+    let good = look(true, 144, true);
+    let gallery = look(true, 96, true);
+    assert_eq!(verdict(&good, &good), Ok(()));
+    assert_eq!(verdict(&gallery, &look(true, 90, true)), Ok(()));
+    for lost in [look(false, 0, true), look(true, 0, false)] {
+        assert!(
+            verdict(&lost, &good)
+                .unwrap_err()
+                .starts_with("INCONCLUSIVE")
+        );
+        assert!(
+            verdict(&good, &lost)
+                .unwrap_err()
+                .starts_with("INCONCLUSIVE")
+        );
+    }
+    let solid = look(true, 0, true);
+    assert_eq!(verdict(&solid, &solid), Err("the page is still solid"));
+    // Reported on 26300.9974 for Home and Gallery.
+    assert!(verdict(&good, &look(true, 94, true)).is_err());
+    assert!(verdict(&gallery, &look(true, 31, true)).is_err());
+    let covered = Look::default();
+    assert!(
+        verdict(&covered, &good)
+            .unwrap_err()
+            .starts_with("INCONCLUSIVE")
+    );
+}
+
 /// Three points between the last button and Details, just above the panes.
 fn bar_points(frame: HWND) -> Vec<POINT> {
     let mut client = RECT::default();

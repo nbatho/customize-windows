@@ -18,6 +18,9 @@ pub fn background_only(exe: &str) -> bool {
 
 /// Zero selects clear glass over the native backdrop.
 pub const TINTS: [u8; 6] = [0, 20, 35, 50, 65, 80];
+/// The same for everything inside File Explorer, which never lets more than
+/// 80% of the backdrop through.
+pub const EXPLORER_TINTS: [u8; 5] = [20, 35, 50, 65, 80];
 /// Additional Gaussian kernel radius in DIPs. Zero keeps the native material.
 pub const NOTIFICATION_RADII: [u8; 5] = [0, 12, 24, 36, 48];
 
@@ -132,7 +135,11 @@ impl Preferences {
             && TINTS.contains(&notification_tint)
             && NOTIFICATION_RADII.contains(&radius)
             && prefs.encode() == bytes)
-            .then_some(prefs)
+            // Earlier versions could save clear glass for File Explorer.
+            .then_some(Self {
+                explorer_tint: explorer_tint.max(EXPLORER_TINTS[0]),
+                ..prefs
+            })
     }
 }
 
@@ -262,7 +269,12 @@ mod tests {
                                 notification_tint,
                                 radius,
                             };
-                            assert_eq!(Preferences::decode(&prefs.encode()), Some(prefs));
+                            let expected = Preferences {
+                                explorer_tint: explorer_tint.max(20),
+                                ..prefs
+                            };
+                            assert!(EXPLORER_TINTS.contains(&expected.explorer_tint));
+                            assert_eq!(Preferences::decode(&prefs.encode()), Some(expected));
                         }
                     }
                 }

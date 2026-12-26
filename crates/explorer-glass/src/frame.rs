@@ -99,6 +99,14 @@ fn apps_light() -> Option<bool> {
     }
 }
 
+const LATE: usize = ID + 1;
+
+unsafe extern "system" fn late(hwnd: HWND, _: u32, id: usize, _: u32) {
+    // SAFETY: Ends the timer that is calling.
+    unsafe { KillTimer(hwnd, id) };
+    guard(|| find(hwnd).inspect(|frame| frame.clear_late()));
+}
+
 unsafe extern "system" fn remind(hwnd: HWND, _: u32, id: usize, _: u32) {
     // SAFETY: Ends the timer that is calling.
     unsafe { KillTimer(hwnd, id) };
@@ -534,7 +542,7 @@ impl Frame {
         }
         let glass = found.root;
         let pages: Vec<HWND> = pages.into_iter().map(|page| page.0).collect();
-        let opened = self.pages.replace(pages.clone()) != pages;
+        self.pages.replace(pages);
         let under = cut.filter(|&y| glass && header < y).map(|y| [header, y]);
         self.under.set(under);
         if under.is_some() {
@@ -556,8 +564,12 @@ impl Frame {
         for child in containers {
             self.clear_under(child);
         }
-        if opened {
-            self.clear_pages();
+        // A page that has grown covers white rows of its parent, and neither
+        // of them has to paint again for that.
+        self.clear_pages();
+        if under.is_some() || !self.pages.borrow().is_empty() {
+            // SAFETY: A timer of this window with a procedure of this module.
+            unsafe { SetTimer(self.hwnd, LATE, 300, Some(late)) };
         }
         self.panes.set(panes);
         let place = self
@@ -575,6 +587,15 @@ impl Frame {
                 }
             }
         }
+    }
+
+    /// Explorer can also paint a background without a message that we see, just
+    /// after it has opened or moved something. Look once more.
+    fn clear_late(&self) {
+        for container in self.followed(|pane| pane.contains_panes()) {
+            self.clear_under(container);
+        }
+        self.clear_pages();
     }
 
     /// Explorer fills its containers with white. GDI leaves the alpha of that
@@ -777,6 +798,7 @@ impl Frame {
         // gives back the one reference it owned.
         unsafe {
             KillTimer(self.hwnd, ID);
+            KillTimer(self.hwnd, LATE);
             for child in descendants(self.hwnd) {
                 let mut data = 0;
                 if GetWindowSubclass(child, Some(pane::procedure), ID, &mut data) != 0

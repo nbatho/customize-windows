@@ -276,7 +276,7 @@ impl Frames {
     ) -> Result<(), &'static str> {
         if mode == ExplorerMode::Off
             || !available(build)
-            || !customize_windows_core::glass::TINTS.contains(&tint)
+            || !customize_windows_core::glass::EXPLORER_TINTS.contains(&tint)
         {
             return Err(
                 "Cần bật hiệu ứng Windows, tắt tương phản cao và dùng bản dựng đã xác nhận.",
@@ -500,7 +500,7 @@ mod tests {
         );
         let scene = std::env::var_os("CW_VISUAL").map(|_| lab::Scene::new(hwnd));
         let mut native = native::Native::default();
-        for tint in [50, 0, 80] {
+        for tint in [50, 20, 80] {
             if material.is_some() {
                 assert!(apply(hwnd, false));
             }
@@ -553,7 +553,7 @@ mod tests {
         }
         let mut native = native::Native::default();
         assert!(material.is_none() || apply(hwnd, false));
-        let mut status = native.attach(hwnd, 0, true).expect("DLL did not attach");
+        let mut status = native.attach(hwnd, 20, true).expect("DLL did not attach");
         // WinUI connects and reports its elements in the background.
         let started = std::time::Instant::now();
         while !status.bar && started.elapsed() < std::time::Duration::from_secs(10) {
@@ -583,7 +583,7 @@ mod tests {
             }
         }
         let off = native
-            .attach(hwnd, 0, false)
+            .attach(hwnd, 20, false)
             .expect("DLL stopped answering");
         assert!(!off.bar);
         assert!(native::detach(hwnd));
@@ -636,7 +636,7 @@ mod tests {
         let scene = lab::Scene::new(hwnd);
         let mut native = native::Native::default();
         assert!(material.is_none() || apply(hwnd, false));
-        let mut status = native.attach(hwnd, 0, true).expect("DLL did not attach");
+        let mut status = native.attach(hwnd, 20, true).expect("DLL did not attach");
         let started = std::time::Instant::now();
         while !reported(&status) && started.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -644,25 +644,21 @@ mod tests {
         }
         eprintln!("{page} after {:?}: {status:?}", started.elapsed());
         std::thread::sleep(std::time::Duration::from_millis(700));
-        scene.show(0);
-        let dark = lab::page_colors(hwnd);
-        scene.show(1);
-        let light = lab::page_colors(hwnd);
-        let changes = |i: usize| (dark[i] & 255).abs_diff(light[i] & 255) > 4;
-        let total = dark.len().min(light.len());
-        let clear = (0..total).filter(|&i| changes(i)).count();
-        eprintln!("{clear} of {total} points follow the background");
-        if let Some(solid) = (0..total).find(|&i| !changes(i)) {
-            eprintln!("Point {solid} is {:06x}, layers below:", dark[solid]);
-            lab::page_layers(hwnd, solid);
-        }
+        let opened = scene.look("opened");
+        // The part of a page that a larger window adds has a background, too.
+        scene.resize(760, 480);
+        scene.resize(980, 620);
+        let grown = scene.look("made larger");
+        status = native::send(hwnd, Command::Query).unwrap_or(status);
+        eprintln!("{page} at the end: {status:?}");
         assert!(native::detach(hwnd));
         assert!(material.is_none() || restore(hwnd));
         assert_eq!(read(hwnd), material);
         assert!(!native.crashed());
         assert!(reported(&status), "no background of {page} was reported");
-        // Cards, pictures and text may stay solid, not the space around them.
-        assert!(clear * 3 > total && total > 0, "the page is still solid");
+        if let Err(reason) = lab::verdict(&opened, &grown) {
+            panic!("{reason}");
+        }
     }
 
     #[test]

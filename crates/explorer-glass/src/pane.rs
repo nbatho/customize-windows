@@ -120,6 +120,10 @@ impl Pane {
         self.top.set(Backdrop::Unknown);
     }
 
+    pub fn contains_panes(&self) -> bool {
+        self.kind == Kind::Container
+    }
+
     /// Left in the other theme when it was last painted.
     pub fn mixed(&self) -> bool {
         self.mixed.get() != [false; 2]

@@ -5,7 +5,7 @@ use crate::windows::{
     taskbar_background::shell_glass::Session,
 };
 use customize_windows_core::glass::{
-    ExplorerMode, NOTIFICATION_RADII, Preferences, Surface as Target, TINTS,
+    EXPLORER_TINTS, ExplorerMode, NOTIFICATION_RADII, Preferences, Surface as Target, TINTS,
 };
 use std::borrow::Cow;
 use windows_sys::Win32::Foundation::HWND;
@@ -422,6 +422,8 @@ impl Desktop {
                 };
                 let (value, choices): (&mut u8, &[u8]) = if id == RADIUS {
                     (&mut self.glass.radius, &NOTIFICATION_RADII)
+                } else if id == TINT {
+                    (&mut self.glass.tints[0], &EXPLORER_TINTS)
                 } else {
                     (&mut self.glass.tints[id - TINT], &TINTS)
                 };

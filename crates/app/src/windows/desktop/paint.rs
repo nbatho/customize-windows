@@ -2039,7 +2039,7 @@ impl Canvas {
             289,
             Icon::Palette,
             "Danh sách tệp và thanh bên",
-            "Chọn Kính trong để thấy nền rõ nhất. Giữ nguyên chữ và biểu tượng.",
+            "Màu 20% là mức trong nhất. Giữ nguyên chữ và biểu tượng.",
             if crate::windows::glass::native::supported(desktop.build) {
                 460
             } else {
