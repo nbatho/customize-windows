@@ -191,12 +191,52 @@ pub(super) fn restore(frame: HWND) -> bool {
     ok
 }
 
+/// Points in different rows and columns of a pane. The mouse may rest on any
+/// row, and Explorer then highlights that row across the whole list.
+#[cfg(test)]
+pub(super) fn lab_points(width: i32, height: i32) -> impl Iterator<Item = (i32, i32)> {
+    let rows = [36, 47, 58, 69, 80, 91];
+    let columns = [15, 35, 55, 75, 95];
+    let share = |size: i32, part: i32| size * part / 100;
+    rows.into_iter()
+        .flat_map(move |y| columns.map(|x| (share(width, x), share(height, y))))
+}
+
+/// The color of most points: the background, not a highlight, text or icon.
+#[cfg(test)]
+pub(super) fn lab_common(colors: &[u32]) -> Option<u32> {
+    let count = |color: u32| colors.iter().filter(|&&c| c == color).count();
+    colors.iter().copied().max_by_key(|&color| count(color))
+}
+
+#[test]
+fn a_highlighted_row_is_not_the_background() {
+    // 26300.9974, light, 50%: the list below the mouse and everywhere else.
+    let (row, own) = (0x8c8072, 0x7f7f7f);
+    for hovered in 0..6 {
+        let colors: Vec<u32> = lab_points(700, 450)
+            .enumerate()
+            .map(|(i, _)| match i {
+                i if i / 5 == hovered => row,
+                i if i % 7 == 0 => 0x112233 + i as u32,
+                _ => own,
+            })
+            .collect();
+        assert_eq!(lab_common(&colors), Some(own), "{hovered}");
+    }
+    // Rows are at most 40 pixels high at 100%, so one covers one row of points.
+    let mut rows: Vec<i32> = lab_points(700, 450).map(|p| p.1).collect();
+    rows.dedup();
+    assert!(rows.windows(2).all(|two| two[1] - two[0] > 40));
+    assert_eq!(lab_common(&[]), None);
+}
+
 #[cfg(test)]
 pub(super) fn lab_backgrounds(frame: HWND) -> Vec<(usize, u32)> {
     let mut values = Vec::new();
     for hwnd in children(frame) {
         if let Some(kind) = pane(frame, hwnd) {
-            // SAFETY: Sample the same interior point of the test control
+            // SAFETY: Sample the same interior points of the test control
             // before writing and after the synchronous native repaint.
             unsafe {
                 let mut rect = RECT::default();
@@ -205,9 +245,10 @@ pub(super) fn lab_backgrounds(frame: HWND) -> Vec<(usize, u32)> {
                 }
                 let dc = GetDC(hwnd);
                 if !dc.is_null() {
-                    let sample = GetPixel(dc, rect.right * 3 / 4, rect.bottom * 3 / 4);
+                    let points = lab_points(rect.right, rect.bottom);
+                    let colors: Vec<u32> = points.map(|(x, y)| GetPixel(dc, x, y)).collect();
                     ReleaseDC(hwnd, dc);
-                    values.push((kind, sample));
+                    values.extend(lab_common(&colors).map(|color| (kind, color)));
                 }
             }
         }

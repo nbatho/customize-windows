@@ -154,19 +154,24 @@ impl Scene {
         for h in panes::children(self.frame) {
             if let Some(k) = panes::pane(self.frame, h) {
                 let mut r = RECT::default();
-                // SAFETY: Sample only known interior points on the disposable
-                // client. Do not sample anything if another window covers it.
-                unsafe {
-                    if GetClientRect(h, &mut r) == 0 {
-                        continue;
-                    }
-                    let mut p = POINT {
-                        x: r.right * 3 / 4,
-                        y: r.bottom * 3 / 4,
-                    };
-                    let converted = ClientToScreen(h, &mut p);
-                    let root = GetAncestor(WindowFromPoint(p), GA_ROOT);
-                    if converted == 0 || root != self.frame {
+                // SAFETY: Writes one local rectangle.
+                if unsafe { GetClientRect(h, &mut r) } == 0 {
+                    continue;
+                }
+                let mut colors = Vec::new();
+                for (x, y) in panes::lab_points(r.right, r.bottom) {
+                    // SAFETY: Sample only known interior points on the
+                    // disposable client, none that another window covers.
+                    unsafe {
+                        let mut p = POINT { x, y };
+                        let converted = ClientToScreen(h, &mut p);
+                        let root = GetAncestor(WindowFromPoint(p), GA_ROOT);
+                        if converted != 0 && root == self.frame {
+                            let dc = GetDC(null_mut());
+                            colors.push(GetPixel(dc, p.x, p.y));
+                            ReleaseDC(null_mut(), dc);
+                            continue;
+                        }
                         let mut b = [0u16; 64];
                         let n = GetClassNameW(root, b.as_mut_ptr(), 64);
                         eprintln!(
@@ -177,11 +182,10 @@ impl Scene {
                             self.windows.contains(&root),
                             GetForegroundWindow() == self.frame
                         );
-                        continue;
                     }
-                    let dc = GetDC(null_mut());
-                    samples[k] = GetPixel(dc, p.x, p.y);
-                    ReleaseDC(null_mut(), dc);
+                }
+                if let Some(color) = panes::lab_common(&colors) {
+                    samples[k] = color;
                 }
             }
         }

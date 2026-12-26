@@ -89,6 +89,10 @@ pub struct Status {
     pub mixed: bool,
     /// Which `BarPart` were changed, one bit each. For the test output.
     pub parts: u8,
+    /// How often Explorer was reminded of a pane in the other theme, and how
+    /// often all panes had the same theme again afterwards.
+    pub reminders: u8,
+    pub repairs: u8,
 }
 
 const ANSWER: u64 = 0x4743 << 48;
@@ -106,7 +110,9 @@ impl Status {
             | u64::from(self.page) << 21
             | u64::from(self.held) << 22
             | u64::from(self.mixed) << 23
-            | u64::from(self.parts) << 24) as usize
+            | u64::from(self.parts) << 24
+            | u64::from(self.reminders) << 32
+            | u64::from(self.repairs) << 40) as usize
     }
 
     pub fn decode(word: usize) -> Option<Self> {
@@ -123,6 +129,8 @@ impl Status {
             held: word64 >> 22 & 1 != 0,
             mixed: word64 >> 23 & 1 != 0,
             parts: (word64 >> 24) as u8,
+            reminders: (word64 >> 32) as u8,
+            repairs: (word64 >> 40) as u8,
         };
         (status.encode() == word).then_some(status)
     }
@@ -366,6 +374,8 @@ mod tests {
             held: true,
             mixed: true,
             parts: 0b10110,
+            reminders: 200,
+            repairs: 255,
         };
         assert_eq!(Status::decode(status.encode()), Some(status));
         assert_eq!(

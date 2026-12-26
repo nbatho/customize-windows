@@ -597,6 +597,18 @@ mod tests {
         assert!(clear, "the command bar is still solid");
     }
 
+    // GL-20. Reads what the DLL has counted in every open window since its glass
+    // was turned on. Changes nothing, the application can keep running.
+    #[test]
+    #[ignore = "reads open Explorer windows with glass"]
+    fn glass_status() {
+        use customize_windows_core::explorer_glass::Command;
+        let open = frames().into_iter().filter(|&hwnd| native::attached(hwnd));
+        for hwnd in open {
+            eprintln!("{} {:?}", hwnd as usize, native::send(hwnd, Command::Query));
+        }
+    }
+
     // GL-17. The test script has opened CW_GLASS_PAGE, Home or Gallery, in this
     // window. The DLL has to name the same page, or the result means nothing.
     #[test]

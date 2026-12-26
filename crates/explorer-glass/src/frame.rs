@@ -48,6 +48,10 @@ pub(crate) struct Frame {
     light: Cell<Option<bool>>,
     // Reminders since this setting has changed.
     setting: Cell<Option<bool>>,
+    // The setting has changed since the glass was turned on.
+    changed: Cell<bool>,
+    // A reminder was sent and the panes still have different themes.
+    pending: Cell<bool>,
     reminded: Cell<u8>,
     waiting: Cell<bool>,
     // First client row of the frame that shows glass. None without a file
@@ -213,12 +217,11 @@ impl Frame {
         let [list, tree] = self.grounds.get();
         // Home and Gallery replace the list, its color is from before.
         let list = list.filter(|_| !self.panes.get()[0].is_null());
-        let light = window_light(
-            apps_light(),
-            list,
-            tree,
-            self.dark_frame().map(|dark| !dark),
-        );
+        // Right after a change, a window that is late everywhere looks like
+        // one that another program keeps in that theme. Only believe that
+        // while nothing has changed.
+        let frame = self.dark_frame().filter(|_| !self.changed.get());
+        let light = window_light(apps_light(), list, tree, frame.map(|dark| !dark));
         if self.light.replace(light) != light {
             self.redraw(0);
             self.queue_scan();
@@ -272,6 +275,8 @@ impl Frame {
         };
         let count = self.reminded.get();
         self.reminded.set(count + 1);
+        self.pending.set(true);
+        self.note(|s| s.reminders = s.reminders.saturating_add(1));
         // The same message that Windows sends to the frame when the theme
         // changes. If that isn't enough, tell the windows down to the pane.
         let mut targets = vec![self.hwnd];
@@ -537,8 +542,10 @@ impl Frame {
             cut = Some(header);
         }
         let mixed = !self.mixed().is_empty();
+        let repaired = !mixed && self.pending.replace(false);
         self.note(|s| {
             s.mixed = mixed;
+            s.repairs = s.repairs.saturating_add(u8::from(repaired));
             (s.lists, s.trees) = (lists, trees);
             (s.bar, s.page, s.parts) = (glass, found.page, found.parts);
             s.held = bar::holds();
@@ -643,11 +650,22 @@ impl Frame {
         bar::show(color, page, ground)
     }
 
+    /// Explorer is about to change the theme. That can take seconds, and the
+    /// material below the panes changes first. Until Explorer paints again,
+    /// the old text would be on glass of the other theme: make it solid now.
+    fn brace(&self) {
+        if apps_light() != self.setting.get() {
+            self.renew();
+            self.redraw(RDW_UPDATENOW);
+        }
+    }
+
     /// The theme may be another one. Explorer often tells only this window.
     fn renew(&self) {
         // Not for every message, `remind` sends some of them itself.
         let setting = apps_light();
         if self.setting.replace(setting) != setting {
+            self.changed.set(true);
             self.reminded.set(0);
         }
         self.followed(|pane| {
@@ -835,6 +853,8 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
         grounds: Cell::default(),
         light: Cell::new(None),
         setting: Cell::new(apps_light()),
+        changed: Cell::new(false),
+        pending: Cell::new(false),
         reminded: Cell::new(0),
         waiting: Cell::new(false),
         cut: Cell::new(None),
@@ -1014,6 +1034,9 @@ unsafe extern "system" fn procedure(
         }
         guard(|| find(hwnd).inspect(|frame| frame.forget()));
         return default();
+    }
+    if matches!(msg, WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE) {
+        guard(|| find(hwnd).inspect(|frame| frame.brace()));
     }
     let result = default();
     match msg {
