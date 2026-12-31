@@ -3,13 +3,14 @@
 //! application is gone.
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use customize_windows_core::explorer_glass::{
-    BACKDROP_BASE, Command, MAGIC, Status, bar_color, light, plain, window_light,
+    BACKDROP_BASE, BarSession, Command, MAGIC, Status, bar_color, light, plain, window_light,
 };
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
@@ -41,7 +42,7 @@ pub(crate) struct Frame {
     hwnd: HWND,
     tint: Cell<u8>,
     // The command bar follows the panes.
-    bar: Cell<bool>,
+    bar: BarSession,
     // Backgrounds of the file list and the tree, as last painted.
     grounds: Cell<[Option<u32>; 2]>,
     // The theme of the window. Not every pane has to follow it, see `fits`.
@@ -523,7 +524,7 @@ impl Frame {
                 }
             }
         }
-        let mut pages = if self.bar.get() {
+        let mut pages = if self.bar.enabled() {
             self.find_pages(islands, header, client.bottom)
         } else {
             Vec::new()
@@ -663,7 +664,7 @@ impl Frame {
     fn show_bar(&self, panes: bool, page: bool) -> bar::Found {
         // Never the color of a pane that was left in the old theme.
         let ground = self.ground();
-        if !self.bar.get() || ground.is_none() {
+        if !self.bar.enabled() || ground.is_none() {
             return bar::Found::default();
         }
         let color = ground.filter(|_| panes || page);
@@ -698,12 +699,11 @@ impl Frame {
     }
 
     // Other windows of this thread may still want it.
-    fn restore_bar(&self) {
-        if self.bar.replace(false)
-            && !FRAMES.with_borrow(|frames| frames.iter().any(|f| f.bar.get()))
-        {
-            bar::show(None, false, self.ground());
-        }
+    fn restore_bar(&self) -> bool {
+        self.bar.stop(|| {
+            FRAMES.with_borrow(|frames| frames.iter().any(|f| f.bar.enabled()))
+                || bar::restore(self.ground())
+        })
     }
 
     // DwmExtendFrameIntoClientArea replaces all four edges. Explorer's own
@@ -790,9 +790,13 @@ impl Frame {
     }
 
     fn release(&self, owner_lost: bool) {
+        // Keep the subclass and both HWND markers until WinUI confirms the
+        // rollback. After an owner crash there is no caller to retry once.
+        if !self.restore_bar() && !(owner_lost && self.restore_bar()) {
+            return;
+        }
         self.under.set(None);
         self.pages.take();
-        self.restore_bar();
         self.reminded.set(REMINDERS);
         // SAFETY: All windows belong to this thread. Every removed subclass
         // gives back the one reference it owned.
@@ -857,7 +861,7 @@ pub(crate) fn bar_found() {
     FRAMES.with_borrow(|frames| {
         frames
             .iter()
-            .filter(|f| f.bar.get())
+            .filter(|f| f.bar.enabled())
             .for_each(|f| f.queue_scan());
     });
 }
@@ -871,7 +875,7 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
     let frame = Rc::new(Frame {
         hwnd,
         tint: Cell::new(tint),
-        bar: Cell::new(with_bar),
+        bar: BarSession::new(with_bar),
         grounds: Cell::default(),
         light: Cell::new(None),
         setting: Cell::new(apps_light()),
@@ -898,6 +902,13 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
             RemoveWindowSubclass(hwnd, Some(procedure), ID);
             return;
         }
+        if !watch(owner, Some(hwnd)) {
+            // No drawing has started. Leave the application's backdrop
+            // marker intact so its fallback can still restore the window.
+            RemovePropW(hwnd, ATTACHED);
+            RemoveWindowSubclass(hwnd, Some(procedure), ID);
+            return;
+        }
         if CREATION.get().is_null() {
             // Without it new folders are still found when a pane moves.
             CREATION.set(SetWindowsHookExW(
@@ -909,12 +920,8 @@ pub(crate) fn attach(hwnd: HWND, tint: u8, owner: u32, with_bar: bool) {
         }
     }
     FRAMES.with_borrow_mut(|frames| frames.push(frame.clone()));
-    if let Ok(mut all) = ALL.lock() {
-        all.push(hwnd as usize);
-    }
     imports::install();
     frame.judge();
-    watch(owner);
     if with_bar {
         bar::connect();
     }
@@ -936,20 +943,52 @@ fn pin() -> bool {
 }
 
 // Never leave a folder window changed by an application that crashed.
-fn watch(owner: u32) {
-    if OWNER.swap(owner as usize, Relaxed) == owner as usize {
-        return;
+fn watch(owner: u32, new_frame: Option<HWND>) -> bool {
+    if owner == 0 {
+        return false;
     }
-    // SAFETY: Only the right to wait is requested. The thread owns the handle.
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, owner) } as usize;
+    // Publish the owner and frame together. Even if the process exits during
+    // spawn, the worker cannot snapshot ALL before this registration.
+    let Ok(mut all) = ALL.lock() else {
+        return false;
+    };
+    if OWNER.load(Relaxed) != owner as usize {
+        if !start_wait(owner) {
+            return false;
+        }
+        OWNER.store(owner as usize, Relaxed);
+    }
+    if let Some(hwnd) = new_frame {
+        all.push(hwnd as usize);
+    }
+    true
+}
+
+#[test]
+fn failed_owner_wait_cannot_publish_a_frame_or_poison_a_retry() {
+    // A failed open must never mark this PID as already monitored.
+    for owner in [0, u32::MAX, u32::MAX] {
+        assert!(!watch(owner, Some(null_mut())));
+        assert_eq!(OWNER.load(Relaxed), 0);
+        assert!(ALL.lock().unwrap().is_empty());
+    }
+}
+
+fn start_wait(owner: u32) -> bool {
+    // SAFETY: A successful OpenProcess returns one owned, non-pseudo handle.
+    // The closure drops it even if the OS refuses to create the worker.
+    let process = unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, owner);
+        if handle.is_null() {
+            return false;
+        }
+        OwnedHandle::from_raw_handle(handle)
+    };
     let lost = move || {
         // SAFETY: Waits on the handle above, then posts scalars. A frame that
         // is gone or belongs to a newer owner ignores the message.
         unsafe {
-            if process != 0 {
-                WaitForSingleObject(process as HANDLE, INFINITE);
-                CloseHandle(process as HANDLE);
-            }
+            WaitForSingleObject(process.as_raw_handle(), INFINITE);
             let frames = ALL.lock().map(|all| all.clone()).unwrap_or_default();
             for frame in frames {
                 PostMessageW(
@@ -961,9 +1000,10 @@ fn watch(owner: u32) {
             }
         }
     };
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("explorer-glass-owner".into())
-        .spawn(lost);
+        .spawn(lost)
+        .is_ok()
 }
 
 unsafe extern "system" fn created(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -995,13 +1035,19 @@ fn command(frame: &Rc<Frame>, command: Command) -> LRESULT {
             owner,
             bar: with_bar,
         } => {
-            watch(owner);
+            if !watch(owner, None) {
+                return 0;
+            }
+            // Finish a pending rollback before switching modes. A zero reply
+            // is a failed attach, not a valid status for the new mode.
+            if (!with_bar || !frame.bar.enabled()) && !frame.restore_bar() {
+                return 0;
+            }
             if with_bar {
-                frame.bar.set(true);
+                frame.bar.enable();
                 bar::connect();
             } else {
                 frame.pages.take();
-                frame.restore_bar();
             }
             if frame.tint.replace(tint) != tint {
                 // SAFETY: Scalar property of our own on this frame.

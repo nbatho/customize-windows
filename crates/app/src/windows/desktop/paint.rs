@@ -501,7 +501,7 @@ pub(super) fn process_memory_mib() -> Option<f64> {
     let ok = unsafe {
         K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), counters.cb)
     };
-    (ok != 0).then(|| counters.PrivateWorkingSetSize as f64 / 1048576.0)
+    (ok != 0).then_some(counters.PrivateWorkingSetSize as f64 / 1048576.0)
 }
 
 #[derive(Default)]

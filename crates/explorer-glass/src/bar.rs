@@ -17,7 +17,9 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
-use customize_windows_core::explorer_glass::{BarPart, bar_control, bar_part, same_theme};
+use customize_windows_core::explorer_glass::{
+    BarPart, BarTree, Registration, bar_control, bar_part, same_theme,
+};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -100,11 +102,13 @@ impl Com {
         unsafe { Self::ask(self.raw(), iid) }
     }
 
-    fn is(&self, other: &Self) -> bool {
+    fn try_is(&self, other: &Self) -> Option<bool> {
         // Only IUnknown pointers identify an object.
-        self.query(&UNKNOWN)
-            .zip(other.query(&UNKNOWN))
-            .is_some_and(|(a, b)| a.raw() == b.raw())
+        Some(self.query(&UNKNOWN)?.raw() == other.query(&UNKNOWN)?.raw())
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        self.try_is(other) == Some(true)
     }
 }
 
@@ -207,7 +211,7 @@ impl Background {
                 self.object.slot(9);
             Com::from(|out| read(self.object.raw(), self.property.raw(), out))?
         };
-        Some((!value.is(&self.unset)).then_some(value))
+        Some((!value.try_is(&self.unset)?).then_some(value))
     }
 
     fn set(&self, value: Option<&Com>) -> bool {
@@ -231,10 +235,28 @@ impl Background {
 /// Our brush on one element, and what it replaced.
 struct Shown {
     brush: Com,
+    // Both brushes may still be installed if a tint change couldn't be read back.
+    prior: Option<Com>,
     color: u32,
     original: Option<Com>,
     // Background of the panes when `original` was drawn.
     ground: u32,
+}
+
+impl Shown {
+    // An unavailable identity must not be mistaken for an external edit.
+    fn owns(&self, value: Option<&Com>) -> Option<bool> {
+        let Some(value) = value else {
+            return Some(false);
+        };
+        if value.try_is(&self.brush)? {
+            return Some(true);
+        }
+        match &self.prior {
+            Some(prior) => value.try_is(prior),
+            None => Some(false),
+        }
+    }
 }
 
 /// IWeakReference of an element.
@@ -254,18 +276,32 @@ impl Weak {
         }
     }
 
-    fn resolve(&self) -> Option<Com> {
-        // SAFETY: IWeakReference::Resolve. Succeeds without an object once the
-        // element is gone.
+    fn resolve(&self) -> Result<Option<Com>, HRESULT> {
+        // SAFETY: IWeakReference::Resolve writes an owned interface on this
+        // thread, or null on success for a dead element. A failed call says
+        // nothing about liveness, so keep its rollback state.
         unsafe {
             let resolve: unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> HRESULT =
                 self.0.slot(3);
-            Com::from(|out| resolve(self.0.raw(), &OBJECT, out))
+            let mut out = null_mut();
+            let hr = resolve(self.0.raw(), &OBJECT, &mut out);
+            if hr < 0 {
+                return Err(hr);
+            }
+            Ok(NonNull::new(out).map(Com))
         }
     }
 }
 
+struct Control {
+    id: u64,
+    part: BarPart,
+    element: Weak,
+    registration: Registration,
+}
+
 struct Part {
+    registration: Registration,
     element: Weak,
     part: BarPart,
     shown: Option<Shown>,
@@ -275,49 +311,81 @@ impl Part {
     fn show(&mut self, element: &Com, color: u32, now: u32) -> Option<()> {
         let target = Background::of(element, self.part)?;
         let local = target.local()?;
-        let ours = |shown: &mut Shown| local.as_ref().is_some_and(|value| value.is(&shown.brush));
-        let (original, ground) = match self.shown.take_if(ours) {
-            Some(shown) if shown.color == color => {
-                self.shown = Some(shown);
-                return Some(());
-            }
-            Some(shown) => (shown.original, shown.ground),
-            // First time, or Explorer has put a new background there since.
-            None => {
-                if let Some(value) = &local {
-                    // Leave anything that isn't a plain brush alone.
-                    value.query(&BRUSH)?;
-                }
-                (local, now)
-            }
+        let previous = match self.shown.as_ref() {
+            Some(shown) if shown.owns(local.as_ref())? => Some(shown),
+            _ => None,
         };
+        if previous.is_some_and(|shown| {
+            shown.color == color && local.as_ref().is_some_and(|value| value.is(&shown.brush))
+        }) {
+            return Some(());
+        }
+        if previous.is_none()
+            && let Some(value) = &local
+        {
+            // Leave anything that isn't a plain brush alone.
+            value.query(&BRUSH)?;
+        }
+        // Keep the existing baseline if creating or installing a new brush fails.
         let brush = solid(element, color)?;
+        if !self.registration.active() {
+            return None;
+        }
         let set = target.set(Some(&brush));
+        let observed = target.local();
+        let installed = match &observed {
+            Some(Some(value)) => value.try_is(&brush),
+            Some(None) => Some(false),
+            None => None,
+        };
+        if installed == Some(false) {
+            // A previous brush may still be there. Its baseline stays intact.
+            return None;
+        }
+        let (original, ground, prior) = if previous.is_some() {
+            let old = self.shown.take()?;
+            (
+                old.original,
+                old.ground,
+                local.filter(|_| installed.is_none()),
+            )
+        } else {
+            (local, now, None)
+        };
         // Even a failed write may have to be taken back.
         self.shown = Some(Shown {
             brush,
+            prior,
             color,
             original,
             ground,
         });
-        set.then_some(())
+        (set && installed == Some(true)).then_some(())
     }
 
     /// `now` is the current background of the panes.
     fn restore(&mut self, element: &Com, now: Option<u32>) {
-        let Some(shown) = self.shown.take() else {
+        let Some(shown) = &self.shown else {
             return;
         };
         let Some(target) = Background::of(element, self.part) else {
             return;
         };
-        if !target.local().flatten().is_some_and(|v| v.is(&shown.brush)) {
+        let Some(current) = target.local() else {
             return;
+        };
+        match shown.owns(current.as_ref()) {
+            None => return,
+            Some(false) => {
+                self.shown = None;
+                return;
+            }
+            Some(true) => {}
         }
         // Reading the brush lost its link to the theme. After a change it is
         // the one for the other theme, and new text can't be read on it.
-        let mut value = shown.original;
-        if value.is_some()
+        let mut replacement = None;
+        if shown.original.is_some()
             && let Some(now) = now.filter(|&now| !same_theme(now, shown.ground))
         {
             let gray = now as u8;
@@ -325,9 +393,18 @@ impl Part {
                 BarPart::Commands => 0,
                 _ => u32::from_le_bytes([255, gray, gray, gray]),
             };
-            value = solid(element, color).or(value);
+            let Some(brush) = solid(element, color) else {
+                return;
+            };
+            replacement = Some(brush);
         }
-        target.set(value.as_ref());
+        let value = replacement.as_ref().or(shown.original.as_ref());
+        target.set(value);
+        if let Some(current) = target.local()
+            && shown.owns(current.as_ref()) == Some(false)
+        {
+            self.shown = None;
+        }
     }
 }
 
@@ -338,14 +415,15 @@ thread_local! {
         const { RefCell::new(ManuallyDrop::new(Vec::new())) };
     // Controls around a grid without a name. A handle is the address of the
     // element, so it only means something while that element is alive.
-    static CONTROLS: RefCell<ManuallyDrop<Vec<(u64, BarPart, Weak)>>> =
+    static CONTROLS: RefCell<ManuallyDrop<Vec<Control>>> =
         const { RefCell::new(ManuallyDrop::new(Vec::new())) };
     // Grids without a name, with their parent. A tree that enters a window is
     // reported from the inside out: the control comes after its grid.
-    static GRIDS: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
+    static ELEMENTS: RefCell<BarTree> = RefCell::default();
     // Everything reported since the last release.
     static REPORTED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     static WAITING: Cell<bool> = const { Cell::new(false) };
+    static REMOVED: Cell<bool> = const { Cell::new(false) };
 }
 
 // XAML can report new elements while it handles one of our calls. Never call
@@ -370,18 +448,38 @@ pub(crate) fn show(color: Option<u32>, page: bool, ground: Option<u32>) -> Found
     let mut found = Found::default();
     let mut parts = take();
     let mut seen = Vec::new();
+    let mut pending = Vec::new();
     // Gallery has one grid inside the other. Only one may add its color.
-    let gallery = parts
-        .iter()
-        .any(|p| p.part == BarPart::Gallery && p.element.resolve().is_some());
+    let gallery = page
+        && parts.iter().any(|p| {
+            p.part == BarPart::Gallery
+                && p.registration.active()
+                && matches!(p.element.resolve(), Ok(Some(_)))
+        });
     parts.retain_mut(|part| {
-        let Some(element) = part.element.resolve() else {
-            return false;
+        let element = match part.element.resolve() {
+            Ok(Some(element)) => element,
+            Ok(None) => return false,
+            Err(_) => return true,
         };
+        // A detached tab may keep a strong reference. Undo our change before
+        // deduplication so a re-added object can save its actual background.
+        if !part.registration.active() || color.is_none() {
+            part.restore(&element, ground);
+            if color.is_some() && part.shown.is_some() {
+                pending.push(element);
+            }
+            return part.registration.active() || part.shown.is_some();
+        }
+        // If restoration failed, don't capture our own old brush as the
+        // baseline of the same object re-entering the tree.
+        if pending.iter().any(|old| old.is(&element)) {
+            return true;
+        }
         // An element that was moved is reported again. The first entry knows
         // what it looked like before.
         let Some(identity) = element.query(&UNKNOWN) else {
-            return false;
+            return true;
         };
         if seen.contains(&identity.raw()) {
             return false;
@@ -395,7 +493,7 @@ pub(crate) fn show(color: Option<u32>, page: bool, ground: Option<u32>) -> Found
                     BarPart::GalleryFrame if gallery => 0,
                     _ => color,
                 };
-                if part.show(&element, own, ground).is_some() {
+                if part.show(&element, own, ground).is_some() && part.registration.active() {
                     found.root |= part.part == BarPart::Root;
                     found.page |= part.part.page();
                     found.parts |= 1 << part.part as u8;
@@ -413,6 +511,13 @@ pub(crate) fn show(color: Option<u32>, page: bool, ground: Option<u32>) -> Found
     found
 }
 
+/// A failed write or unreadable local value leaves the original brush in
+/// Shown. Include detached tabs and any callbacks that ran during the scan.
+pub(crate) fn restore(ground: Option<u32>) -> bool {
+    show(None, false, ground);
+    PARTS.with_borrow(|parts| parts.iter().all(|part| part.shown.is_none()))
+}
+
 /// The window is closing. Its elements go away with it.
 pub(crate) fn forget() {
     drop(take());
@@ -425,10 +530,39 @@ pub(crate) fn holds() -> bool {
     SERVICE.get().is_some_and(|service| service.1.is_none())
 }
 
+// The service also reports removals while glass is off, when there may never
+// be another show() on this thread. Drop stale weak references here. Keep a
+// pending restore even if WinUI has already removed the element from the tree.
+fn discard_removed() {
+    if !REMOVED.replace(false) {
+        return;
+    }
+    // Release may itself report new elements. As in show(), leave the lists
+    // available to callbacks and merge their changes after releasing.
+    let mut parts = take();
+    parts.retain(|part| part.registration.active() || part.shown.is_some());
+    // Empty buffers must not be left in ManuallyDrop at thread shutdown.
+    if !parts.is_empty() {
+        PARTS.with_borrow_mut(|now| {
+            parts.append(now);
+            **now = parts;
+        });
+    }
+    let mut controls = CONTROLS.with_borrow_mut(|now| std::mem::take(&mut **now));
+    controls.retain(|control| control.registration.active());
+    if !controls.is_empty() {
+        CONTROLS.with_borrow_mut(|now| {
+            controls.append(now);
+            **now = controls;
+        });
+    }
+}
+
 /// Hands reported elements back. Never call this inside of a report, XAML is
 /// still walking the tree then.
 fn release() {
-    GRIDS.with_borrow_mut(Vec::clear);
+    discard_removed();
+    ELEMENTS.with_borrow_mut(BarTree::finish_batch);
     let list = REPORTED.with_borrow_mut(std::mem::take);
     let Some(hooks) = SERVICE.get().and_then(|service| service.1.as_ref()) else {
         return;
@@ -456,10 +590,10 @@ unsafe extern "system" fn quiet(_: HWND, _: u32, timer: usize, _: u32) {
 /// Works without any of our frames: the service stays connected after the
 /// option is turned off.
 fn reported(parent: u64, id: u64) {
-    if SERVICE.get().is_none_or(|service| service.1.is_none()) {
-        return;
+    let Some(service) = SERVICE.get() else { return };
+    if service.1.is_some() {
+        REPORTED.with_borrow_mut(|list| list.extend([id, parent].iter().filter(|&&id| id != 0)));
     }
-    REPORTED.with_borrow_mut(|list| list.extend([id, parent].iter().filter(|&&id| id != 0)));
     // SAFETY: A timer of this thread, its procedure is in a pinned module.
     if !WAITING.get() && unsafe { SetTimer(null_mut(), 0, 50, Some(quiet)) } != 0 {
         WAITING.set(true);
@@ -507,8 +641,13 @@ impl Drop for Text {
 fn control(id: u64) -> Option<BarPart> {
     // Taken out for the calls below, see `take`.
     let mut list = CONTROLS.with_borrow_mut(|list| std::mem::take(&mut **list));
-    list.retain(|(_, _, element)| element.resolve().is_some());
-    let found = list.iter().find(|entry| entry.0 == id).map(|entry| entry.1);
+    list.retain(|entry| {
+        matches!(entry.element.resolve(), Ok(Some(_))) && entry.registration.active()
+    });
+    let found = list
+        .iter()
+        .find(|entry| entry.id == id)
+        .map(|entry| entry.part);
     CONTROLS.with_borrow_mut(|now| {
         list.append(now);
         **now = list;
@@ -519,13 +658,17 @@ fn control(id: u64) -> Option<BarPart> {
 fn added(parent: u64, id: u64, kind: &[u16], name: &[u16]) -> Option<()> {
     if let Some(part) = bar_control(kind) {
         if control(id).is_none() {
+            let registration = ELEMENTS.with_borrow_mut(|tree| tree.register(id));
             let element = Weak::of(id)?;
-            CONTROLS.with_borrow_mut(|list| list.push((id, part, element)));
+            let control = Control {
+                id,
+                part,
+                element,
+                registration,
+            };
+            CONTROLS.with_borrow_mut(|list| list.push(control));
         }
-        let grid = GRIDS.with_borrow(|list| {
-            let entry = list.iter().find(|(_, parent)| *parent == id)?;
-            Some(entry.0)
-        });
+        let grid = ELEMENTS.with_borrow(|tree| tree.child(id));
         return keep(grid?, part);
     }
     if let Some(part) = bar_part(kind, name, None) {
@@ -536,7 +679,7 @@ fn added(parent: u64, id: u64, kind: &[u16], name: &[u16]) -> Option<()> {
     match control(parent) {
         Some(part) => keep(id, part),
         None => {
-            GRIDS.with_borrow_mut(|list| list.push((id, parent)));
+            ELEMENTS.with_borrow_mut(|tree| tree.wait_for_parent(id, parent));
             None
         }
     }
@@ -544,17 +687,20 @@ fn added(parent: u64, id: u64, kind: &[u16], name: &[u16]) -> Option<()> {
 
 fn keep(id: u64, part: BarPart) -> Option<()> {
     let part = Part {
+        registration: ELEMENTS.with_borrow_mut(|tree| tree.register(id)),
         element: Weak::of(id)?,
         part,
         shown: None,
     };
-    // Closed tabs leave empty entries, the next `show` removes them.
+    // The deferred release also prunes closed tabs when glass is off.
     PARTS.with_borrow_mut(|parts| parts.push(part));
     // The service is walking the tree right now. Change it afterwards.
     frame::bar_found();
     Some(())
 }
 
+// Adapted 2026-12-31 from m417z's VisualTreeWatcher::OnVisualTreeChange
+// and CleanupCustomizations (GPLv3). See THIRD_PARTY_NOTICES.md.
 unsafe extern "system" fn change(
     _: Raw,
     relation: ParentChild,
@@ -570,12 +716,143 @@ unsafe extern "system" fn change(
             reported(relation.parent, element.id);
             added(relation.parent, element.id, kind.units(), name.units())
         });
+    } else if mutation == 1 {
+        // Only Handle is initialized on Remove. Defer all COM work until the
+        // owner thread has finished the Leave walk, including unregistering.
+        guard(|| {
+            reported(0, element.id);
+            if ELEMENTS.with_borrow_mut(|tree| tree.remove(element.id)) {
+                REMOVED.set(true);
+                frame::bar_found();
+            }
+        });
     }
     S_OK
 }
 
 unsafe extern "system" fn state(_: Raw, _: u64, _: u32, _: *const u16) -> HRESULT {
     S_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remove(id: u64) {
+        let relation = ParentChild {
+            parent: 0,
+            _child: 0,
+            _index: 0,
+        };
+        let element = Element {
+            id,
+            file: MaybeUninit::uninit(),
+            _position: MaybeUninit::uninit(),
+            hash: MaybeUninit::uninit(),
+            kind: MaybeUninit::uninit(),
+            name: MaybeUninit::uninit(),
+            _children: MaybeUninit::uninit(),
+        };
+        // SAFETY: Remove supplies only the handle. The callback never
+        // dereferences the watcher pointer or reads the unused fields.
+        assert_eq!(unsafe { change(null_mut(), relation, element, 1) }, S_OK);
+    }
+
+    #[test]
+    fn named_grid_cannot_take_the_place_of_an_unnamed_child() {
+        let grid: Vec<_> = "Microsoft.UI.Xaml.Controls.Grid".encode_utf16().collect();
+        let name: Vec<_> = "UnrelatedLayout".encode_utf16().collect();
+        added(10, 11, &grid, &name);
+        added(10, 12, &grid, &[]);
+        ELEMENTS.with_borrow(|tree| assert_eq!(tree.child(10), Some(12)));
+        release();
+    }
+
+    #[test]
+    fn removed_grid_cannot_shadow_its_replacement_before_parent_arrives() {
+        let grid: Vec<_> = "Microsoft.UI.Xaml.Controls.Grid".encode_utf16().collect();
+        added(10, 11, &grid, &[]);
+        added(20, 21, &grid, &[]);
+        remove(11);
+        added(10, 12, &grid, &[]);
+        ELEMENTS.with_borrow(|tree| assert_eq!(tree.child(10), Some(12)));
+        remove(10);
+        ELEMENTS.with_borrow(|tree| {
+            assert_eq!(tree.child(10), None);
+            assert_eq!(tree.child(20), Some(21));
+        });
+        release();
+    }
+
+    #[test]
+    fn remove_during_a_scan_invalidates_only_the_old_registration() {
+        let first = ELEMENTS.with_borrow_mut(|tree| tree.register(11));
+        let other = ELEMENTS.with_borrow_mut(|tree| tree.register(12));
+        release();
+        remove(11);
+        remove(11);
+        let replacement = ELEMENTS.with_borrow_mut(|tree| tree.register(11));
+        release();
+        assert!(!first.active());
+        assert!(other.active() && replacement.active());
+    }
+
+    #[test]
+    fn idle_reports_discard_removed_elements_without_another_paint() {
+        // Use only IUnknown::Release on this immortal COM stub. There is no
+        // live Explorer frame to drive show() after a tab disappears.
+        let stub = || Com(NonNull::from(&WATCHER).cast());
+        let register = |id| ELEMENTS.with_borrow_mut(|tree| tree.register(id));
+        for id in 1..=50 {
+            PARTS.with_borrow_mut(|parts| {
+                parts.push(Part {
+                    registration: register(id),
+                    element: Weak(stub()),
+                    part: BarPart::Root,
+                    shown: None,
+                })
+            });
+            CONTROLS.with_borrow_mut(|controls| {
+                controls.push(Control {
+                    id,
+                    part: BarPart::Root,
+                    element: Weak(stub()),
+                    registration: register(id),
+                })
+            });
+            remove(id);
+        }
+        release();
+        assert_eq!(PARTS.with_borrow(|parts| parts.capacity()), 0);
+        assert_eq!(CONTROLS.with_borrow(|controls| controls.capacity()), 0);
+    }
+
+    #[test]
+    fn idle_cleanup_preserves_rollback_and_reused_handles() {
+        // As above, these stand-ins are only dropped, never resolved.
+        let stub = || Com(NonNull::from(&WATCHER).cast());
+        let part = |shown| Part {
+            registration: ELEMENTS.with_borrow_mut(|tree| tree.register(11)),
+            element: Weak(stub()),
+            part: BarPart::Root,
+            shown,
+        };
+        let old = part(Some(Shown {
+            brush: stub(),
+            prior: None,
+            color: 0,
+            original: None,
+            ground: 0,
+        }));
+        PARTS.with_borrow_mut(|list| list.push(old));
+        remove(11);
+        PARTS.with_borrow_mut(|list| list.push(part(None)));
+        release();
+        let parts = take();
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].shown.is_some() && !parts[0].registration.active());
+        assert!(parts[1].registration.active());
+    }
 }
 
 // Objects of a pinned module that exist once. There is nothing to count.

@@ -2,6 +2,8 @@
 //! Explorer. Both sides are built from the same workspace, the version in the
 //! message name keeps an older DLL that Explorer still holds from answering.
 use crate::glass::TINTS;
+use std::cell::Cell;
+use std::rc::{Rc, Weak};
 
 pub const DLL: &str = "customize_explorer_glass.dll";
 pub const EXPORT: &std::ffi::CStr = c"ExplorerGlassHook";
@@ -136,6 +138,53 @@ impl Status {
     }
 }
 
+/// A stopped frame must not paint again while a failed rollback awaits retry.
+pub struct BarSession(Cell<BarState>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarState {
+    Off,
+    Enabled,
+    Restoring,
+    Pending,
+}
+
+impl BarSession {
+    pub fn new(enabled: bool) -> Self {
+        Self(Cell::new(if enabled {
+            BarState::Enabled
+        } else {
+            BarState::Off
+        }))
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.0.get() == BarState::Enabled
+    }
+
+    pub fn enable(&self) {
+        self.0.set(BarState::Enabled);
+    }
+
+    /// Hide this frame from the other users of the same XAML thread before
+    /// checking whether any of them still needs the bar. COM can re-enter.
+    pub fn stop(&self, restore_if_last: impl FnOnce() -> bool) -> bool {
+        match self.0.get() {
+            BarState::Off => return true,
+            BarState::Restoring => return false,
+            BarState::Enabled | BarState::Pending => {}
+        }
+        self.0.set(BarState::Restoring);
+        let done = restore_if_last();
+        self.0.set(if done {
+            BarState::Off
+        } else {
+            BarState::Pending
+        });
+        done
+    }
+}
+
 /// WinUI elements that give a part of the window its solid background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarPart {
@@ -153,6 +202,64 @@ pub enum BarPart {
 impl BarPart {
     pub fn page(self) -> bool {
         matches!(self, Self::Home | Self::GalleryFrame | Self::Gallery)
+    }
+}
+
+/// One registration per live XAML handle on the owner thread. Based on
+/// m417z's File Explorer Styler element IDs (GPLv3), adapted 2026-12-31.
+/// See THIRD_PARTY_NOTICES.md. A new Add after Remove must never revive an
+/// old registration, even if Explorer reuses the address during a scan.
+#[derive(Default)]
+pub struct BarTree {
+    // Only the handful of backgrounds and their enclosing controls.
+    live: Vec<(u64, Rc<()>)>,
+    grids: Vec<(u64, u64)>,
+}
+
+pub struct Registration(Weak<()>);
+
+impl Registration {
+    pub fn active(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
+impl BarTree {
+    pub fn register(&mut self, id: u64) -> Registration {
+        if let Some((_, entry)) = self.live.iter().find(|entry| entry.0 == id) {
+            return Registration(Rc::downgrade(entry));
+        }
+        let entry = Rc::new(());
+        let registration = Registration(Rc::downgrade(&entry));
+        self.live.push((id, entry));
+        registration
+    }
+
+    pub fn wait_for_parent(&mut self, grid: u64, parent: u64) {
+        self.grids.push((grid, parent));
+    }
+
+    pub fn child(&self, parent: u64) -> Option<u64> {
+        self.grids
+            .iter()
+            .find(|entry| entry.1 == parent)
+            .map(|entry| entry.0)
+    }
+
+    /// Only removal of a tracked element needs a new scan.
+    pub fn remove(&mut self, id: u64) -> bool {
+        self.grids
+            .retain(|&(grid, parent)| grid != id && parent != id);
+        let Some(index) = self.live.iter().position(|entry| entry.0 == id) else {
+            return false;
+        };
+        self.live.swap_remove(index);
+        true
+    }
+
+    pub fn finish_batch(&mut self) {
+        self.grids.clear();
+        self.live.retain(|(_, entry)| Rc::weak_count(entry) != 0);
     }
 }
 
@@ -181,6 +288,9 @@ pub fn bar_control(kind: &[u16]) -> Option<BarPart> {
 /// `inside` is what `bar_control` said about the parent.
 pub fn bar_part(kind: &[u16], name: &[u16], inside: Option<BarPart>) -> Option<BarPart> {
     if is(kind, "Microsoft.UI.Xaml.Controls.Grid") {
+        if name.is_empty() {
+            return inside;
+        }
         [
             ("CommandBarControlRootGrid", BarPart::Root),
             ("HomeViewRootGrid", BarPart::Home),
@@ -188,7 +298,6 @@ pub fn bar_part(kind: &[u16], name: &[u16], inside: Option<BarPart>) -> Option<B
         ]
         .iter()
         .find_map(|(text, part)| is(name, text).then_some(*part))
-        .or(inside)
     } else if is(kind, "Microsoft.UI.Xaml.Controls.CommandBar") {
         ["FileExplorerCommandBar", "FileExplorerSecondaryCommandBar"]
             .iter()
@@ -249,6 +358,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_bar_restore_can_be_retried_without_reapplying_glass() {
+        let bar = BarSession::new(true);
+        let brush = Cell::new(77);
+        assert!(bar.enabled());
+        assert!(!bar.stop(|| {
+            assert!(!bar.enabled());
+            assert!(!bar.stop(|| panic!("re-entrant restore")));
+            false
+        }));
+        assert!(!bar.enabled());
+        assert_eq!(brush.get(), 77);
+        assert!(bar.stop(|| {
+            brush.set(44);
+            true
+        }));
+        assert_eq!(brush.get(), 44);
+        assert!(bar.stop(|| panic!("already restored")));
+    }
+
+    #[test]
+    fn removal_invalidates_all_reports_even_during_a_scan() {
+        let mut tree = BarTree::default();
+        let original = tree.register(7);
+        let moved = tree.register(7);
+        let other = tree.register(9);
+        tree.finish_batch();
+        assert!(original.active() && moved.active());
+        assert!(tree.remove(7));
+        assert!(!tree.remove(7));
+        let replacement = tree.register(7);
+        assert!(!original.active() && !moved.active());
+        assert!(replacement.active() && other.active());
+        drop(other);
+        tree.finish_batch();
+        assert!(!tree.remove(9));
+        assert!(replacement.active());
+    }
+
+    #[test]
     fn only_the_backgrounds_of_the_command_bar_are_selected() {
         let utf16 = |text: &str| text.encode_utf16().collect::<Vec<_>>();
         let part = |kind: &str, name: &str, inside| bar_part(&utf16(kind), &utf16(name), inside);
@@ -273,6 +421,8 @@ mod tests {
             (grid, "", None),
             (grid, "NavigationBarControlGrid", None),
             (grid, "CommandBarControlRootGrid2", None),
+            (grid, "UnrelatedLayout", outer),
+            (grid, "UnrelatedLayout", root),
             (bar, "", root),
             ("Microsoft.UI.Xaml.Controls.Border", "", outer),
             (

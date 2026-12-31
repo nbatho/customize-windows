@@ -180,22 +180,30 @@ fn start_brush_on_private_xaml() {
                 assert!(overlay.apply() && overlay.installed());
                 assert!(overlay.restore() && main.restore());
             }
-            // Given back after the theme has changed.
-            let other = match Drawn::now() {
-                Some(Drawn::Dark) => Drawn::Light,
-                _ => Drawn::Dark,
-            };
-            let plain = load_markup(r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="White"/>"#).unwrap();
-            let mut main = Background::capture(&plain, Brush::Border, tint).unwrap();
-            assert!(main.apply());
-            main.drawn = other;
-            assert!(main.restore() && !main.installed());
-            let left = read(&main.object, &main.property, true).unwrap();
-            assert!(!left.same_object(&main.original) && !left.same_object(&main.brush));
-            assert_eq!(known(&left), Some(Drawn::Any));
-            assert!(main.apply() && main.restore());
-            let again = read(&main.object, &main.property, true).unwrap();
-            assert!(again.same_object(&left));
+            // Private XAML doesn't require a user theme preference in HKCU.
+            // Exercise Start and Quick Settings with both theme transitions.
+            for (kind, tag) in [(Brush::Border, "Border"), (Brush::Panel, "Grid")] {
+                for (before, after) in [(Drawn::Dark, Drawn::Light), (Drawn::Light, Drawn::Dark)] {
+                    let plain = load_markup(&format!(
+                        r#"<{tag} xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="Gray"/>"#
+                    )).unwrap();
+                    let mut main = Background::capture(&plain, kind, tint).unwrap();
+                    for now in [None, Some(before), Some(after)] {
+                        assert!(main.apply());
+                        main.drawn = before;
+                        assert!(main.restore_with(|| now) && !main.installed());
+                        let left = read(&main.object, &main.property, true).unwrap();
+                        assert_eq!(left.same_object(&main.original), now != Some(after));
+                        assert!(!left.same_object(&main.brush));
+                        if now == Some(after) {
+                            assert_eq!(known(&left), Some(Drawn::Any));
+                            assert!(main.apply() && main.restore_with(|| Some(before)));
+                            let again = read(&main.object, &main.property, true).unwrap();
+                            assert!(again.same_object(&left));
+                        }
+                    }
+                }
+            }
         }
         let closable = manager.query(&CLOSABLE).unwrap();
         // SAFETY: IClosable.Close is slot 6, invoked on the owning STA.
@@ -317,6 +325,10 @@ impl Background {
     }
 
     pub(crate) fn restore(&mut self) -> bool {
+        self.restore_with(Drawn::now)
+    }
+
+    fn restore_with(&mut self, theme: impl FnOnce() -> Option<Drawn>) -> bool {
         if !self.attempted {
             return true;
         }
@@ -334,7 +346,7 @@ impl Background {
                 succeeded(clear(self.object.raw(), self.property.raw()))
             };
             cleared && local().is_some_and(|v| v.same_object(&self.original))
-        } else if !self.drawn.fits(Drawn::now()) && self.replace() {
+        } else if !self.drawn.fits(theme()) && self.replace() {
             true
         } else {
             let set = self.set(&self.original);

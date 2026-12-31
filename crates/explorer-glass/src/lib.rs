@@ -35,14 +35,17 @@ fn wide(text: &str) -> Vec<u16> {
 
 // A panic must not cross into Explorer, where it would end the process. After
 // the first one every entry point only forwards to the original code.
-static BROKEN: AtomicBool = AtomicBool::new(false);
-
 fn guard<T>(work: impl FnOnce() -> T) -> Option<T> {
-    if BROKEN.load(Relaxed) {
+    static BROKEN: AtomicBool = AtomicBool::new(false);
+    guard_with(&BROKEN, work)
+}
+
+fn guard_with<T>(broken: &AtomicBool, work: impl FnOnce() -> T) -> Option<T> {
+    if broken.load(Relaxed) {
         return None;
     }
     catch_unwind(AssertUnwindSafe(work))
-        .inspect_err(|_| BROKEN.store(true, Relaxed))
+        .inspect_err(|_| broken.store(true, Relaxed))
         .ok()
 }
 
@@ -77,8 +80,14 @@ mod tests {
 
     #[test]
     fn the_first_panic_turns_every_entry_point_into_a_pass_through() {
+        // This intentional panic must not disable parallel XAML callback tests.
+        let broken = AtomicBool::new(false);
+        assert_eq!(guard_with(&broken, || 1), Some(1));
+        assert_eq!(
+            guard_with(&broken, || -> i32 { panic!("expected by this test") }),
+            None
+        );
+        assert_eq!(guard_with(&broken, || 1), None);
         assert_eq!(guard(|| 1), Some(1));
-        assert_eq!(guard(|| -> i32 { panic!("expected by this test") }), None);
-        assert_eq!(guard(|| 1), None);
     }
 }

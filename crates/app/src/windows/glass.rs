@@ -221,7 +221,12 @@ impl Frames {
         let mut failed = false;
         for hwnd in frames().into_iter().filter(|h| explorer(*h)) {
             // The DLL would otherwise take the material back.
-            if !native::detach(hwnd) || !panes::restore(hwnd) {
+            if !native::detach(hwnd) {
+                // The DLL still owns the frame, including its DWM baseline.
+                failed = true;
+                continue;
+            }
+            if !panes::restore(hwnd) {
                 failed = true;
             }
             if marker(hwnd) != 0 {
@@ -253,6 +258,10 @@ impl Frames {
                 let bar = self.mode == ExplorerMode::Bar;
                 if let Some(status) = self.native.attach(frame, self.tint, bar) {
                     return Some([status.lists, status.trees].map(usize::from));
+                }
+                if native::attached(frame) {
+                    // Don't start a second painter over an unfinished rollback.
+                    return None;
                 }
                 self.refused = true;
             }
@@ -526,7 +535,7 @@ mod tests {
                 eprintln!("Above black {dark:x?}, above white {light:x?}");
                 assert!(scene.valid.get(), "control swatch obscured");
                 for k in 0..2 {
-                    assert!((dark[k] & 255).abs_diff(light[k] & 255) > 4, "pane {k}");
+                    assert!(lab::brightening(dark[k], light[k]) > 4, "pane {k}");
                 }
             }
             assert!(native::detach(hwnd));
@@ -571,12 +580,13 @@ mod tests {
             scene.show(1);
             let light = lab::bar_colors(hwnd);
             eprintln!("Bar above black {dark:06x?}, above white {light:06x?}");
-            clear = !dark.is_empty()
+            clear = scene.valid.get()
+                && !dark.is_empty()
                 && dark.len() == light.len()
                 && dark
                     .iter()
                     .zip(&light)
-                    .all(|(a, b)| (a & 255).abs_diff(b & 255) > 4);
+                    .all(|(&a, &b)| lab::brightening(a, b) > 4);
             if !clear {
                 eprintln!("Layers below the bar:");
                 lab::bar_layers(hwnd);
@@ -645,17 +655,24 @@ mod tests {
         eprintln!("{page} after {:?}: {status:?}", started.elapsed());
         std::thread::sleep(std::time::Duration::from_millis(700));
         let opened = scene.look("opened");
+        let first = native::send(hwnd, Command::Query);
+        eprintln!("{page} when opened: {first:?}");
         // The part of a page that a larger window adds has a background, too.
         scene.resize(760, 480);
         scene.resize(980, 620);
         let grown = scene.look("made larger");
-        status = native::send(hwnd, Command::Query).unwrap_or(status);
-        eprintln!("{page} at the end: {status:?}");
+        let last = native::send(hwnd, Command::Query);
+        eprintln!("{page} at the end: {last:?}");
         assert!(native::detach(hwnd));
         assert!(material.is_none() || restore(hwnd));
         assert_eq!(read(hwnd), material);
         assert!(!native.crashed());
-        assert!(reported(&status), "no background of {page} was reported");
+        for (when, sample) in [("opened", first), ("resized", last)] {
+            assert!(
+                sample.as_ref().is_some_and(reported),
+                "no background of {page} was reported when {when}"
+            );
+        }
         if let Err(reason) = lab::verdict(&opened, &grown) {
             panic!("{reason}");
         }
@@ -738,7 +755,7 @@ mod tests {
                     assert_ne!(base[k], u32::MAX);
                     assert_ne!(dark[k], u32::MAX);
                     assert_ne!(light[k], u32::MAX);
-                    let delta = (dark[k] & 255).abs_diff(light[k] & 255);
+                    let delta = lab::brightening(dark[k], light[k]);
                     assert!(delta > 4, "pane {k} did not reveal the switch");
                     if tint == 50 {
                         reference[k] = delta;

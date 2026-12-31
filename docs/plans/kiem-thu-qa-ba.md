@@ -974,6 +974,153 @@ Trên từng bản dựng công bố hỗ trợ Hiện nhanh, bật **Hiện nha
 
 ## Kính mờ nền Windows
 
+### Explorer thật trên 26300.10251 ngày 31/12/2026
+
+Windows 11 26H2 x64, VMware, một màn hình 1920 × 1080, 96 DPI. Giao diện ứng dụng sáng, hiệu ứng trong suốt bật, tương phản cao tắt. Mã trên nền `d8c8a3a` cùng ba bản sửa GL-16 và GL-17 bên dưới. Chạy `./tools/test-explorer-glass.ps1 -Run` bằng Rust 1.101.0, MSVC x64, SDK 10.0.26100.0 và rust-lld. Dùng hồ sơ tạm và cửa sổ riêng chứa 40 tệp mẫu.
+
+| Ca tự động | Kết quả |
+|---|---|
+| GL-15 | Đạt cả 50%, 20%, 80%. Danh sách và thanh bên cùng báo `captured: true`, `opaque: false`. Chuyển nền đen sang trắng cho C3 → F1, 9F → E9, E7 → F9. Mỗi lượt tháo đều trả nền trắng gốc và vật liệu 4. |
+| GL-16 | Đạt ở 20%. `bar: true`, `held: false`, cả ba điểm chuyển 9F → E9. Tắt riêng thanh lệnh rồi tháo thành công. |
+| GL-17 Home | Đạt ở 20%. Đúng định danh Home, `page: true`, `parts: 7`. Lần mở 139/144, sau thu nhỏ kích thước còn 760 × 480 rồi tăng lên 980 × 620 vẫn 139/144. |
+| GL-17 Gallery | Đạt ở 20%. Đúng định danh Gallery, `page: true`, `parts: 27`. Trước và sau đổi kích thước đều 80/144. |
+
+Cả bốn lượt đo trang đều có tiêu điểm, hai nền đối chứng hợp lệ, không giảm điểm và đạt ngưỡng trên 48/144. Hai trang đều tháo và trả vật liệu thành công. Tiến trình Explorer ban đầu vẫn chạy, cửa sổ mẫu đã đóng, thư mục mẫu đã dọn. Đã thấy cả hai lựa chọn thử nghiệm trong menu **Vẽ** của ứng dụng mở bằng `-Run`. DLL có thể còn trong bộ nhớ Explorer sau khi tháo.
+
+**Lượt giao diện tối trên cùng máy ảo.** Giữ nguyên màu hệ thống, lưu giá trị `AppsUseLightTheme` rồi chuyển từ 1 sang 0. Chạy lại bốn phép thử của script bằng cùng gói Release trong thư mục mẫu mới. Đã đọc lại giá trị 1 sau khi hoàn tất.
+
+| Ca tự động | Kết quả ở giao diện tối |
+|---|---|
+| GL-15 | Đạt. Nền ban đầu #191919, vật liệu 4. Ở mức 50%, 20%, 80%, cả hai vùng lần lượt cho 20 → 38, 21 → 3F, 1F → 31 trên nền đen và trắng (mỗi kênh RGB, hệ 16). Cả ba lần đều có `captured: true`, `mixed: false` và tháo thành công. |
+| GL-16 | Đạt ở 20%. Cả ba điểm của thanh lệnh cho 22 → 40, `bar: true`, `held: false`. |
+| GL-17 | Đạt ở 20%. Home 137/144 và Gallery 80/144, không đổi sau khi tăng kích thước. Cả hai báo `page: true` và `mixed: false`. |
+
+**GL-15 và GL-16, buộc dừng ứng dụng.** Chạy hai lần với hồ sơ tạm, lần lượt lưu Trong Explorer và Cả thanh lệnh ở 20%. Mỗi lần mở một thư mục mẫu trước khi chạy ứng dụng, mở thêm một thư mục sau đó. Cả hai cửa sổ cùng tiến trình Explorer đều nhận DWM 3, đủ danh sách và thanh bên. `glass_status --ignored --nocapture` xác nhận `bar` theo chế độ, `held: false` và `mixed: false`.
+
+Sau khi đối chiếu đường dẫn, PID và thời điểm khởi chạy của ứng dụng thử, dùng `Stop-Process -InputObject $app -Force`. Tính từ lúc bắt đầu yêu cầu dừng, lần đầu quan sát thấy cả hai cửa sổ trả DWM 4 và gỡ cả hai mốc là 37 ms với Trong Explorer và 32 ms với Cả thanh lệnh. Đây là số đo từng lượt, gồm cả thời gian gọi lệnh và lấy mẫu. Sau 2 giây, cả bốn lượt kiểm tra vẫn giữ đúng HWND và PID, `glass_status` không còn khung gắn DLL, `inspect_glass_layout` báo `backdrop=Some(4) saved=None panes=false`. Không yêu cầu khởi động lại Explorer. Chưa đo thời điểm từng điểm ảnh được vẽ lại.
+
+**GL-06 đến GL-08, bảng hệ thống thật.** Dùng cùng `glass-test.exe` với hồ sơ riêng, chạy `shell_glass_live_round_trip` cho Start và Quick, `notification_live_round_trip` cho Notifications, mỗi lệnh kèm `--ignored --nocapture --test-threads=1`.
+
+- Start báo đã áp dụng, đang trả và đã trả (1 → 2 → 3). Win+A hết hạn 20 giây khi chưa mở bảng, trả `UNAVAILABLE` (2 → 4). Chạy lại và mở bảng từ cụm âm lượng trên thanh tác vụ trong thời hạn GL-06, nhận 1 → 2 → 3 và đạt sau 8,14 giây. Chưa xác nhận GL-18 qua nhiều chủ đề.
+- Win+N đạt ở 96 DPI với ba cặp màu và bán kính 65%/0 DIP, 65%/24 DIP và 0%/24 DIP. Mỗi lần có hai lớp sau bảng, cho phép nhấp xuyên, alpha lần lượt 165, 255 và 255. Sau mỗi lần trả đều còn 0 lớp. Chưa đo ở 144 DPI hay đo chuyển sắc và tải GPU.
+
+**GL-19 và phần RAM của GL-16, đo thăm dò trong một phiên đăng nhập.** Lượt đầu chạy từng thư mục bằng `explorer.exe` tạo nhiều tiến trình và bị gián đoạn ở chế độ Trong Explorer sau 30 cửa sổ. Loại số đo này. Chạy lại từ đầu bằng `Shell.Application.Open` trên cùng PID Explorer, mỗi chế độ dùng một cửa sổ giữ mở và một hồ sơ riêng khi chạy ứng dụng. Với mỗi cửa sổ mới, xác nhận vật liệu và hai vùng ở chế độ kính, sau đó đóng đúng cửa sổ mẫu. Ghi tổng `PrivateMemorySize64` và `HandleCount` của mọi explorer.exe sau 60 giây ở mỗi mốc 20, 40 và 50. Kính ở 20%. Đơn vị RAM là MiB, tính chênh lệch trước khi làm tròn.
+
+| Chế độ theo thứ tự chạy | Ban đầu | Sau 20 | Sau 40 | Tăng sau 40 | Handle đầu → sau 40 |
+|---|---:|---:|---:|---:|---:|
+| Tắt ứng dụng | 176,21 | 213,26 | 220,68 | +44,47 | 5.265 → 5.925 |
+| Trong Explorer | 217,98 | 219,73 | 233,80 | +15,82 | 6.065 → 6.812 |
+| Cả thanh lệnh | 234,45 | 238,04 | 239,08 | +4,63 | 6.971 → 7.675 |
+
+Sau 50 cửa sổ với Cả thanh lệnh còn 231,04 MiB và 7.883 handle. Ở mốc 40, RAM riêng của ứng dụng là 2,12 MiB với Trong Explorer và 2,11 MiB với Cả thanh lệnh. Mức tăng của Explorer ở hai chế độ thấp hơn đối chứng 28,65 và 39,84 MiB. Cùng PID đã nạp DLL trước đó, bộ nhớ đệm và tài nguyên có thể tích lũy giữa các lượt. Không suy ra bật kính tiết kiệm RAM. Cả ba lượt đều tăng số handle. Khoảng 10 giây sau khi đóng các cửa sổ mẫu cuối cùng còn 7.486 handle. Cần tách ảnh hưởng của công cụ đo và lặp lại ở ba phiên đăng nhập riêng để nghiệm thu ngưỡng 15 MiB.
+
+Buộc dừng ứng dụng sau mỗi lượt bật kính với hai cửa sổ mẫu còn mở. Cả hai lượt đều có `held: false`, gỡ mốc và trả DWM 4 trên cùng HWND và PID, quan sát được sau 35 ms (Trong Explorer, 40 cửa sổ) và 41 ms (Cả thanh lệnh, 50 cửa sổ).
+
+**GL-20, trạng thái khi đổi chủ đề.** Năm cửa sổ thư mục mẫu ở Details, chuyển màu ứng dụng xen kẽ 20 lần khi tắt ứng dụng rồi 20 lần với Cả thanh lệnh 20%. Đợi 5 giây sau khi phát thông báo đổi màu rồi đọc trạng thái. Đóng và mở lại cửa sổ thứ năm sau các lượt 5, 10 và 15 ở cả hai chế độ. Một cửa sổ thu nhỏ từ lượt 3 trong đối chứng và từ lượt 1 khi bật kính.
+
+- Cờ giao diện tối của khung DWM khớp 100/100 ở mỗi chế độ. Khi bật kính, cả 100 lần đọc đều có DWM 3, đủ danh sách và cây thư mục, `bar: true`, `mixed: false` và `held: false`. Các bộ đếm `reminders` và `repairs` đều bằng 0. Chưa đo độ tương phản từng nhóm chữ trên nền đen và trắng hay thử chuyển thẻ trong chuỗi. Không dùng cờ DWM để suy ra màu từng vùng ở đối chứng.
+- Buộc dừng ứng dụng sau lượt 20. Sau 141 ms đã quan sát được cả năm cửa sổ trả DWM 4 và gỡ mốc, kể cả cửa sổ thu nhỏ. Kiểm tra sau 2 giây vẫn giữ nguyên HWND và PID.
+
+**GL-17, thoát trên Home và Gallery ở giao diện tối.** Hai cửa sổ từ thư mục mẫu đi tới Home và Gallery, trở về thư mục rồi mở hai trang theo thứ tự ngược lại. Trên trang có `page: true`, về thư mục có đủ hai vùng và `page: false`. Thanh lệnh ở cả hai cửa sổ đều có kính. Buộc dừng ứng dụng khi đang mở đồng thời hai trang. Quan sát cả hai trả DWM 4 và gỡ mốc sau 91 ms. Sau 2 giây vẫn đúng PID và giao diện tối. Đã đóng các cửa sổ thử và trả màu ứng dụng về sáng.
+
+**Trạng thái cuối phiên.** Sau các lượt đổi màu, Win+A và Home/Gallery, đã dọn 9 bộ tệp mẫu. Chỉ còn cửa sổ Explorer thu nhỏ ban đầu, DWM 4, không có mốc và không còn khung nào báo gắn kính. Màu ứng dụng, màu hệ thống và hiệu ứng trong suốt đều về giá trị ban đầu là 1. Tiến trình Explorer ban đầu còn 294,50 MiB và 8.527 handle. Đây là số đo sau nhiều loại thao tác liên tiếp, cần theo dõi riêng với phiên đối chứng sạch để xác định nguồn tăng tài nguyên.
+
+Cần kiểm tra chuyển thẻ, thao tác tệp, nhiều màn hình khác DPI, các phần còn thiếu của GL-18 đến GL-20 và thử lại trên 26300.9974. Chưa thêm bản dựng vào `native::VERIFIED`.
+
+### GL-19 dài hạn theo phiên đăng nhập trên 26300.10251
+
+Ngày 31/12/2026, Windows 11 26H2 x64 trên VMware. Phiên 1 là phiên Windows hiện tại với Explorer đã khởi động lại, không nạp DLL thử và không chạy CustomizeWindows. Có một cửa sổ thư mục đã thu nhỏ trước khi đo. Giữ một cửa sổ mẫu làm mốc, mở và đóng thêm 6 đợt × 20 cửa sổ. Mỗi thư mục mẫu có 40 tệp. Đo Private Bytes và handle sau 60 giây nghỉ mỗi đợt. Một PID Explorer xuyên suốt, 42 mốc ghi trong CSV ngoài kho.
+
+| Cửa sổ đã đóng | 0 | 20 | 40 | 60 | 80 | 100 | 120 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RAM riêng (MiB) | 108,17 | 150,84 | 147,21 | 174,62 | 175,18 | 178,07 | 171,81 |
+| Handle | 4.134 | 4.324 | 4.704 | 5.134 | 5.545 | 5.977 | 6.382 |
+
+Mốc 40 tăng 39,04 MiB và 570 handle so với đầu lượt. Từ 40 đến 120 tăng thêm 24,61 MiB và 1.678 handle. GDI giữ ở 251 từ mốc 20 đến 120. Đợi thêm 120 giây rồi đóng cửa sổ mẫu cố định. Sau 180 giây không còn cửa sổ mẫu, RAM riêng từ 86,81 lên 169,31 MiB và handle từ 3.232 lên 5.779 so với trước khi mở mẫu. Đây là mức tăng còn lại ở đối chứng, chưa xác nhận nguyên nhân hoặc rò rỉ do ứng dụng.
+
+Phiên 2 (Trong Explorer) và phiên 3 (Cả thanh lệnh) chờ hai lần đăng nhập Windows khác nhau. Kiểm tra mã đăng nhập riêng, cùng bộ Release và đúng DLL đã nạp. So mức tăng ở 40 cửa sổ với đối chứng theo ngưỡng 15 MiB. Đối chiếu riêng chênh lệch 40 → 120 và chênh lệch trước khi mở mẫu → 180 giây sau khi đóng hết mẫu. Không trộn số liệu của ba PID trong cùng phiên ở mục dưới vào phép đo này.
+
+### Đối chứng handle và RAM trên 26300.10251
+
+Ngày 31/12/2026, Windows 11 26H2 x64 trên VMware. Đo lại GL-15, GL-16 và GL-19 sau khi thấy số handle tăng trong phiên trước.
+
+**Phân tách nguyên nhân.** Ép công cụ PowerShell thu gom các đối tượng COM sau 12 cửa sổ không làm thay đổi ngay số handle của Explorer (9.534 trước và sau). Đã khởi động lại Explorer giữa các chế độ và kiểm tra chưa nạp `customize_explorer_glass.dll`. Khi ứng dụng chưa chạy, sau 40 cửa sổ số handle loại Process tăng từ 16 lên 56, Composition từ 21 lên 61. Đây là số handle trong một tiến trình, không phải số tiến trình Explorer. Trong một phép đối chứng bổ sung, dùng tên thư mục mẫu duy nhất để xác nhận đúng cửa sổ mới, đóng bằng `WM_CLOSE` thay cho đọc `Document` và gọi `Quit`. Sau 12 cửa sổ và 12 giây chờ, Process tăng 60 → 72 và Composition tăng 62 → 74. Mẫu tăng này tái hiện độc lập với DLL và cách đóng cửa sổ. Chưa xác định thành phần nội bộ nào giữ từng handle.
+
+**Hai đường giữ tài nguyên trong DLL.**
+
+- Sau thông báo gỡ của WinUI, nếu không còn khung vẽ thì không có lượt `show` tiếp theo để dọn danh sách. Trước sửa, `idle_reports_discard_removed_elements_without_another_paint` còn 50 mục nền sau 50 lần gỡ. Sau sửa, cả hai danh sách trả hết dung lượng khi trống. `idle_cleanup_preserves_rollback_and_reused_handles` xác nhận giữ được cọ chờ trả và phần tử mới dùng cùng mã.
+- Nếu tạo luồng chờ thất bại sau khi mở tiến trình, handle thô không được đóng. Chuyển sang `OwnedHandle` và chỉ ghi nhận chủ sở hữu khi khởi tạo thành công. `failed_owner_wait_cannot_publish_a_frame_or_poison_a_retry` thử PID không hợp lệ và thử lại. Chưa ép Windows từ chối tạo luồng. Không quy mức tăng trong phiên cũ cho hai lỗi này.
+
+**Cách đo.** Dùng bản Release, một PID Explorer mới cho mỗi chế độ trong cùng phiên đăng nhập. Kiểm tra đường dẫn DLL đã nạp ở hai chế độ kính. Mở sẵn một thư mục 40 tệp mẫu, chờ 9 giây sau khi đạt trạng thái yêu cầu. Mở từng cửa sổ khác bằng `Shell.Application.Open`, kiểm tra PID, đường dẫn, vật liệu và hai vùng kính khi bật, đóng đúng cửa sổ và đợi HWND biến mất. Đọc `PrivateMemorySize64`, `HandleCount` và `GetGuiResources` sau 60 giây nghỉ ở các mốc 20 và 40. Phân nhóm loại handle từ số đếm trong ảnh chụp bảng handle tại chỗ, không lưu giá trị handle, nội dung hay tên đối tượng.
+
+**Kiểm tra mã nguồn.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings`, `cargo test --workspace --locked --target x86_64-pc-windows-msvc` và cùng lệnh với `--release`. Mỗi cấu hình đạt 198, bỏ qua 18 ca cần môi trường riêng. `cargo build --release --locked --workspace --target x86_64-pc-windows-msvc` tạo DLL 285.696 byte so với 282.624 byte trước sửa, tăng 3 KiB. Không thêm phụ thuộc.
+
+**Kết quả bản cuối.** Private Bytes tính bằng MiB. Mức tăng tính từ số đã làm tròn đến hai chữ số thập phân. Mỗi dòng dùng tiến trình Explorer khác nhau, cùng bản Windows, chủ đề sáng và mức màu 20% khi bật kính.
+
+| Chế độ | Ban đầu | Sau 20 | Sau 40 | Tăng sau 40 | Handle ban đầu → sau 40 | Tăng handle |
+|---|---:|---:|---:|---:|---:|---:|
+| Tắt ứng dụng, chưa nạp DLL | 98,39 | 151,50 | 152,21 | +53,82 | 4.080 → 4.444 | +364 |
+| Trong Explorer | 98,76 | 145,57 | 148,47 | +49,71 | 4.124 → 4.413 | +289 |
+| Cả thanh lệnh | 100,15 | 156,75 | 152,96 | +52,81 | 4.136 → 4.418 | +282 |
+
+- Ở mốc 40, cả ba lượt đều tăng 40 handle Process, 40 Composition và 40 IoCompletionReserve. WaitCompletionPacket tăng lần lượt 273, 271, 270. Tổng handle còn phụ thuộc các nhóm khác và số luồng thay đổi khi Explorer rảnh. Không thấy mức tăng riêng theo từng cửa sổ do bật kính trong phép đo này. Không đóng hộ handle của Explorer.
+- Phần lớn RAM tăng trong 20 cửa sổ đầu, kể cả khi chưa nạp DLL. Từ 20 đến 40, RAM thay đổi lần lượt +0,71, +2,90 và −3,79 MiB. So với đối chứng, mức tăng sau 40 cửa sổ của hai chế độ kính thấp hơn 4,11 và 1,01 MiB. Đây là một lượt cho mỗi chế độ, chưa thay thế ba phiên đăng nhập độc lập của GL-19 và chưa chứng minh hết rò rỉ dài hạn.
+- Cả thanh lệnh sau 50 cửa sổ và 60 giây nghỉ còn 164,59 MiB và 4.625 handle. Không phát hiện `held` hoặc `mixed` khi xác nhận từng cửa sổ mới. Sau phép đo, buộc dừng ứng dụng khi có hai cửa sổ. Quan sát cả hai trả DWM 4 và gỡ hai mốc trong 41 ms với Trong Explorer và 56 ms với Cả thanh lệnh. PID và HWND không đổi khi kiểm tra lại sau 2 giây.
+- Sau khi đóng hết cửa sổ thử và chờ 10 giây, Explorer còn 142,33 MiB và 3.826 handle khi tắt ứng dụng, 143,92 MiB và 3.816 handle với Trong Explorer, 138,50 MiB và 4.018 handle với Cả thanh lệnh. Lượt cuối có thêm 10 cửa sổ. Các số sau khi đóng chỉ để theo dõi vì số cửa sổ đã mở khác nhau.
+
+**Hồi quy sau sửa.** Chạy `./tools/test-explorer-glass.ps1` trên bản Release cuối. GL-15, GL-16 và GL-17 đều đạt. Thanh lệnh báo `bar: true`, `held: false`, `mixed: false`. Home 139/144 và Gallery 80/144, không giảm sau khi đổi kích thước. Đã kiểm tra lại `glass_status --ignored --nocapture` sau khi dọn các cửa sổ mẫu, không còn khung nào báo gắn kính.
+
+### Giai đoạn 1 ngày 31/12/2026 — kiểm thử biệt lập
+
+Windows 11 26H2 x64 **26300.10251**, một màn hình 1920 × 1080, 96 DPI. Nền `d8c8a3a`, Rust 1.101.0, SDK 10.0.26100.0, `rust-lld` vì thiếu `link.exe` x64. Dùng `LOCALAPPDATA` riêng cho tiến trình thử. Không nạp DLL vào Explorer hoặc các bảng thật, không đổi chủ đề Windows. Không có kết quả mới trên 26300.9974.
+
+| Ca | Bằng chứng trước sửa | Phần dùng lại và cách kiểm tra | Kết quả và phần còn thiếu |
+|---|---|---|---|
+| GL-17, Grid | Báo con 11 của cha 10, con 21 của cha 20, gỡ 11, thêm 12 dưới 10. Danh sách vẫn có 11 đứng trước 12. | Chuyển [quy tắc Remove của Windhawk](../../THIRD_PARTY_NOTICES.md) vào `explorer_glass.rs` và `bar.rs`. Mô phỏng callback chỉ có handle, gỡ cha, gỡ lặp và dùng lại handle giữa lượt quét. | Ghép 12, giữ 21, đăng ký cũ hết hiệu lực. Chưa xác định đây có phải nguyên nhân 0/144 của bản 11. Cần kiểm tra đọc lại cọ, trả cọ và nền GDI cha trên Explorer thật. |
+| GL-17, phép đo | `verdict` trả Ok khi 144 điểm thay đổi dù mất tiêu điểm. Hai lưới khác độ dài có thể bị cắt khi ghép. | `glass/lab.rs` kiểm tra tiêu điểm trước và sau lấy mẫu, đủ điểm trên hai nền, thử tối đa ba lần. `glass.rs` hỏi lại trạng thái sau mỗi lưới. | Mất tiêu điểm, bị che, thiếu mẫu trả INCONCLUSIVE. 48/144 trượt, 49/144 đạt. Từ 96 xuống 78 đạt, xuống 77 trượt. Cần đo cả Home và Gallery thật. |
+| GL-18, Start và Win+A | Ca XAML riêng giả định luôn đọc được `SystemUsesLightTheme`. Khi không có giá trị, ca thử đòi thay cọ dù chưa biết chủ đề. | `taskbar_xaml/brush.rs` thử Border và Grid ở từng mức màu. Truyền chủ đề cho ca thử, giữ cách đọc thật khi chạy ứng dụng. | Đạt khi thiếu thông tin, cùng chủ đề, sáng sang tối, tối sang sáng và bật lại. Chưa đối chiếu chữ trên bảng thật. |
+| GL-07, Win+N | Cần phân biệt phép đo bán kính với kết quả trên bảng thật. | Cửa sổ riêng chạy ba vòng tạo và hủy bộ kết xuất. Thử thêm mẫu đen trắng ở mức 20%. | Đạt cả hai ca. Hai đầu mẫu tối 0 và 204, sáng 51 và 255. Bán kính 12, 24, 36, 48 DIP cho tổng độ tương phản lần lượt 142, 140, 134, 128. |
+
+Đạt 192 ca mặc định (core 75, DLL Explorer 3, XAML 10, ứng dụng 104). Có 18 ca đánh dấu bỏ qua, trong đó 3 ca đã chạy riêng và đạt. Đã dùng `then_some` trong `desktop/paint.rs` để qua Clippy 1.101.0. Lệnh kiểm tra cuối đều đạt.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo clippy --release --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --workspace --locked --target x86_64-pc-windows-msvc
+cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+./tools/test-start-glass.ps1
+cargo test --locked --target x86_64-pc-windows-msvc -p customize-windows --bin customize-windows notification_composition_on_private_windows -- --ignored --nocapture
+cargo test --locked --target x86_64-pc-windows-msvc -p customize-windows --bin customize-windows notification_radius_on_test_edge -- --ignored --nocapture
+```
+
+So cùng toolchain trước và sau, DLL Explorer 275.968 → 281.600 byte, EXE 1.711.616 → 1.712.128 byte, DLL XAML giữ 211.968 byte. Thêm trạng thái theo handle nền và control trên từng luồng, thêm lượt đọc khi thay cọ và dọn khi gỡ phần tử. Không thêm crate, luồng hay hẹn giờ định kỳ. Chưa đo RAM, CPU hoặc handle của Explorer thật theo GL-19 và PF-02.
+
+**Còn chờ trên máy thử có snapshot.** Chạy GL-15 → GL-16 → GL-17 trên 26300.9974 rồi 26300.10251, giữ kết quả từng trang trước và sau đổi kích thước. Khi INCONCLUSIVE, bỏ vật che, đưa cửa sổ lên trước và chạy lại. Khi thanh lệnh trong nhưng trang đặc, so `parts`, `page`, bản đồ 12 × 12 và lớp cửa sổ cha. Thử chuyển tab, thu nhỏ và khôi phục, đổi chủ đề, tắt và thoát. Chạy GL-18, GL-19, GL-20 và kiểm tra Win+N trên các bảng thật. Chưa mở khóa `native::VERIFIED`.
+
+### Rà soát bổ sung ngày 31/12/2026
+
+Trên cùng máy 26300.10251, chạy lại chương trình kiểm thử của `customize-explorer-glass` 100 lần với `--test-threads=1` và 100 lần với `--test-threads=3`. Trước sửa có 0 và 22 lượt lỗi. Ca cố ý gây panic đã vô hiệu hóa callback của ca khác. Sau khi dùng cờ riêng cho ca panic trong `lib.rs`, có 0 lượt lỗi ở cả hai cấu hình. Chạy lại 192 ca mặc định, hai ca riêng về XAML và composition, fmt, Clippy Debug/Release và build Release đều đạt.
+
+Ba ca âm tính dưới đây chạy riêng trên các hàm Rust trích từ bản đang sửa, ngoài 192 ca mặc định. Chưa chạy trên Explorer thật.
+
+| Ca | Tái hiện biệt lập | Kết quả trước khi sửa |
+|---|---|---|
+| GL-16, GL-17 | Giả lập cọ gốc 44, áp cọ 77, cho lần ghi khôi phục đầu tiên thất bại rồi cho phép ghi và gọi lại `Frame::restore_bar`. | Vẫn là 77. Lần đầu đã tắt cờ `bar` nên lần sau bỏ qua. Đối chứng trả bình thường và giữ cọ bên ngoài đều đạt. Cần xác nhận hoàn tác trước khi báo tháo thành công. |
+| GL-17 | Gọi `bar_part` với Grid tên `UnrelatedLayout` bên trong GalleryViewControl. | Nhận `GalleryFrame` dù quy tắc suy từ cha chỉ dành cho Grid không tên. |
+| GL-17 | Hai lượt đủ 144 điểm, có tiêu điểm. Thanh lệnh sáng lên từ 32 đến 224 khi đổi nền đen sang trắng, toàn bộ điểm của trang tối đi từ 224 xuống 32. | `verdict` báo đạt do dùng trị tuyệt đối. Cần phân biệt đúng chiều thay đổi độ sáng. |
+
+**Kết quả sau sửa trên 26300.10251.** Đã thêm ca hồi quy vào core, DLL và ứng dụng. Kiểm thử biệt lập trên cùng cấu hình 96 DPI, một màn hình.
+
+- GL-16 và GL-17. `failed_bar_restore_can_be_retried_without_reapplying_glass` xác nhận khung ngừng áp cọ, từ chối khôi phục lồng nhau, thử lại được và dừng sau khi thành công. Sáu ca riêng trên hàm Rust với đối tượng WinUI giả đều đạt. Lỗi ghi lần đầu giữ 77, lần sau trả 44. Khi cọ ngoài là 88, giữ 88 kể cả khi xuất hiện giữa hai lượt. Đã thử lỗi đọc tạm thời, lỗi nhận diện đối tượng và mất kết quả đọc lại sau ghi.
+- GL-17. `named_grid_cannot_take_the_place_of_an_unnamed_child` chọn Grid không tên 12 dù Grid tên lạ 11 đến trước. `only_the_backgrounds_of_the_command_bar_are_selected` vẫn nhận các tên hợp lệ. `a_darker_page_on_white_does_not_prove_glass` loại chiều 224 → 32. Khi thanh lệnh cũng tối đi, phép đo trả INCONCLUSIVE. GL-15, GL-16 và GL-17 cùng yêu cầu kênh đỏ tăng trên 4 đơn vị khi chuyển từ nền đen sang trắng. Loại giá trị đọc điểm ảnh lỗi.
+- Chạy lại các lệnh ở mục kiểm thử biệt lập phía trên. Format, Clippy Debug và Release, build Release, 195 ca mặc định (core 76, DLL Explorer 4, XAML 10, ứng dụng 105) và 3 ca riêng đều đạt. Còn 15 ca đánh dấu bỏ qua chưa chạy. Chương trình kiểm thử DLL đạt 100/100 lượt ở mỗi cấu hình 1 luồng và 3 luồng.
+- So với lần kiểm tra trước sửa, DLL Explorer tăng từ 281.600 lên 282.624 byte. EXE giữ 1.712.128 byte và DLL XAML giữ 211.968 byte. Không thêm phụ thuộc, luồng hay bộ hẹn giờ. Chưa đo RAM và CPU của Explorer thật.
+
+Trên máy thử có snapshot, bổ sung thao tác **Trả nền gốc** hai lần khi gặp lỗi, kiểm tra mốc vẫn còn ở lượt lỗi và mất sau lượt thành công. Thử tắt riêng thanh lệnh rồi tắt toàn bộ, chuyển chế độ vẽ và kết thúc ứng dụng đột ngột. Chưa xác nhận các thao tác này trên Explorer thật, chưa mở khóa bản dựng.
+
+### Lịch sử thử nghiệm Explorer
+
 **DLL vẽ trong Explorer ngày 25/12/2026.** Chạy trên Linux với Wine 9.0, Rust 1.97.1 cho target windows-gnu, và một host giả tên explorer.exe có cùng tên lớp cửa sổ, vẽ bằng GDI và AlphaBlend. Host giả không thay cho duser, dui70, DWM và XAML thật.
 
 - Đạt fmt và Clippy cho x86_64-pc-windows-msvc ở Debug và Release. Test workspace chạy trên Wine: core 63 ca, DLL 1 ca, XAML 9 ca, ứng dụng 100/102 ca. Hai ca biểu tượng không đạt vì môi trường đó dùng tệp biểu tượng trống.

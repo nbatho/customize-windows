@@ -1,6 +1,6 @@
 # TODO
 
-Cập nhật ngày 24/12/2026. Ưu tiên nghiệm thu Taskbar và khôi phục trước khi mở rộng tính năng. Xem [kết quả trên 26300.9974](docs/plans/kiem-thu-qa-ba.md#hồi-quy-taskbar-và-khôi-phục-ngày-24122026), [kế hoạch triển khai](docs/plans/ke-hoach-trien-khai.md) và [quy trình phát hành](docs/releasing.md).
+Cập nhật ngày 31/12/2026. Ưu tiên nghiệm thu Taskbar và khôi phục trước khi mở rộng tính năng. Xem [kết quả trên 26300.9974](docs/plans/kiem-thu-qa-ba.md#hồi-quy-taskbar-và-khôi-phục-ngày-24122026), [kế hoạch triển khai](docs/plans/ke-hoach-trien-khai.md) và [quy trình phát hành](docs/releasing.md).
 
 `[x]` đã xác nhận trong phạm vi ghi ở dòng đó · `[~]` còn thiếu bằng chứng · `[ ]` chưa làm.
 
@@ -9,6 +9,22 @@ Cập nhật ngày 24/12/2026. Ưu tiên nghiệm thu Taskbar và khôi phục t
 ## Phạm vi nghiệm thu Windows
 
 Dùng Windows 11 26H2 x64 làm mốc chính. Bỏ qua việc chạy lại trên 25H2 khi không có khác biệt đáng kể. Nếu có thay đổi phụ thuộc phiên bản hoặc lỗi riêng trên 25H2, chỉ chạy lại các ca bị ảnh hưởng theo [quy tắc chọn phiên bản](docs/plans/kiem-thu-qa-ba.md#chọn-phiên-bản-windows).
+
+## Giai đoạn 1 theo kế hoạch hoàn thiện — Kính mờ
+
+Theo [prompt cập nhật](docs/plans/prompt-hoan-thien-app.md). Các mục đánh số bên dưới lưu tiến độ theo kế hoạch cũ.
+
+- [x] GL-17 biệt lập trên 26300.10251. Tái hiện và sửa lỗi ghép Grid đã gỡ, kiểm tra định danh dùng lại, tiêu điểm, số điểm và ngưỡng sau đổi kích thước. [Nguồn và quyết định tái sử dụng](docs/plans/nghien-cuu-tai-su-dung.md).
+- [x] GL-15 đến GL-17 biệt lập. Khôi phục lại sau lỗi trả cọ, bỏ qua Grid có tên lạ và chỉ tính điểm sáng lên khi đổi nền đen sang trắng. [Kết quả trước và sau sửa](docs/plans/kiem-thu-qa-ba.md#rà-soát-bổ-sung-ngày-31122026).
+- [x] Thử cọ Start, Win+A trên XAML riêng và Win+N trên cửa sổ mẫu. [Lệnh và kết quả](docs/plans/kiem-thu-qa-ba.md#kính-mờ-nền-windows).
+- [x] [GL-15 đến GL-17 tự động trên Explorer thật](docs/plans/kiem-thu-qa-ba.md#explorer-thật-trên-2630010251-ngày-31122026). Home đạt 139/144 ở sáng và 137/144 ở tối. Gallery đạt 80/144 ở cả hai chủ đề. Không giảm sau khi đổi kích thước. Đã xác nhận menu Vẽ trong phiên thử.
+- [x] GL-15 và GL-16 trên 26300.10251. Buộc dừng ứng dụng khi còn hai cửa sổ mẫu, thử cả hai chế độ trước và sau đo RAM. Cả bốn lần đều trả vật liệu, gỡ mốc và giữ nguyên tiến trình Explorer.
+- [x] [Dọn tài nguyên Explorer trên 26300.10251](docs/plans/kiem-thu-qa-ba.md#đối-chứng-handle-và-ram-trên-2630010251). Dọn mục WinUI đã gỡ khi không có lượt vẽ tiếp theo, giữ dữ liệu hoàn tác và dùng handle có chủ sở hữu khi tạo luồng chờ. Đã thử lại khôi phục sau khi buộc dừng ứng dụng.
+- [~] GL-19 trên 26300.10251. Đã đo 40 cửa sổ mỗi chế độ trên ba tiến trình Explorer mới, thêm 10 với Cả thanh lệnh. Tăng cùng 40 handle Process và 40 Composition ở cả ba chế độ. Chưa thấy RAM tăng vượt đối chứng do bật kính. Cần lặp ở ba phiên đăng nhập riêng và theo dõi dài hạn.
+- [~] [GL-19 dài hạn theo phiên đăng nhập](docs/plans/kiem-thu-qa-ba.md#gl-19-dài-hạn-theo-phiên-đăng-nhập-trên-2630010251). Đã đo đối chứng 120 cửa sổ. Sau dọn 180 giây còn tăng 82,50 MiB và 2.547 handle khi tắt app. Chờ hai lượt đăng nhập tiếp theo để đánh giá phần tăng do từng chế độ kính.
+- [~] GL-20 trên 26300.10251. Đổi sáng tối 20 lượt mỗi chế độ trên năm cửa sổ. Khi bật kính, 100/100 lần không báo trộn màu. Buộc dừng ứng dụng đã trả cả năm khung, gồm một cửa sổ thu nhỏ. Cần đo tương phản từng vùng và thử thêm thẻ.
+- [x] GL-17 trên 26300.10251. Chuyển Home và Gallery qua lại với thư mục ở giao diện tối, buộc dừng ứng dụng và xác nhận cả hai cửa sổ tự trả nền gốc.
+- [~] GL-15 đến GL-20. Cần thử lại bản sửa trên 26300.9974, kiểm tra bảng hệ thống qua nhiều chủ đề, thẻ, thao tác tệp và độ tương phản. Giữ khóa mặc định đến khi đủ bằng chứng thủ công.
 
 ## Giai đoạn 0 — Dựng lại môi trường build
 

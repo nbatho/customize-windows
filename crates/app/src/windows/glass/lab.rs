@@ -209,6 +209,8 @@ impl Scene {
                 active &= self.active();
                 look.bar[index] = bar_colors(self.frame);
                 look.page[index] = page_colors(self.frame);
+                // SAFETY: Read the foreground HWND again after sampling.
+                active &= unsafe { GetForegroundWindow() } == self.frame;
             }
             look.fair = active && self.valid.get();
             eprintln!(
@@ -216,7 +218,7 @@ impl Scene {
                 self.valid.get(),
                 look.bar
             );
-            if look.fair && follows(&look.bar).contains(&true) {
+            if look.complete() && follows(&look.bar).contains(&true) {
                 break;
             }
         }
@@ -299,10 +301,27 @@ pub(super) struct Look {
     fair: bool,
 }
 
+impl Look {
+    fn complete(&self) -> bool {
+        self.fair
+            && self.page.iter().all(|samples| samples.len() == 144)
+            && self.bar.iter().all(|samples| samples.len() == 3)
+    }
+}
+
+/// On a white backing the same pixel must brighten. A failed GetPixel
+/// yields CLR_INVALID, which would otherwise look like pure white.
+pub(super) fn brightening(dark: u32, light: u32) -> u32 {
+    if dark == u32::MAX || light == u32::MAX {
+        return 0;
+    }
+    (light & 255).saturating_sub(dark & 255)
+}
+
 fn follows([dark, light]: &[Vec<u32>; 2]) -> Vec<bool> {
     dark.iter()
         .zip(light)
-        .map(|(a, b)| (a & 255).abs_diff(b & 255) > 4)
+        .map(|(&a, &b)| brightening(a, b) > 4)
         .collect()
 }
 
@@ -319,7 +338,7 @@ pub(super) fn verdict(opened: &Look, grown: &Look) -> Result<(), &'static str> {
     // Cards, pictures and text may stay solid, not the space around them.
     let clear = points.map(|(clear, total)| total > 0 && clear * 3 > total);
     for (look, clear) in [opened, grown].into_iter().zip(clear) {
-        if !clear && !(look.fair && follows(&look.bar).contains(&true)) {
+        if !look.complete() || (!clear && !follows(&look.bar).contains(&true)) {
             return Err(
                 "INCONCLUSIVE: the window was covered, lost the focus or shows no glass at all",
             );
@@ -333,6 +352,31 @@ pub(super) fn verdict(opened: &Look, grown: &Look) -> Result<(), &'static str> {
         return Err("a part of the page is solid after the window was made larger");
     }
     Ok(())
+}
+
+#[test]
+fn a_darker_page_on_white_does_not_prove_glass() {
+    assert_eq!(brightening(32, u32::MAX), 0);
+    assert_eq!(brightening(u32::MAX, 224), 0);
+    assert_eq!(
+        follows(&[vec![32; 3], vec![36, 37, 0]]),
+        [false, true, false]
+    );
+    let mut reversed = Look {
+        fair: true,
+        bar: [vec![32; 3], vec![224; 3]],
+        page: [vec![224; 144], vec![32; 144]],
+    };
+    assert_eq!(
+        verdict(&reversed, &reversed),
+        Err("the page is still solid")
+    );
+    reversed.bar.swap(0, 1);
+    assert!(
+        verdict(&reversed, &reversed)
+            .unwrap_err()
+            .starts_with("INCONCLUSIVE")
+    );
 }
 
 #[test]
@@ -351,7 +395,17 @@ fn a_window_without_the_focus_says_nothing_about_its_page() {
     let gallery = look(true, 96, true);
     assert_eq!(verdict(&good, &good), Ok(()));
     assert_eq!(verdict(&gallery, &look(true, 90, true)), Ok(()));
-    for lost in [look(false, 0, true), look(true, 0, false)] {
+    let mut missing = look(true, 144, true);
+    missing.page[0].clear();
+    let mut partial = look(true, 144, true);
+    partial.page[1].pop();
+    for lost in [
+        look(false, 0, true),
+        look(true, 0, false),
+        look(true, 144, false),
+        missing,
+        partial,
+    ] {
         assert!(
             verdict(&lost, &good)
                 .unwrap_err()
@@ -364,6 +418,10 @@ fn a_window_without_the_focus_says_nothing_about_its_page() {
         );
     }
     let solid = look(true, 0, true);
+    assert!(verdict(&look(true, 48, true), &gallery).is_err());
+    assert_eq!(verdict(&look(true, 49, true), &gallery), Ok(()));
+    assert_eq!(verdict(&gallery, &look(true, 78, true)), Ok(()));
+    assert!(verdict(&gallery, &look(true, 77, true)).is_err());
     assert_eq!(verdict(&solid, &solid), Err("the page is still solid"));
     // Reported on 26300.9974 for Home and Gallery.
     assert!(verdict(&good, &look(true, 94, true)).is_err());
@@ -455,8 +513,15 @@ fn colors(frame: HWND, points: Vec<POINT>) -> Vec<u32> {
                 return Vec::new();
             }
             let dc = GetDC(null_mut());
-            colors.push(GetPixel(dc, p.x, p.y));
+            if dc.is_null() {
+                return Vec::new();
+            }
+            let color = GetPixel(dc, p.x, p.y);
             ReleaseDC(null_mut(), dc);
+            if color == u32::MAX {
+                return Vec::new();
+            }
+            colors.push(color);
         }
     }
     colors
