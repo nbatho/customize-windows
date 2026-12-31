@@ -15,6 +15,14 @@ Bản đầu phát hành dưới dạng bộ cài Win32 x64 tải trực tiếp.
 3. Hoàn thành [bộ ca QA/BA](plans/kiem-thu-qa-ba.md) trên cùng bản build ứng viên. Xác nhận Taskbar trên Windows 11 26H2 x64. Chỉ bổ sung ca trên 25H2 khi có khác biệt đáng kể theo [ma trận QA](plans/kiem-thu-qa-ba.md#chọn-phiên-bản-windows). Kiểm tra **Hiện nhanh** với KDE Plasma trên ít nhất một bản dựng 26H2 và từng bản dựng công bố hỗ trợ. Kiểm tra luồng khôi phục mốc Explorer cũ theo FE-01 và FE-02. Kiểm tra cơ chế mặc định trên bản dựng chưa xác nhận.
 4. Lưu bằng chứng QA/BA, tương thích, khôi phục và số đo RAM, CPU, dung lượng. Dừng đóng gói khi ca bắt buộc chưa đạt hoặc có lỗi làm gián đoạn Taskbar, Explorer hay quá trình khôi phục.
 
+## Mã nguồn đi kèm bản phát hành
+
+CustomizeWindows phát hành miễn phí theo [GPL-3.0-only](../LICENSE). Với mỗi gói tải trực tiếp, áp dụng cách cung cấp mã nguồn tại mục 6(d) của GPLv3.
+
+1. Từ đúng commit tạo bản phát hành, chuẩn bị gói mã nguồn tương ứng cho EXE, các DLL và phần cài đặt thuộc phạm vi GPL. Gồm mã đã sửa, bản vá, tệp giao diện, tài nguyên nguồn, manifest, `Cargo.lock`, mã phụ thuộc thuộc phạm vi phải cung cấp và các script cần để biên dịch, cài đặt và chạy. Ghi phiên bản công cụ. Giữ khóa ký, thông tin đăng nhập, PDB và dữ liệu máy thử ngoài gói nguồn.
+2. Kiểm tra từ bản giải nén sạch rằng có thể dựng lại ứng dụng và DLL chưa ký theo hướng dẫn. Kiểm kê giấy phép của các thành phần thực sự phân phối, gồm cả phụ thuộc Cargo, mã chuyển sang Rust, biểu tượng và thành phần của trình cài. Giữ thông báo gốc, ghi rõ thay đổi và ngày sửa. Xử lý quyền phân phối tài sản chưa rõ trước khi đưa chúng vào gói.
+3. Kèm `LICENSE` và các thông báo bên thứ ba cần thiết trong bản cài và gói nguồn. Đặt liên kết tải mã nguồn đúng phiên bản miễn phí cạnh liên kết tải nhị phân, duy trì quyền truy cập trong suốt thời gian cung cấp bản đó. Kiểm tra cả hai liên kết, ghi commit và SHA-256 của từng gói. Liên kết đến nhánh đang phát triển có thể trỏ sang phiên bản khác.
+
 ## Đóng gói và ký số
 
 1. Hoàn thành mọi thay đổi, tài nguyên và metadata phiên bản của các tệp thực thi. Ký Authenticode bằng chứng thư từ nhà cung cấp đáng tin cậy và đóng dấu thời gian RFC 3161 với SHA-256.

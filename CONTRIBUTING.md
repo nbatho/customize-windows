@@ -28,6 +28,10 @@ git push -u origin feat/taskbar-presets
 
 Xóa nhánh công việc sau khi PR đã hợp nhất và nhóm không còn dùng nhánh đó. Bản sửa phát hành đi qua cùng quy trình PR. Chỉ mở nhánh bảo trì khi thực sự có dòng phát hành cần hỗ trợ riêng.
 
+## Giấy phép đóng góp
+
+Mã mới do bạn viết cho CustomizeWindows được đóng góp theo [GPL-3.0-only](LICENSE). Khi dùng lại mã ngoài, kể cả chuyển từ C++ sang Rust, hãy kiểm tra quyền phân phối cùng GPLv3 ở đúng phiên bản và từng tệp. Giữ thông báo bản quyền và điều khoản gốc. Ghi rõ nguồn, commit, tệp gốc, tệp đích, nội dung và ngày sửa. Xem [hướng dẫn tái sử dụng](docs/plans/nghien-cuu-tai-su-dung.md).
+
 ## Commit
 
 Dùng [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/). Scope tùy chọn và phản ánh phần thay đổi, chẳng hạn `taskbar`, `explorer`, `restore`, `tray`, `qa` hoặc `release`. Một commit mô tả một thay đổi. Thêm nội dung commit khi cần giải thích cách khôi phục, tác động tương thích hoặc lý do chọn phương án.
@@ -54,6 +58,7 @@ Dùng `!` hoặc footer `BREAKING CHANGE:` cho thay đổi phá tương thích. 
 - [ ] Xác nhận áp dụng và khôi phục nếu PR thay đổi thiết lập Windows.
 - [ ] Xác nhận hành vi ở bản dựng đã kiểm chứng và bản không khả dụng nếu PR chạm vào mod Explorer.
 - [ ] Ghi tác động đến tài nguyên và phụ thuộc nếu có.
+- [ ] Nếu dùng mã hoặc tài sản bên ngoài, ghi nguồn và giấy phép, kèm các thông báo cần phân phối.
 - [ ] Cập nhật tài liệu hoặc ca QA/BA bị ảnh hưởng.
 
 ### Kiểm tra mã nguồn trên Windows

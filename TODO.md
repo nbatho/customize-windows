@@ -118,6 +118,7 @@ Giữ Quản lý cửa sổ, Hồ sơ cá nhân và đường khôi phục mốc
 - [ ] Xác định danh tính nhà phát hành
 - [ ] Chọn nhà cung cấp chứng thư
 - [ ] Tạo bộ cài Win32 x64 tải trực tiếp
+- [ ] Kèm GPL-3.0-only và thông báo bên thứ ba, dựng thử từ gói nguồn sạch và cung cấp miễn phí mã nguồn tương ứng cạnh từng bản tải theo [quy trình phát hành](docs/releasing.md).
 - [ ] Kèm `ICON-SOURCES.md` và `LICENSE-Dashboard-Icons.txt` cùng EXE, DLL đúng phiên bản
 - [ ] Ký Authenticode và đóng dấu thời gian cho bộ cài, ứng dụng, DLL mod và trình gỡ cài đặt
 - [ ] Xác minh chữ ký và dấu thời gian bằng SignTool

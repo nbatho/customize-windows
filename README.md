@@ -1,5 +1,7 @@
 # CustomizeWindows
 
+CustomizeWindows là phần mềm miễn phí và mã nguồn mở theo [GNU GPL phiên bản 3](LICENSE) (`GPL-3.0-only`). Bạn có thể fork, sửa đổi và phân phối lại theo các điều khoản của giấy phép. Dự án cung cấp miễn phí mã nguồn tương ứng cùng mỗi bản phát hành chính thức.
+
 CustomizeWindows là ứng dụng Windows native viết bằng Rust và Win32 để tùy chỉnh Taskbar và quản lý cửa sổ. Ứng dụng có hồ sơ cá nhân, mốc khôi phục cho các cài đặt được hỗ trợ và chế độ chạy nền trong khay hệ thống.
 
 Giai đoạn 1 tập trung vào Taskbar. Các mô-đun còn lại theo [lộ trình theo mô-đun](docs/plans/ke-hoach-trien-khai.md#lộ-trình-theo-mô-đun).
@@ -42,5 +44,13 @@ Mã chỉ chứa danh sách ứng dụng, có thể đọc được và dùng ng
 
 ## Kế hoạch và QA
 
+- [Prompt hoàn thiện ứng dụng theo từng giai đoạn](docs/plans/prompt-hoan-thien-app.md)
+- [Các dự án có thể tận dụng và điều kiện sử dụng](docs/plans/nghien-cuu-tai-su-dung.md)
 - [Kế hoạch triển khai, phạm vi và mốc tài nguyên](docs/plans/ke-hoach-trien-khai.md)
 - [Bộ ca QA/BA và ma trận kiểm thử Windows](docs/plans/kiem-thu-qa-ba.md)
+
+## Giấy phép và thành phần bên thứ ba
+
+Mã do dự án phát triển áp dụng [GPL-3.0-only](LICENSE), trừ khi có ghi chú riêng. Phần mềm được cung cấp không kèm bảo hành trong phạm vi pháp luật cho phép. Khi phân phối bản đã sửa, hãy giữ các thông báo bản quyền, ghi rõ thay đổi và ngày sửa, kèm giấy phép và cung cấp mã nguồn tương ứng theo GPLv3.
+
+Các thư viện, biểu tượng và tài sản bên thứ ba giữ điều khoản riêng. Xem [nguồn biểu tượng](crates/app/assets/desktop/apps/ICON-SOURCES.md), [giấy phép Dashboard Icons](crates/app/assets/desktop/apps/LICENSE-Dashboard-Icons.txt) và [quy trình phát hành](docs/releasing.md).
